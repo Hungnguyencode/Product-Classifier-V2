@@ -135,13 +135,14 @@ def test_generated_checkpoint_jsonl_fixtures(tmp_path: Path) -> None:
         bad_parsed = False
     assert not bad_parsed, "Trailing truncated line must fail JSON parsing"
 
-    # Legacy V1 upgrade checkpoint exercises failed->classified upgrade + cache last-wins
+    # Legacy V1 upgrade raw checkpoint exercises failed->classified upgrade + cache last-wins
     cp_v1 = (tmp_path / artifacts["checkpoint_legacy_v1_upgrade"]["rel_path"]).read_text(encoding="utf-8")
     v1_records = [json.loads(ln) for ln in cp_v1.splitlines() if ln.strip()]
-    merged_rows = merge_checkpoint_legacy_v1(v1_records)
+    merged_rows = merge_checkpoint_legacy_v1(v1_records, record_format="raw_checkpoint")
     assert len(merged_rows) == 1
-    assert merged_rows[0]["status"] == "classified"
-    assert merged_rows[0]["classification"] == "personalized"
-    rebuilt_cache = rebuild_image_cache_legacy_v1(v1_records)
-    assert rebuilt_cache["img_key_shared"]["label"] == "fixed"
-    assert rebuilt_cache["img_key_shared"]["reason"] == "later_cache_overwrite"
+    assert merged_rows[0]["result"]["status"] == "classified"
+    assert merged_rows[0]["result"]["classification"] == "personalized"
+    rebuilt_cache = rebuild_image_cache_legacy_v1(v1_records, record_format="raw_checkpoint")
+    assert rebuilt_cache["sha_shared_01"]["label"] == "fixed"
+    assert rebuilt_cache["sha_shared_01"]["reason"] == "later_cache_overwrite"
+    assert "sha_bad_label" not in rebuilt_cache, "Invalid V1 label 'PER' must not be cached"
