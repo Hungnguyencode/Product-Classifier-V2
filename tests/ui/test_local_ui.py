@@ -295,3 +295,160 @@ def test_c03_remote_auto_submit_poll_partial_resume_and_export(tmp_path: Path) -
     finally:
         server.shutdown()
         server.server_close()
+
+
+class _MockC04Engine:
+    """Offline mock implementing `docs/engineering/C04_CONTRACT.md` (INTERRUPTED -> auto-resume -> COMPLETED)."""
+
+    def __init__(self) -> None:
+        self._jobs: dict[str, dict] = {}
+        self._polls: dict[str, int] = {}
+
+    def start(self, rows: list[dict[str, str]], *, max_rows: int | None = None) -> str:
+        jid = "c04job0001"
+        self._jobs[jid] = {
+            "rows": rows,
+            "phase": 1,
+            "state": "STARTING",
+            "committed": [],
+            "resumes": 0,
+        }
+        self._polls[jid] = 0
+        return jid
+
+    def resume(self, job_id: str, *, max_rows: int | None = None) -> str:
+        job = self._jobs[job_id]
+        assert job["state"] == "INTERRUPTED"
+        job["phase"] = 2
+        job["resumes"] += 1
+        job["state"] = "RUNNING"
+        self._polls[job_id] = 0
+        return job_id
+
+    def status(self, job_id: str) -> dict:
+        job = self._jobs[job_id]
+        total = len(job["rows"])
+        self._polls[job_id] += 1
+
+        if job["phase"] == 1:
+            if self._polls[job_id] == 1:
+                job["state"] = "RUNNING"
+            else:
+                # Commit first 3 rows and stop cleanly as INTERRUPTED
+                job["committed"] = [
+                    {"row_index": 0, "status": "completed", "classification": "PER", "needs_review": False, "confidence": 0.94, "reason": "V2_PERSONAL_PHOTO", "source_used": "design", "errors": []},
+                    {"row_index": 1, "status": "completed", "classification": "PER", "needs_review": False, "confidence": 0.91, "reason": "V2_PERSONAL_NAME", "source_used": "design", "errors": []},
+                    {"row_index": 2, "status": "completed", "classification": "FIX", "needs_review": False, "confidence": 0.89, "reason": "V2_GENERIC_ART", "source_used": "thumbnail", "errors": []},
+                ]
+                job["state"] = "INTERRUPTED"
+        else:
+            # Phase 2 completes remaining 3 rows (including a C04 technical failure with classification=None)
+            job["committed"] = [
+                {"row_index": 0, "status": "completed", "classification": "PER", "needs_review": False, "confidence": 0.94, "reason": "V2_PERSONAL_PHOTO", "source_used": "design", "errors": []},
+                {"row_index": 1, "status": "completed", "classification": "PER", "needs_review": False, "confidence": 0.91, "reason": "V2_PERSONAL_NAME", "source_used": "design", "errors": []},
+                {"row_index": 2, "status": "completed", "classification": "FIX", "needs_review": False, "confidence": 0.89, "reason": "V2_GENERIC_ART", "source_used": "thumbnail", "errors": []},
+                {"row_index": 3, "status": "completed", "classification": "PER", "needs_review": True, "confidence": 0.72, "reason": "V2_REVIEW_AMBIGUOUS", "source_used": "design", "errors": []},
+                {"row_index": 4, "status": "completed", "classification": "FIX", "needs_review": False, "confidence": 0.90, "reason": "V2_GENERIC_TYPOGRAPHY", "source_used": "design", "errors": []},
+                {"row_index": 5, "status": "failed", "classification": None, "needs_review": True, "confidence": 0.0, "reason": "MEDIA_UNREACHABLE", "source_used": "none", "errors": ["HTTP_403", "CONNECT_TIMEOUT"]},
+            ]
+            job["state"] = "COMPLETED"
+
+        committed = job["committed"]
+        per = sum(1 for r in committed if r["status"] == "completed" and r["classification"] == "PER")
+        fix = sum(1 for r in committed if r["status"] == "completed" and r["classification"] == "FIX")
+        failed = sum(1 for r in committed if r["status"] == "failed")
+        return {
+            "job_id": job_id,
+            "state": job["state"],
+            "row_count": total,
+            "processed": len(committed),
+            "pending": total - len(committed),
+            "counts": {"PER": per, "FIX": fix, "failed": failed},
+            "devices": ["cuda:0"],
+            "setup_seconds": 0.5,
+            "elapsed_seconds": 1.2 if job["phase"] == 2 else 0.6,
+            "error": None,
+        }
+
+    def results(self, job_id: str) -> list[dict]:
+        return list(self._jobs[job_id]["committed"])
+
+
+def test_c04_engine_adapter_fail_closed_and_full_resume_export(tmp_path: Path) -> None:
+    """Verify 503 when C05/C04 engine absent, and full Choose->Start->Interrupt->AutoResume->Export when injected."""
+    artifacts = generate_all(tmp_path / "fx")
+    csv_path = tmp_path / "fx" / artifacts["input_csv_semicolon_bom"]["rel_path"]
+
+    # 1. Without injected engine: /api/config reports engine_available=False and /api/engine/start returns 503
+    app_no_engine = LocalUIApp(tmp_path / "work_none")
+    srv_none = create_server(app_no_engine, host="127.0.0.1", port=0)
+    url_none = f"http://127.0.0.1:{srv_none.server_address[1]}"
+    threading.Thread(target=srv_none.serve_forever, daemon=True).start()
+    try:
+        _, cfg = _get_json(f"{url_none}/api/config")
+        assert cfg["engine_available"] is False
+        _, upload = _post_json(
+            f"{url_none}/api/validate",
+            {"filename": "valid.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
+        )
+        status, err = _post_json(f"{url_none}/api/engine/start", {"upload_job_id": upload["job_id"]})
+        assert status == 503
+        assert "not connected" in err["error"].lower()
+    finally:
+        srv_none.shutdown()
+        srv_none.server_close()
+
+    # 2. With injected C04 engine: Choose File -> Start -> INTERRUPTED -> Auto-Resume -> COMPLETED -> Export
+    mock_engine = _MockC04Engine()
+    app = LocalUIApp(
+        tmp_path / "work_c04",
+        classification_engine=mock_engine,
+        engine_poll_interval=0.01,
+    )
+    server = create_server(app, host="127.0.0.1", port=0)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        _, cfg = _get_json(f"{base_url}/api/config")
+        assert cfg["engine_available"] is True
+
+        status, upload = _post_json(
+            f"{base_url}/api/validate",
+            {"filename": "valid.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
+        )
+        assert status == 200 and upload["row_count"] == 6
+
+        status, started = _post_json(f"{base_url}/api/engine/start", {"upload_job_id": upload["job_id"]})
+        assert status == 200
+        assert started["mode"] == "v2_engine"
+        assert started["is_demo"] is False
+        ejob_id = started["job_id"]
+
+        final = started
+        for _ in range(150):
+            _, final = _get_json(f"{base_url}/api/engine/job/{ejob_id}")
+            if final["state"] in ("COMPLETED", "FAILED"):
+                break
+            time.sleep(0.02)
+
+        assert final["state"] == "COMPLETED"
+        assert mock_engine._jobs["c04job0001"]["resumes"] == 1
+        assert final["processed"] == 6
+        assert final["pending"] == 0
+        assert final["counts"] == {"PER": 3, "FIX": 2, "failed": 1}
+        assert final["elapsed_seconds"] == 1.2
+        assert final["export_ready"] is True
+        assert final["is_partial_export"] is False
+
+        with urllib.request.urlopen(f"{base_url}/api/export/v2_engine/{ejob_id}/failed_csv", timeout=5) as resp:
+            fail_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
+        assert len(fail_rows) == 1
+        assert fail_rows[0]["classification"] == ""
+        assert fail_rows[0]["reason"] == "MEDIA_UNREACHABLE"
+
+        with urllib.request.urlopen(f"{base_url}/api/export/v2_engine/{ejob_id}/combined_csv", timeout=5) as resp:
+            comb_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
+        assert len(comb_rows) == 6
+    finally:
+        server.shutdown()
+        server.server_close()

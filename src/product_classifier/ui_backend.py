@@ -1,7 +1,8 @@
-"""Minimal admin configuration and injectable C03 backend adapter for Local UI (A03 Integration).
+"""Minimal admin configuration and injectable C03/C04 backend adapters for Local UI.
 
-Strictly follows `docs/engineering/C03_CONTRACT.md` without inventing any
-production general-classification backend contract.
+- Strictly follows `docs/engineering/C03_CONTRACT.md` (Kaggle remote synthetic/verification)
+  and `docs/engineering/C04_CONTRACT.md` (V2 ClassificationEngine public schema).
+- Does NOT invent any unpublished C05 remote backend contract.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from .io import ExportSummary, export_results
 
 
 class RemoteBackendProtocol(Protocol):
-    """Exact subset of `product_classifier.remote.KaggleBackend` used by the local UI."""
+    """Exact subset of `product_classifier.remote.KaggleBackend` (C03_CONTRACT.md)."""
 
     def status(self) -> dict[str, Any]: ...
     def submit(
@@ -40,13 +41,22 @@ class RemoteBackendProtocol(Protocol):
     ) -> dict[str, Any]: ...
 
 
+class ClassificationEngineProtocol(Protocol):
+    """Exact interface of `product_classifier.engine_v2.ClassificationEngine` (C04_CONTRACT.md)."""
+
+    def start(self, rows: list[dict[str, str]], *, max_rows: int | None = None) -> str: ...
+    def status(self, job_id: str) -> dict[str, Any]: ...
+    def results(self, job_id: str) -> list[dict[str, Any]]: ...
+    def resume(self, job_id: str, *, max_rows: int | None = None) -> str: ...
+
+
 PrepareSyntheticFn = Callable[[Path, str], dict[str, Any]]
 BackendFactoryFn = Callable[[Path], RemoteBackendProtocol]
 
 
 @dataclass(frozen=True)
 class AdminRemoteConfig:
-    """One-time administrator authorization config for C03 remote jobs.
+    """One-time administrator authorization config for remote jobs.
 
     Never stores or exposes API tokens (Kaggle CLI auth is managed externally).
     Never fabricates `provider_permitted` or `written_approval`.
@@ -66,9 +76,10 @@ class AdminRemoteConfig:
             and self.provider_permitted is True
         )
 
-    def public_summary(self) -> dict[str, Any]:
+    def public_summary(self, *, engine_available: bool = False) -> dict[str, Any]:
         """Return safe non-secret readiness flags for the UI."""
         return {
+            "engine_available": engine_available,
             "remote_configured": self.is_authorized(),
             "owner_configured": bool(self.kaggle_owner.strip()),
             "approval_configured": bool(self.written_approval.strip()),
@@ -122,6 +133,22 @@ def default_backend_factory(job_dir: Path) -> RemoteBackendProtocol:
     from .remote import KaggleBackend
 
     return KaggleBackend(job_dir)
+
+
+def export_c04_engine_results(
+    input_rows: list[dict[str, str]],
+    engine_results: list[dict[str, Any]],
+    export_dir: Path,
+    *,
+    allow_partial: bool = False,
+) -> ExportSummary:
+    """Export C04 public PER/FIX/failed results using `product_classifier.io.export_results`.
+
+    C04 public result schema (`C04_CONTRACT.md`):
+    row_index, status (completed|failed), classification (PER|FIX|None),
+    needs_review (bool), confidence, reason (code), source_used, errors (codes).
+    """
+    return export_results(input_rows, engine_results, export_dir, allow_partial=allow_partial)
 
 
 def export_c03_synthetic_results(

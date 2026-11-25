@@ -44,16 +44,18 @@ from .io import (
 from .ui_backend import (
     AdminRemoteConfig,
     BackendFactoryFn,
+    ClassificationEngineProtocol,
     PrepareSyntheticFn,
     default_backend_factory,
     default_prepare_synthetic,
     export_c03_synthetic_results,
+    export_c04_engine_results,
 )
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB raw file limit
 MAX_BODY_BYTES = 22 * 1024 * 1024  # ~15 MiB base64 JSON envelope limit
-SAFE_JOB_ID_RE = re.compile(r"^[a-f0-9]{10,16}$")
+SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 ALLOWED_UPLOAD_EXTS = frozenset({".csv", ".xlsx"})
 MAX_AUTO_RESUME_ATTEMPTS = 5
 
@@ -242,17 +244,79 @@ def _demo_classify_row(idx: int, row: dict[str, str]) -> dict[str, Any]:
     }
 
 
+@dataclass
+class EngineManagedJob:
+    """Tracks a real V2 classification job driven through `ClassificationEngineProtocol` (C04)."""
+
+    job_id: str
+    engine_job_id: str
+    filename: str
+    loaded: LoadedInput
+    job_dir: Path
+    status_snapshot: dict[str, Any]
+    started_at: float | None = None
+    finished_at: float | None = None
+    export_summary: ExportSummary | None = None
+    error_message: str | None = None
+    active: bool = False
+
+    def elapsed_seconds(self) -> float:
+        snap_elapsed = self.status_snapshot.get("elapsed_seconds")
+        if isinstance(snap_elapsed, (int, float)) and not isinstance(snap_elapsed, bool):
+            return round(max(0.0, float(snap_elapsed)), 2)
+        if self.started_at is None:
+            return 0.0
+        end = self.finished_at if self.finished_at is not None else time.monotonic()
+        return round(max(0.0, end - self.started_at), 2)
+
+    def to_dict(self) -> dict[str, Any]:
+        counts = self.status_snapshot.get("counts")
+        safe_counts = (
+            counts
+            if isinstance(counts, dict)
+            else {"PER": None, "FIX": None, "failed": None}
+        )
+        return {
+            "job_id": self.job_id,
+            "engine_job_id": self.engine_job_id,
+            "mode": "v2_engine",
+            "is_demo": False,
+            "mode_notice": "REAL ENGINE (C04 V2 Schema) — Counts reflect committed checkpoints only.",
+            "filename": self.filename,
+            "row_count": self.status_snapshot.get("row_count", len(self.loaded.rows)),
+            "state": self.status_snapshot.get("state", "STARTING"),
+            "processed": self.status_snapshot.get("processed"),
+            "pending": self.status_snapshot.get("pending"),
+            "counts": safe_counts,
+            "devices": self.status_snapshot.get("devices"),
+            "setup_seconds": self.status_snapshot.get("setup_seconds"),
+            "elapsed_seconds": self.elapsed_seconds(),
+            "error_message": self.error_message or self.status_snapshot.get("error"),
+            "export_ready": self.export_summary is not None,
+            "is_partial_export": (
+                self.export_summary.is_partial if self.export_summary is not None else False
+            ),
+            "export_files": (
+                {k: EXPORT_KEY_TO_FILENAME[k] for k in self.export_summary.files}
+                if self.export_summary is not None
+                else {}
+            ),
+        }
+
+
 class LocalUIApp:
-    """Local application controller managing Demo jobs and injectable C03 remote jobs."""
+    """Local application controller managing Demo jobs, C04 engine jobs, and C03 remote jobs."""
 
     def __init__(
         self,
         work_dir: Path,
         *,
         admin_config: AdminRemoteConfig | None = None,
+        classification_engine: ClassificationEngineProtocol | None = None,
         prepare_synthetic_fn: PrepareSyntheticFn = default_prepare_synthetic,
         backend_factory: BackendFactoryFn = default_backend_factory,
         demo_step_delay: float = 0.04,
+        engine_poll_interval: float = 0.5,
     ) -> None:
         self.work_dir = Path(work_dir).resolve()
         self.work_dir.mkdir(parents=True, exist_ok=True)
@@ -260,12 +324,15 @@ class LocalUIApp:
         self.remote_root.mkdir(parents=True, exist_ok=True)
 
         self.admin_config = admin_config if admin_config is not None else AdminRemoteConfig()
+        self._classification_engine = classification_engine
         self._prepare_synthetic_fn = prepare_synthetic_fn
         self._backend_factory = backend_factory
         self.demo_step_delay = demo_step_delay
+        self.engine_poll_interval = max(0.005, float(engine_poll_interval))
 
         self._lock = threading.Lock()
         self._demo_jobs: dict[str, LocalDemoJob] = {}
+        self._engine_jobs: dict[str, EngineManagedJob] = {}
         self._remote_jobs: dict[str, RemoteManagedJob] = {}
 
     # --- Demo Mode workflow (explicitly separated from real backend) ---
@@ -339,6 +406,147 @@ class LocalUIApp:
                 job.state = "FAILED"
                 job.error_message = str(exc)
                 job.finished_at = time.monotonic()
+
+    # --- Real V2 Classification Engine workflow (injectable C04 / future C05 adapter) ---
+
+    def start_engine_job(
+        self,
+        upload_job_id: str,
+        *,
+        max_rows: int | None = None,
+        auto_resume: bool | None = None,
+    ) -> EngineManagedJob:
+        """Run real classification on a validated CSV/XLSX upload via injected C04 engine."""
+        if self._classification_engine is None:
+            raise RuntimeError(
+                "Production classification backend (C05) is not connected yet. "
+                "Use Demo Mode or configure an approved C04/C05 classification backend."
+            )
+        upload = self.get_demo_job(upload_job_id)
+        engine_job_id = self._classification_engine.start(upload.loaded.rows, max_rows=max_rows)
+        initial_snap = self._classification_engine.status(engine_job_id)
+        managed_id = uuid.uuid4().hex[:12]
+        managed_dir = self.work_dir / f"engine_{managed_id}"
+        managed_dir.mkdir(parents=True, exist_ok=True)
+
+        managed = EngineManagedJob(
+            job_id=managed_id,
+            engine_job_id=engine_job_id,
+            filename=upload.filename,
+            loaded=upload.loaded,
+            job_dir=managed_dir,
+            status_snapshot=initial_snap,
+            started_at=time.monotonic(),
+            active=True,
+        )
+        with self._lock:
+            self._engine_jobs[managed_id] = managed
+
+        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
+        threading.Thread(
+            target=self._run_engine_lifecycle,
+            args=(managed, max_rows, should_auto_resume),
+            daemon=True,
+        ).start()
+        return managed
+
+    def get_engine_job(self, job_id: str) -> EngineManagedJob:
+        if not SAFE_JOB_ID_RE.fullmatch(job_id):
+            raise KeyError("Invalid engine job_id format.")
+        with self._lock:
+            if job_id not in self._engine_jobs:
+                raise KeyError(f"Unknown engine job_id: {job_id}")
+            return self._engine_jobs[job_id]
+
+    def resume_engine_job(self, job_id: str, *, max_rows: int | None = None) -> EngineManagedJob:
+        if self._classification_engine is None:
+            raise RuntimeError("Classification backend is not connected.")
+        managed = self.get_engine_job(job_id)
+        with self._lock:
+            if managed.active:
+                return managed
+            if managed.status_snapshot.get("state") != "INTERRUPTED":
+                raise ResultValidationError(
+                    f"Only INTERRUPTED jobs can be resumed (current state: {managed.status_snapshot.get('state')})."
+                )
+            managed.active = True
+            managed.finished_at = None
+            managed.error_message = None
+
+        self._classification_engine.resume(managed.engine_job_id, max_rows=max_rows)
+        threading.Thread(
+            target=self._run_engine_lifecycle,
+            args=(managed, max_rows, self.admin_config.auto_resume),
+            daemon=True,
+        ).start()
+        return managed
+
+    def _run_engine_lifecycle(
+        self,
+        managed: EngineManagedJob,
+        max_rows: int | None,
+        auto_resume: bool,
+    ) -> None:
+        assert self._classification_engine is not None
+        engine = self._classification_engine
+        resumes_done = 0
+        try:
+            while True:
+                snap = engine.status(managed.engine_job_id)
+                state = snap.get("state")
+
+                if state in ("STARTING", "RUNNING"):
+                    with self._lock:
+                        managed.status_snapshot = snap
+                    time.sleep(self.engine_poll_interval)
+                    continue
+
+                if state == "INTERRUPTED":
+                    partial_rows = engine.results(managed.engine_job_id)
+                    exp = (
+                        export_c04_engine_results(
+                            managed.loaded.rows,
+                            partial_rows,
+                            managed.job_dir / "exports",
+                            allow_partial=True,
+                        )
+                        if partial_rows
+                        else None
+                    )
+                    with self._lock:
+                        managed.status_snapshot = snap
+                        if exp is not None:
+                            managed.export_summary = exp
+                    if auto_resume and resumes_done < MAX_AUTO_RESUME_ATTEMPTS:
+                        resumes_done += 1
+                        engine.resume(managed.engine_job_id, max_rows=max_rows)
+                        continue
+                    break
+
+                if state == "COMPLETED":
+                    final_rows = engine.results(managed.engine_job_id)
+                    exp = export_c04_engine_results(
+                        managed.loaded.rows,
+                        final_rows,
+                        managed.job_dir / "exports",
+                        allow_partial=False,
+                    )
+                    with self._lock:
+                        managed.export_summary = exp
+                        managed.status_snapshot = snap
+                    break
+
+                # FAILED or unknown terminal state
+                with self._lock:
+                    managed.status_snapshot = snap
+                break
+        except Exception as exc:
+            with self._lock:
+                managed.error_message = str(exc)
+        finally:
+            with self._lock:
+                managed.active = False
+                managed.finished_at = time.monotonic()
 
     # --- Real C03 Remote Backend workflow (strictly per C03_CONTRACT.md) ---
 
@@ -488,7 +696,12 @@ class LocalUIApp:
     def get_export_file(self, mode: str, job_id: str, file_key: str) -> Path:
         if file_key not in EXPORT_KEY_TO_FILENAME:
             raise KeyError(f"Invalid export file key: {file_key}")
-        job = self.get_demo_job(job_id) if mode == "demo" else self.get_remote_job(job_id)
+        if mode == "demo":
+            job: Any = self.get_demo_job(job_id)
+        elif mode == "v2_engine":
+            job = self.get_engine_job(job_id)
+        else:
+            job = self.get_remote_job(job_id)
         if job.export_summary is None or file_key not in job.export_summary.files:
             raise FileNotFoundError(f"Export not available: {file_key}")
         return job.export_summary.files[file_key]
@@ -601,9 +814,10 @@ INDEX_HTML = """<!doctype html>
     </section>
 
     <section class="card">
-      <h2>2. Start Classification &amp; Monitor <span class="badge">DEMO MODE</span></h2>
-      <div style="display:flex; align-items:center; gap:12px;">
-        <button id="startBtn" type="button" class="btn btn-primary" disabled>Start Classification (Demo)</button>
+      <h2>2. Start Classification &amp; Monitor <span id="activeModeBadge" class="badge">DEMO MODE</span></h2>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
+        <button id="startEngineBtn" type="button" class="btn btn-primary hidden" disabled>Start Classification (Real Engine)</button>
+        <button id="startBtn" type="button" class="btn btn-secondary" disabled>Start Classification (Demo)</button>
         <span id="statusText" style="color:var(--muted); font-size:0.92rem;">Waiting for valid input file.</span>
       </div>
       <div class="metrics">
@@ -651,6 +865,9 @@ INDEX_HTML = """<!doctype html>
   <script>
     let currentDemoJobId = null;
     let demoPollTimer = null;
+    let currentEngineJobId = null;
+    let enginePollTimer = null;
+    let engineAvailable = false;
     let currentRemoteJobId = null;
     let remotePollTimer = null;
 
@@ -660,6 +877,8 @@ INDEX_HTML = """<!doctype html>
     const validationFeedback = document.getElementById("validationFeedback");
     const previewContainer = document.getElementById("previewContainer");
     const startBtn = document.getElementById("startBtn");
+    const startEngineBtn = document.getElementById("startEngineBtn");
+    const activeModeBadge = document.getElementById("activeModeBadge");
     const statusText = document.getElementById("statusText");
     const exportLinks = document.getElementById("exportLinks");
     const exportHint = document.getElementById("exportHint");
@@ -689,6 +908,12 @@ INDEX_HTML = """<!doctype html>
     async function loadAdminConfig() {
       const resp = await fetch("/api/config");
       const cfg = await resp.json();
+      engineAvailable = Boolean(cfg.engine_available);
+      startEngineBtn.classList.toggle("hidden", !engineAvailable);
+      if (engineAvailable) {
+        activeModeBadge.textContent = "REAL ENGINE AVAILABLE · DEMO SEPARATE";
+        activeModeBadge.classList.add("badge-real");
+      }
       const badge = document.getElementById("adminBadge");
       const note = document.getElementById("adminNote");
       if (cfg.remote_configured) {
@@ -705,11 +930,13 @@ INDEX_HTML = """<!doctype html>
 
     async function handleFile(file) {
       if (demoPollTimer) { clearInterval(demoPollTimer); demoPollTimer = null; }
+      if (enginePollTimer) { clearInterval(enginePollTimer); enginePollTimer = null; }
       validationFeedback.innerHTML = "";
       previewContainer.innerHTML = "";
       exportLinks.innerHTML = "";
       exportHint.textContent = "Exports appear once classification completes (formula-injection safe).";
       startBtn.disabled = true;
+      startEngineBtn.disabled = true;
 
       const buf = await file.arrayBuffer();
       const resp = await fetch("/api/validate", {
@@ -730,7 +957,10 @@ INDEX_HTML = """<!doctype html>
       renderPreview(data.preview_rows);
       updateDemoMetrics(data);
       startBtn.disabled = false;
-      statusText.textContent = `Ready to run synthetic demo on ${data.row_count} products.`;
+      if (engineAvailable) startEngineBtn.disabled = false;
+      statusText.textContent = engineAvailable
+        ? `Ready for Real Engine or Demo Mode on ${data.row_count} products.`
+        : `Ready to run synthetic demo on ${data.row_count} products.`;
     }
 
     function renderPreview(rows) {
@@ -744,19 +974,58 @@ INDEX_HTML = """<!doctype html>
     }
 
     function updateDemoMetrics(data) {
+      const mode = data.mode || "demo";
       document.getElementById("mState").textContent = data.state;
       document.getElementById("mElapsed").textContent = `${Number(data.elapsed_seconds).toFixed(1)}s`;
-      document.getElementById("mPer").textContent = data.counts.PER;
-      document.getElementById("mFix").textContent = data.counts.FIX;
-      document.getElementById("mFail").textContent = data.counts.failed;
-      document.getElementById("progressNote").textContent = `Processed ${data.processed} / ${data.row_count} products · ${data.mode_notice}`;
+      document.getElementById("mPer").textContent = data.counts.PER === null ? "—" : data.counts.PER;
+      document.getElementById("mFix").textContent = data.counts.FIX === null ? "—" : data.counts.FIX;
+      document.getElementById("mFail").textContent = data.counts.failed === null ? "—" : data.counts.failed;
+      const proc = data.processed === null ? "Pending" : `${data.processed} / ${data.row_count}`;
+      document.getElementById("progressNote").textContent = `Processed ${proc} products · ${data.mode_notice}`;
       if (data.export_ready) {
-        exportHint.textContent = "Synthetic demo exports ready (UTF-8 BOM CSV & XLSX, formula-injection protected):";
+        exportHint.textContent = mode === "v2_engine"
+          ? "Verified V2 engine exports ready (UTF-8 BOM CSV & XLSX, formula-injection protected):"
+          : "Synthetic demo exports ready (UTF-8 BOM CSV & XLSX, formula-injection protected):";
         exportLinks.innerHTML = Object.entries(data.export_files).map(([key, name]) =>
-          `<a class="btn btn-secondary" href="/api/export/demo/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">Download ${escapeHtml(name)}</a>`
+          `<a class="btn btn-secondary" href="/api/export/${encodeURIComponent(mode)}/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">Download ${escapeHtml(name)}</a>`
         ).join("");
       }
     }
+
+    startEngineBtn.addEventListener("click", async () => {
+      if (!currentDemoJobId) return;
+      startEngineBtn.disabled = true;
+      startBtn.disabled = true;
+      activeModeBadge.textContent = "REAL ENGINE · V2 (C04)";
+      activeModeBadge.classList.add("badge-real");
+      statusText.textContent = "Starting real V2 classification...";
+      const resp = await fetch("/api/engine/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ upload_job_id: currentDemoJobId })
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        statusText.textContent = data.error || "Engine unavailable.";
+        startBtn.disabled = false;
+        return;
+      }
+      currentEngineJobId = data.job_id;
+      updateDemoMetrics(data);
+      enginePollTimer = setInterval(async () => {
+        const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
+        const d = await r.json();
+        updateDemoMetrics(d);
+        if (["COMPLETED", "FAILED"].includes(d.state)) {
+          clearInterval(enginePollTimer); enginePollTimer = null;
+          startEngineBtn.disabled = false;
+          startBtn.disabled = false;
+          statusText.textContent = d.state === "COMPLETED"
+            ? `Completed (Real Engine) in ${Number(d.elapsed_seconds).toFixed(2)}s.`
+            : `Failed: ${d.error_message || "Engine error"}`;
+        }
+      }, 500);
+    });
 
     startBtn.addEventListener("click", async () => {
       if (!currentDemoJobId) return;
@@ -915,7 +1184,20 @@ def create_server(
                 return
 
             if path == "/api/config":
-                self._send_json(HTTPStatus.OK, app.admin_config.public_summary())
+                self._send_json(
+                    HTTPStatus.OK,
+                    app.admin_config.public_summary(engine_available=app._classification_engine is not None),
+                )
+                return
+
+            if path.startswith("/api/engine/job/"):
+                job_id = path.removeprefix("/api/engine/job/")
+                try:
+                    job = app.get_engine_job(job_id)
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, job.to_dict())
                 return
 
             if path.startswith("/api/job/"):
@@ -948,7 +1230,7 @@ def create_server(
                 else:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid export path."})
                     return
-                if mode not in ("demo", "c03_remote"):
+                if mode not in ("demo", "v2_engine", "c03_remote"):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid export mode."})
                     return
                 try:
@@ -997,6 +1279,37 @@ def create_server(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, job.to_dict())
+                return
+
+            if path == "/api/engine/start":
+                try:
+                    body = self._read_json_body()
+                    managed = app.start_engine_job(
+                        str(body.get("upload_job_id", "")),
+                        max_rows=body.get("max_rows"),
+                        auto_resume=body.get("auto_resume"),
+                    )
+                except RuntimeError as exc:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+                    return
+                except (KeyError, ResultValidationError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, managed.to_dict())
+                return
+
+            if path.startswith("/api/engine/resume/"):
+                job_id = path.removeprefix("/api/engine/resume/")
+                try:
+                    body = self._read_json_body()
+                    managed = app.resume_engine_job(job_id, max_rows=body.get("max_rows"))
+                except RuntimeError as exc:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+                    return
+                except (KeyError, ResultValidationError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, managed.to_dict())
                 return
 
             if path == "/api/remote/start-synthetic":
