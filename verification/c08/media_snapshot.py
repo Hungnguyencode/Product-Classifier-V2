@@ -1,16 +1,19 @@
 """Bind a local-only byte snapshot to every unique media reference in the cohort."""
 
+import io
 import re
+import stat
 from collections import Counter
 from pathlib import PurePosixPath
 from threading import Lock
 
 from product_classifier.config import V1Config
 from product_classifier.media import MediaLoader, split_urls
-from product_classifier.remote_artifacts import sha256
+from product_classifier.remote_artifacts import json_bytes, sha256
 
 MAX_BYTES = V1Config().max_download_bytes
-UNAVAILABLE = {"not_authorized", "not_found", "access_denied", "download_failed", "not_collected", "too_large"}
+UNAVAILABLE = {"not_authorized", "not_found", "access_denied", "download_failed", "not_collected", "too_large",
+               "corrupt", "empty", "ambiguous_local_file"}
 
 
 def inventory(cohort):
@@ -31,40 +34,68 @@ def inventory(cohort):
     return urls, references
 
 
-def template(cohort, cohort_sha256):
+def reference_report(cohort, cohort_sha256):
     _, references = inventory(cohort)
-    return {"version": 1, "cohort_sha256": cohort_sha256,
-            "approval_ref": "", "entries": {key: {"status": "pending"} for key in references},
-            "references": references}
+    return {"version": 1, "cohort_sha256": cohort_sha256, "references": references}
 
 
-def file_bytes(root, relative):
+def relative_path(relative):
     if not isinstance(relative, str) or not relative or "\\" in relative or ":" in relative:
         raise ValueError("Media paths must be relative to the local media directory")
     path = PurePosixPath(relative)
     if path.is_absolute() or ".." in path.parts or not path.parts:
         raise ValueError("Media paths must stay inside the local media directory")
+    return path
+
+
+class InvalidMedia(ValueError):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def file_bytes(root, relative):
     root = root.resolve()
-    target = (root / path).resolve()
-    if not target.is_relative_to(root) or not target.is_file():
-        raise ValueError("Declaring available media requires a file inside the media directory")
+    path = root / relative_path(relative)
+    target = path.resolve()
+    if target != path or not target.is_relative_to(root) or not stat.S_ISREG(target.stat().st_mode):
+        raise InvalidMedia("access_denied")
     with target.open("rb") as handle:
         data = handle.read(MAX_BYTES + 1)
-    if not data or len(data) > MAX_BYTES:
-        raise ValueError("Available media must be nonempty and within the engine download limit")
+    if not data:
+        raise InvalidMedia("empty")
+    if len(data) > MAX_BYTES:
+        raise InvalidMedia("too_large")
     return data
 
 
-def checked_entries(cohort, cohort_hash, document):
-    urls, refs = inventory(cohort)
-    if (document.get("version") != 1 or document.get("cohort_sha256") != cohort_hash
-            or not isinstance(document.get("approval_ref"), str) or not document["approval_ref"].strip()
-            or not isinstance(document.get("entries"), dict) or document["entries"].keys() != refs.keys()):
-        raise ValueError("Snapshot requires authorization and an explicit entry for every media reference")
-    return urls, refs, document["entries"]
+def eligibility(scope, cohort_hash, references):
+    if (not isinstance(scope, dict) or scope.get("version") != 1 or scope.get("cohort_sha256") != cohort_hash
+            or any(not isinstance(scope.get(key), str) or not scope[key].strip()
+                   for key in ("approval_ref", "scope_note"))):
+        raise ValueError("Batch media scope requires the cohort SHA-256, approval reference and documented scope")
+    selection = scope.get("eligible")
+    if selection == "all_cohort_refs":
+        eligible = set(references)
+    elif (isinstance(selection, list) and all(isinstance(key, str) and key in references for key in selection)
+          and len(selection) == len(set(selection))):
+        eligible = set(selection)
+    else:
+        raise ValueError("Specify all_cohort_refs or an explicit list of eligible media IDs")
+    exceptions = scope.get("exceptions", {})
+    overrides = scope.get("file_overrides", {})
+    if (not isinstance(exceptions, dict) or not exceptions.keys() <= references.keys()
+            or any(not isinstance(reason, str) or reason not in UNAVAILABLE for reason in exceptions.values())
+            or not isinstance(overrides, dict) or not overrides.keys() <= eligible - exceptions.keys()):
+        raise ValueError("Invalid scope exceptions or file overrides outside eligible media")
+    for key, relative in overrides.items():
+        path = relative_path(relative)
+        if path.stem in references and path.stem != key:
+            raise ValueError("File override refers to another cohort media ID")
+    return eligible, exceptions, overrides
 
 
-def normalized(data, root, *, frozen):
+def normalized(data, root):
     if not isinstance(data, dict):
         raise ValueError("Expected a local media entry object")
     if data.get("status") == "unavailable":
@@ -72,37 +103,111 @@ def normalized(data, root, *, frozen):
             raise ValueError("Use an explicit approved category for unavailable media")
         return data
     if (data.get("status") != "available"
-            or set(data) != ({"status", "file", "content_type", "sha256", "bytes"} if frozen
-                             else {"status", "file", "content_type"})
+            or set(data) != {"status", "file", "content_type", "sha256", "bytes"}
             or not isinstance(data["content_type"], str)
             or not re.fullmatch(r"image/[a-z0-9.+-]+|application/(pdf|octet-stream)", data["content_type"])):
         raise ValueError("Every media entry must be available with a local file or explicitly unavailable")
     payload = file_bytes(root, data["file"])
     calculated = dict(data, sha256=sha256(payload), bytes=len(payload))
-    if frozen and calculated != data:
+    if calculated != data:
         raise ValueError("Local media bytes no longer match the frozen SHA-256 snapshot")
     return calculated
 
 
-def freeze(cohort, cohort_hash, draft, root):
-    _, _, entries = checked_entries(cohort, cohort_hash, draft)
-    return {"version": 1, "cohort_sha256": cohort_hash, "approval_ref": draft["approval_ref"],
-            "entries": {key: normalized(entry, root, frozen=False) for key, entry in entries.items()}}
+def content_type(payload, loader):
+    from PIL import Image, ImageFile
+
+    if payload.startswith(b"%PDF-"):
+        loader.bytes_to_images(payload, "application/pdf")
+        return "application/pdf"
+    previous = ImageFile.LOAD_TRUNCATED_IMAGES
+    ImageFile.LOAD_TRUNCATED_IMAGES = False
+    try:
+        with Image.open(io.BytesIO(payload)) as image:
+            mime = Image.MIME.get(image.format, "application/octet-stream")
+            image.verify()
+        with Image.open(io.BytesIO(payload)) as image:
+            loader.image_to_rgb(image)
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = previous
+    return mime
+
+
+def inspect_media(root, relative, loader):
+    from PIL import Image
+
+    try:
+        payload = file_bytes(root, relative)
+    except InvalidMedia as exc:
+        return {"status": "unavailable", "reason": exc.reason}
+    except FileNotFoundError:
+        return {"status": "unavailable", "reason": "not_found"}
+    except OSError:
+        return {"status": "unavailable", "reason": "access_denied"}
+    try:
+        mime = content_type(payload, loader)
+    except ImportError:
+        raise RuntimeError("Install the pinned PDF/media dependencies before validating local assets") from None
+    except (ValueError, RuntimeError, OSError, SyntaxError, Image.DecompressionBombError):
+        return {"status": "unavailable", "reason": "corrupt"}
+    return {"status": "available", "file": relative, "content_type": mime,
+            "sha256": sha256(payload), "bytes": len(payload)}
+
+
+def freeze(cohort, cohort_hash, scope, root):
+    _, refs = inventory(cohort)
+    eligible, exceptions, overrides = eligibility(scope, cohort_hash, refs)
+    candidates = {}
+    automatic = eligible - exceptions.keys() - overrides.keys()
+    for path in root.iterdir() if automatic else ():
+        if path.stem in automatic:
+            candidates.setdefault(path.stem, []).append(path.name)
+    loader = MediaLoader(V1Config())
+    entries = {}
+    for key in refs:
+        reason = exceptions.get(key)
+        files = [overrides[key]] if key in overrides else candidates.get(key, [])
+        if reason is None:
+            if key not in eligible:
+                reason = "not_authorized"
+            elif len(files) != 1:
+                reason = "ambiguous_local_file" if files else "not_found"
+        entries[key] = ({"status": "unavailable", "reason": reason} if reason
+                        else inspect_media(root, files[0], loader))
+    return {"version": 2, "cohort_sha256": cohort_hash, "authorization_scope": scope,
+            "authorization_sha256": sha256(json_bytes(scope)), "entries": entries}
 
 
 class SnapshotMedia:
     def __init__(self, cohort, cohort_hash, document, root):
-        self.urls, references, self.entries = checked_entries(cohort, cohort_hash, document)
+        self.urls, references = inventory(cohort)
+        scope = document.get("authorization_scope")
+        if (document.get("version") != 2 or document.get("cohort_sha256") != cohort_hash
+                or sha256(json_bytes(scope)) != document.get("authorization_sha256")
+                or not isinstance(document.get("entries"), dict)
+                or document["entries"].keys() != references.keys()):
+            raise ValueError("Snapshot requires verified scope and a record for every media reference")
+        eligible, exceptions, overrides = eligibility(scope, cohort_hash, references)
+        self.entries = document["entries"]
         self.root = root
         self.failures = []
         self.lock = Lock()
         reasons = Counter()
-        for entry in self.entries.values():
-            normalized(entry, root, frozen=True)
+        for key, entry in self.entries.items():
+            excluded = exceptions.get(key) or ("not_authorized" if key not in eligible else None)
+            if excluded and entry != {"status": "unavailable", "reason": excluded}:
+                raise ValueError("Snapshot attempts to include media excluded from the approved scope")
+            if isinstance(entry, dict) and entry.get("status") == "available":
+                path = relative_path(entry.get("file"))
+                if ((key in overrides and entry["file"] != overrides[key])
+                        or (key not in overrides and (len(path.parts) != 1 or path.stem != key))):
+                    raise ValueError("Snapshot path differs from its authorized media mapping")
+            normalized(entry, root)
             if entry["status"] == "unavailable":
                 reasons[entry["reason"]] += 1
         self.coverage = {
             "unique_references": len(self.entries),
+            "authorization_sha256": document["authorization_sha256"],
             "unique_available": len(self.entries) - sum(reasons.values()),
             "unique_unavailable_by_reason": dict(reasons),
             "rows_with_unavailable_reference": len({

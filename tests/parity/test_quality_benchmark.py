@@ -14,8 +14,8 @@ from product_classifier.remote_artifacts import sha256
 from product_classifier.runtime_v2 import Runtime
 from tests.parity.test_engine_v2 import helpers, model, verdict
 from verification.c08 import cohort as preparation
-from verification.c08 import local_run
-from verification.c08.media_snapshot import SnapshotMedia, freeze, template
+from verification.c08 import local_run, media_snapshot
+from verification.c08.media_snapshot import SnapshotMedia, freeze, reference_report
 from verification.c08.scoring import evaluate, historical_report, labels_for
 
 
@@ -66,10 +66,11 @@ def test_prepare_full_join_preserves_source_fields_and_ignores_match(tmp_path, m
     assert first["source"] == rows[599] and first["source"]["size"] == "007"
     assert first["original_human"] == "PER" and first["proposed_human"] == "FIX"
     assert cohort["strict_design_subsets"] == 1
-    report = historical_report(cohort)
-    assert report["adjudication"]["primary_label_set"] == "original"
+    report = historical_report(cohort, po_manifest(cohort))
+    assert report["adjudication"]["primary_label_set"] == "po_confirmed"
     assert report["historical_v1"]["original"]["raw"]["confusion"] == dict(TP=200, FP=0, FN=400, TN=0)
     assert report["historical_v1"]["proposed_sensitivity"]["raw"]["confusion"] == dict(TP=200, FP=0, FN=399, TN=1)
+    assert report["historical_v1"]["po_confirmed"]["raw"]["confusion"] == dict(TP=200, FP=0, FN=400, TN=0)
     with paths["reviewed"].open("ab") as handle:
         handle.write(b"changed")
     with pytest.raises(ValueError, match="workbook SHA-256"):
@@ -103,10 +104,17 @@ def wire_run(cohort, engine, labels):
                 ])
 
 
+def po_manifest(cohort, *, extra=()):
+    return dict(version=1, label_set_id="po-test-v1", workbook_sha256=cohort["source_sha256"]["workbooks"],
+                po_reference="test confirmation",
+                decisions=[dict(entry, final=entry["original"]) for entry in cohort["proposed_changes"]] + list(extra))
+
+
 def test_evaluate_weighted_abstentions_pairing_transitions_and_mapping(cohort):
     v1 = wire_run(cohort, "v1", ("FIX", "PER", "PER"))
     v2 = wire_run(cohort, "v2", ("PER", "FIX", None))
-    report = evaluate(cohort, "cohort", v1, v2)
+    labels = po_manifest(cohort)
+    report = evaluate(cohort, "cohort", v1, v2, labels)
     original = report["label_sets"]["original"]
     weighted = original["v2"]["weighted"]
     assert weighted["coverage"] == weighted["all_cohort"]["accuracy"] == 4 / 9
@@ -121,56 +129,61 @@ def test_evaluate_weighted_abstentions_pairing_transitions_and_mapping(cohort):
         ("false_negative", "correct"), ("false_positive", "correct"), ("correct", "failed"),
     }
     with pytest.raises(ValueError, match="same frozen cohort"):
-        evaluate(cohort, "cohort", v1, dict(v2, media_sha256="different"))
+        evaluate(cohort, "cohort", v1, dict(v2, media_sha256="different"), labels)
     with pytest.raises(ValueError, match="account for every row"):
-        evaluate(cohort, "cohort", v1, dict(v2, rows=v2["rows"][1:]))
+        evaluate(cohort, "cohort", v1, dict(v2, rows=v2["rows"][1:]), labels)
     with pytest.raises(ValueError, match="Invalid or duplicate"):
-        evaluate(cohort, "cohort", v1, dict(v2, rows=[dict(v2["rows"][0], original_row_index=98), *v2["rows"][1:]]))
+        evaluate(cohort, "cohort", v1, dict(v2, rows=[dict(v2["rows"][0], original_row_index=98), *v2["rows"][1:]]),
+                 labels)
 
 
 def test_adjudication_is_explicit_and_does_not_replace_original(cohort):
-    proposed = cohort["proposed_changes"][0]
-    approved = dict(workbook_sha256=cohort["source_sha256"]["workbooks"], po_reference="test fixture",
-                    decisions=[dict(proposed, rationale="fixture decision", decision="apply_proposal")])
+    approved = po_manifest(cohort, extra=(
+        dict(sample_id="S2", original_row_index=97, original="PER", proposed="PER", final="FIX"),
+    ))
     sets, state = labels_for(cohort, approved)
-    assert state["primary_label_set"] == "adjudicated"
-    assert sets["original"][0] == "PER" and sets["adjudicated"][0] == "FIX"
+    assert state["primary_label_set"] == "po_confirmed"
+    assert sets["original"] == ["PER", "FIX", "PER"]
+    assert sets["proposed_sensitivity"] == ["FIX", "FIX", "PER"]
+    assert sets["po_confirmed"] == ["PER", "FIX", "FIX"]
+    assert state["changes_from_original"] == 1 and state["decisions_recorded"] == 2
     with pytest.raises(ValueError, match="explicit decisions"):
         labels_for(cohort, dict(approved, decisions=[]))
-    with pytest.raises(ValueError, match="identify the source workbook"):
+    with pytest.raises(ValueError, match="workbook hashes"):
         labels_for(cohort, dict(approved, workbook_sha256={}))
+    wrong_index = dict(approved["decisions"][1], original_row_index=98)
+    with pytest.raises(ValueError, match="Invalid or duplicate"):
+        labels_for(cohort, dict(approved, decisions=[approved["decisions"][0], wrong_index]))
+    report = historical_report(cohort, approved)["historical_v1"]
+    assert report["proposed_sensitivity"]["raw"]["confusion"] != report["po_confirmed"]["raw"]["confusion"]
+
+
+def scope():
+    return {"version": 1, "cohort_sha256": "cohort", "approval_ref": "test fixture", "scope_note": "test images",
+            "eligible": "all_cohort_refs"}
 
 
 def create_media(tmp_path, cohort):
-    for i, color in enumerate(("blue", "red"), start=1):
+    for i, color in enumerate(("blue", "red"), start=2):
         buffer = io.BytesIO()
         Image.new("RGB", (8, 8), color).save(buffer, format="PNG")
-        (tmp_path / f"image-{i}.png").write_bytes(buffer.getvalue())
-    draft = template(cohort, "cohort")
-    draft["approval_ref"] = "test fixture"
-    draft["entries"] = {
-        "m00001": {"status": "unavailable", "reason": "not_found"},
-        "m00002": {"status": "available", "file": "image-1.png", "content_type": "image/png"},
-        "m00003": {"status": "available", "file": "image-2.png", "content_type": "image/png"},
-    }
-    return draft, freeze(cohort, "cohort", draft, tmp_path)
+        (tmp_path / f"m{i:05d}.png").write_bytes(buffer.getvalue())
+    return freeze(cohort, "cohort", scope(), tmp_path)
 
 
 def test_media_snapshot_validates_all_entries_local_paths_and_content(tmp_path, cohort):
-    draft, frozen = create_media(tmp_path, cohort)
+    frozen = create_media(tmp_path, cohort)
     media = SnapshotMedia(cohort, "cohort", frozen, tmp_path)
     fetched = media.load_row(0, cohort["entries"][0]["source"])
     assert fetched["artworks"][0]["source"] == "thumbnail" and fetched["errors"]
     assert media.coverage["unique_unavailable_by_reason"] == {"not_found": 1}
-    changed = deepcopy(draft)
+    changed = deepcopy(frozen)
     del changed["entries"]["m00001"]
-    with pytest.raises(ValueError, match="explicit entry"):
-        freeze(cohort, "cohort", changed, tmp_path)
-    changed = deepcopy(draft)
-    changed["entries"]["m00002"]["file"] = "../image-1.png"
+    with pytest.raises(ValueError, match="record for every media"):
+        SnapshotMedia(cohort, "cohort", changed, tmp_path)
     with pytest.raises(ValueError, match="stay inside"):
-        freeze(cohort, "cohort", changed, tmp_path)
-    (tmp_path / "image-1.png").write_bytes(b"changed")
+        freeze(cohort, "cohort", dict(scope(), file_overrides={"m00002": "../image.png"}), tmp_path)
+    (tmp_path / "m00002.png").write_bytes(b"changed")
     with pytest.raises(ValueError, match="frozen SHA-256"):
         SnapshotMedia(cohort, "cohort", frozen, tmp_path)
     with pytest.raises(ValueError, match="changed after snapshot"):
@@ -179,8 +192,44 @@ def test_media_snapshot_validates_all_entries_local_paths_and_content(tmp_path, 
         media.assert_unchanged_during_run()
 
 
+def test_batch_scope_records_missing_corrupt_and_inaccessible(tmp_path, monkeypatch, cohort):
+    (tmp_path / "m00001.png").write_bytes(b"invalid PNG")
+    (tmp_path / "m00003.png").mkdir()
+    report = reference_report(cohort, "cohort")
+    assert list(report["references"]) == ["m00001", "m00002", "m00003"]
+    frozen = freeze(cohort, "cohort", scope(), tmp_path)
+    media = SnapshotMedia(cohort, "cohort", frozen, tmp_path)
+    assert media.coverage["unique_available"] == 0
+    assert media.coverage["unique_unavailable_by_reason"] == {"corrupt": 1, "not_found": 1, "access_denied": 1}
+    real_read = media_snapshot.file_bytes
+    monkeypatch.setattr(media_snapshot, "file_bytes", Mock(side_effect=real_read))
+    with pytest.raises(ValueError, match="approval reference"):
+        freeze(cohort, "cohort", dict(scope(), approval_ref=""), tmp_path)
+    media_snapshot.file_bytes.assert_not_called()
+
+
+def test_batch_scope_excludes_bytes_and_accepts_only_authorized_overrides(tmp_path, monkeypatch, cohort):
+    frozen_all = create_media(tmp_path, cohort)
+    (tmp_path / "approved-cache.png").write_bytes((tmp_path / "m00003.png").read_bytes())
+    check = Mock(wraps=media_snapshot.file_bytes)
+    monkeypatch.setattr(media_snapshot, "file_bytes", check)
+    limited = dict(scope(), eligible=["m00001", "m00002"], exceptions={"m00002": "not_authorized"},
+                   file_overrides={"m00001": "approved-cache.png"})
+    frozen = freeze(cohort, "cohort", limited, tmp_path)
+    check.assert_called_once_with(tmp_path, "approved-cache.png")
+    assert frozen["entries"]["m00001"]["status"] == "available"
+    assert frozen["entries"]["m00002"]["reason"] == frozen["entries"]["m00003"]["reason"] == "not_authorized"
+    with pytest.raises(ValueError, match="outside eligible"):
+        freeze(cohort, "cohort", dict(limited, file_overrides={"m00002": "m00003.png"}), tmp_path)
+    with pytest.raises(ValueError, match="another cohort media ID"):
+        freeze(cohort, "cohort", dict(limited, file_overrides={"m00001": "m00003.png"}), tmp_path)
+    frozen["entries"]["m00003"] = frozen_all["entries"]["m00003"]
+    with pytest.raises(ValueError, match="excluded from the approved scope"):
+        SnapshotMedia(cohort, "cohort", frozen, tmp_path)
+
+
 def test_local_run_reuses_real_engine_code_with_fixture_adapters(tmp_path, monkeypatch, cohort):
-    _, frozen = create_media(tmp_path, cohort)
+    frozen = create_media(tmp_path, cohort)
     media = SnapshotMedia(cohort, "cohort", frozen, tmp_path)
     torch = SimpleNamespace(cuda=SimpleNamespace(synchronize=Mock()))
     monkeypatch.setitem(sys.modules, "torch", torch)
@@ -200,7 +249,7 @@ def test_local_run_reuses_real_engine_code_with_fixture_adapters(tmp_path, monke
     monkeypatch.setattr(local_run, "load_runtime", runtime)
     first, second = [local_run.run_arm(engine, cohort, "cohort", media, "media", tmp_path, tmp_path)
                      for engine in ("v1", "v2")]
-    report = evaluate(cohort, "cohort", first, second)
+    report = evaluate(cohort, "cohort", first, second, po_manifest(cohort))
     for result in (first, second):
         assert [row["classification"] for row in result["rows"]] == ["FIX", "FIX", None]
         assert result["rows"][0]["source_used"] == "thumbnail"

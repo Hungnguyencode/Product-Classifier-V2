@@ -8,16 +8,21 @@ Nhánh `feature/quality-benchmark` từ main `473fd296ba8f61e447a8ab656304c83d8b
 | --- | --- | ---: | ---: | ---: | ---: |
 | Gốc | 190 / 10 / 78 / 322 | 82,6059% | 95,8922% | 42,9713% | 59,3477% |
 | Đề xuất | 190 / 10 / 76 / 324 | 83,0415% | 95,8922% | 43,6143% | 59,9581% |
+| PO xác nhận (chuẩn chính) | 190 / 10 / 76 / 324 | 83,042024% | 95,892158% | 43,615114% | 59,958845% |
 
-Confusion là raw. Phần trăm là weighted theo V1/provider. Đã xác minh hash hai workbook, 600 Sample ID và index duy nhất, 200 dự đoán V1 PER, 400 V1 FIX, tổng weight 3.882 trong sai số số thực. Hai đề xuất PER → FIX là S023 (2388) và S113 (4388). 598 nhãn giữ nguyên, gồm S567 (3207) vẫn PER chờ phân xử. Hai ô MATCH stale được bỏ qua. Có 69 danh sách thiết kế dạng tập con và workbook thiếu size. Mapping lấy cả sáu trường từ CSV gốc.
+Confusion là raw. Phần trăm trong bảng là weighted theo V1/provider. Với bộ PO, raw accuracy, precision, recall và F1 lần lượt là 85,666667%, 95,000000%, 71,428571% và 81,545064%. PO giữ S023 (2388) là PER, đổi S113 (4388) và S567 (3207) thành FIX. Tổng cộng có hai thay đổi so với workbook gốc.
 
-Nguồn root, workbook gốc và ba V1 final CSV ở `legacy/private/`. Workbook reviewed ở `C:/Users/Admin/Downloads/Product_Classifier_Benchmark_600_Reviewed_2_labels.xlsx`. Kết quả chuẩn bị local trong `runtime/c08-473fd29/` gồm `cohort.json`, `baseline.json` và `media-draft.json` với 1.089 tham chiếu duy nhất. Thư mục này được Git bỏ qua.
+Đã xác minh hash hai workbook, 600 Sample ID và index duy nhất, 200 dự đoán V1 PER, 400 V1 FIX, tổng trọng số 3.882 trong sai số số thực. Harness bỏ qua MATCH. Mapping lấy đủ sáu trường từ root CSV, gồm danh sách thiết kế đầy đủ cho 69 dòng.
+
+Nguồn root, workbook gốc và ba V1 final CSV ở `legacy/private/`. Workbook reviewed ở `C:/Users/Admin/Downloads/Product_Classifier_Benchmark_600_Reviewed_2_labels.xlsx`. Manifest PO phiên bản `c08-po-final-v1` nằm ở `runtime/c08-473fd29/po-labels-v1.json`, SHA-256 `d1f61e92c45a4cf7f1d226f91c86ae32c7ffdd38fe9017118b18f06986b56163`. `runtime/c08-po-final/` chứa cohort và báo cáo baseline mới. Manifest private và dữ liệu nằm ngoài Git.
 
 ## Kiểm thử và nghiệm thu còn mở
 
 | Lệnh | Kết quả |
 | --- | --- |
-| `python -X utf8 -m pytest -q tests/parity/test_quality_benchmark.py tests/parity/test_engine_v2.py tests/parity/test_final_verification.py tests/io -ra` | **41 đạt, 0 lỗi, 0 bỏ qua**, Python 3.12.6. |
-| CLI `prepare` và `media-template` trên nguồn private thật | Thành công. Baseline và bộ template tái lập được. |
+| `python -X utf8 -m pytest -q tests/parity/test_quality_benchmark.py tests/parity/test_engine_v2.py tests/parity/test_final_verification.py tests/io -ra` | **43 đạt, 0 lỗi, 0 bỏ qua**, Python 3.12.6. |
+| CLI `prepare` và `media-inventory` trên nguồn private thật | Cohort 600 dòng giữ nguyên byte. Baseline PO khớp đến sáu số thập phân. Inventory có 1.089 tham chiếu duy nhất. |
 
-Các ca cục bộ kiểm mapping, hash media, xác nhận adjudication, lỗi kỹ thuật, coverage, ghép cặp và hai engine với adapter giả lập. Chưa chạy V1/V2 trên media khách hàng. Cần snapshot media được cấp quyền và môi trường CUDA có đủ artifact pin, sau đó chạy hai lượt cục bộ theo [runbook Windows](../../verification/c08/README.md). Máy hiện tại chưa cài PyTorch CUDA. Xác nhận PO cho hai đề xuất và adjudication S567 còn chờ. Holdout mới ở bước [kế hoạch](C08_HOLDOUT_PLAN.md). Chưa upload, chạy cloud hoặc merge.
+Kiểm thử xác minh nhãn PO có thể giữ lại một nhãn gốc và đổi một nhãn ngoài đề xuất. Kiểm thử media xác minh phạm vi hàng loạt, ngoại lệ, hash, file thiếu/hỏng/không đọc được và từ chối byte ngoài phạm vi. Hai engine chạy offline với adapter giả lập.
+
+Chưa có xác nhận quyền media khách hàng hoặc snapshot được duyệt. Máy hiện tại chưa cài PyTorch CUDA. Sau khi có hai điều kiện này, dùng [runbook Windows](../../verification/c08/README.md) để đóng băng snapshot và chạy V1/V2 cùng một máy nội bộ. Holdout mới ở bước [kế hoạch](C08_HOLDOUT_PLAN.md). Chưa upload, chạy cloud hoặc merge.

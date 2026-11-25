@@ -7,7 +7,7 @@ from pathlib import Path
 from product_classifier.remote_artifacts import json_bytes, sha256
 
 from verification.c08.cohort import ORIGINAL, REVIEWED, ROOT, prepare
-from verification.c08.media_snapshot import SnapshotMedia, freeze, template
+from verification.c08.media_snapshot import SnapshotMedia, freeze, reference_report
 from verification.c08.scoring import evaluate, historical_report
 
 
@@ -28,14 +28,17 @@ def main():
     local.add_argument("--source-dir", type=Path, required=True)
     local.add_argument("--reviewed", type=Path, required=True, help=f"Path to {REVIEWED}")
     local.add_argument("--out-dir", type=Path, required=True)
-    for command in ("media-template", "freeze-media", "run", "evaluate"):
+    local.add_argument("--po-labels", type=Path, required=True)
+    for command in ("baseline", "media-inventory", "freeze-media", "run", "evaluate"):
         action = sub.add_parser(command)
         action.add_argument("--cohort", type=Path, required=True)
         action.add_argument("--out", type=Path, required=True)
         if command in ("freeze-media", "run"):
             action.add_argument("--media-dir", type=Path, required=True)
         if command == "freeze-media":
-            action.add_argument("--draft", type=Path, required=True)
+            action.add_argument("--scope", type=Path, required=True)
+        if command in ("baseline", "evaluate"):
+            action.add_argument("--po-labels", type=Path, required=True)
         if command == "run":
             action.add_argument("--engine", choices=("v1", "v2"), required=True)
             action.add_argument("--media", type=Path, required=True)
@@ -43,23 +46,25 @@ def main():
         if command == "evaluate":
             action.add_argument("--v1", type=Path, required=True)
             action.add_argument("--v2", type=Path, required=True)
-            action.add_argument("--adjudication", type=Path)
     args = parser.parse_args()
     try:
         if args.action == "prepare":
             cohort = prepare(args.source_dir / ROOT, args.source_dir / ORIGINAL, args.reviewed, args.source_dir)
+            report = historical_report(cohort, read_document(args.po_labels)[0])
             args.out_dir.mkdir(parents=True, exist_ok=False)
             write_document(args.out_dir / "cohort.json", cohort)
-            write_document(args.out_dir / "baseline.json", historical_report(cohort))
-            print(f"C08: prepared {len(cohort['entries'])} rows and two historical baselines in {args.out_dir}")
+            write_document(args.out_dir / "baseline.json", report)
+            print(f"C08: prepared {len(cohort['entries'])} rows and PO-confirmed baseline in {args.out_dir}")
             return
         if args.out.exists() or not args.out.parent.is_dir():
             raise ValueError("Choose a new output file in an existing local directory")
         cohort, digest = read_document(args.cohort)
-        if args.action == "media-template":
-            report = template(cohort, digest)
+        if args.action == "baseline":
+            report = historical_report(cohort, read_document(args.po_labels)[0])
+        elif args.action == "media-inventory":
+            report = reference_report(cohort, digest)
         elif args.action == "freeze-media":
-            report = freeze(cohort, digest, read_document(args.draft)[0], args.media_dir)
+            report = freeze(cohort, digest, read_document(args.scope)[0], args.media_dir)
         elif args.action == "run":
             from verification.c08.local_run import run_arm
 
@@ -67,8 +72,8 @@ def main():
             media = SnapshotMedia(cohort, digest, document, args.media_dir)
             report = run_arm(args.engine, cohort, digest, media, media_sha, args.models, args.out.parent)
         else:
-            adjudication = read_document(args.adjudication)[0] if args.adjudication else None
-            report = evaluate(cohort, digest, read_document(args.v1)[0], read_document(args.v2)[0], adjudication)
+            report = evaluate(cohort, digest, read_document(args.v1)[0], read_document(args.v2)[0],
+                              read_document(args.po_labels)[0])
         write_document(args.out, report)
         print(f"C08: wrote {args.out}")
     except (OSError, KeyError, ValueError, RuntimeError) as exc:

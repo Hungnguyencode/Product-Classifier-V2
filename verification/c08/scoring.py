@@ -4,6 +4,8 @@ import math
 import re
 from collections import Counter, defaultdict
 
+from product_classifier.remote_artifacts import json_bytes, sha256
+
 from verification.c08.cohort import LABELS
 
 
@@ -45,35 +47,40 @@ def metrics(rows, labels, predictions):
             for key, weighted in (("raw", False), ("weighted", True))}
 
 
-def labels_for(cohort, adjudication=None):
+def labels_for(cohort, adjudication):
     rows = cohort["entries"]
     sets = {"original": [row["original_human"] for row in rows],
             "proposed_sensitivity": [row["proposed_human"] for row in rows]}
-    if adjudication is None:
-        return sets, {"status": "pending", "primary_label_set": "original"}
-    changes = {row["sample_id"]: row for row in cohort["proposed_changes"]}
+    by_id = {row["sample_id"]: row for row in rows}
+    proposed_changes = {row["sample_id"] for row in cohort["proposed_changes"]}
     decisions = {}
-    if (adjudication.get("workbook_sha256") != cohort["source_sha256"]["workbooks"]
+    if (adjudication.get("version") != 1
+            or not isinstance(adjudication.get("label_set_id"), str) or not adjudication["label_set_id"].strip()
+            or adjudication.get("workbook_sha256") != cohort["source_sha256"]["workbooks"]
             or not isinstance(adjudication.get("decisions"), list)
             or not isinstance(adjudication.get("po_reference"), str) or not adjudication["po_reference"].strip()):
-        raise ValueError("Adjudication must identify the source workbook hashes and actual PO authorization")
+        raise ValueError("PO label manifest requires a version, label set ID, workbook hashes and actual PO confirmation")
     for entry in adjudication["decisions"]:
         key = entry["sample_id"]
-        change = changes.get(key)
-        if (change is None or key in decisions or any(entry.get(field) != val for field, val in change.items())
-                or entry.get("decision") not in ("apply_proposal", "retain_original")
-                or not isinstance(entry.get("rationale"), str) or not entry["rationale"].strip()):
+        row = by_id.get(key)
+        if (row is None or key in decisions or type(entry.get("original_row_index")) is not int
+                or entry["original_row_index"] != row["original_row_index"]
+                or entry.get("original") != row["original_human"]
+                or entry.get("proposed") != row["proposed_human"] or entry.get("final") not in LABELS):
             raise ValueError("Invalid or duplicate adjudication decision")
-        decisions[key] = entry["decision"]
-    if decisions.keys() != changes.keys():
+        decisions[key] = entry["final"]
+    if not proposed_changes <= decisions.keys():
         raise ValueError("All proposed label changes require explicit decisions")
-    sets["adjudicated"] = [row["proposed_human"] if decisions.get(row["sample_id"]) == "apply_proposal"
-                           else row["original_human"] for row in rows]
-    return sets, {"status": "proposals_adjudicated", "primary_label_set": "adjudicated",
-                  "decisions": decisions, "unresolved_sample_ids": ["S567"]}
+    sets["po_confirmed"] = [decisions.get(row["sample_id"], row["original_human"]) for row in rows]
+    return sets, {
+        "status": "po_confirmed", "primary_label_set": "po_confirmed",
+        "label_set_id": adjudication["label_set_id"], "manifest_version": adjudication["version"],
+        "manifest_sha256": sha256(json_bytes(adjudication)), "decisions_recorded": len(decisions),
+        "changes_from_original": sum(a != b for a, b in zip(sets["original"], sets["po_confirmed"])),
+    }
 
 
-def historical_report(cohort, adjudication=None):
+def historical_report(cohort, adjudication):
     rows = cohort["entries"]
     label_sets, state = labels_for(cohort, adjudication)
     predictions = [{"classification": row["historical_v1"]} for row in rows]
@@ -82,7 +89,6 @@ def historical_report(cohort, adjudication=None):
         "strict_design_subsets": cohort["strict_design_subsets"],
         "historical_prediction_strata": dict(Counter(row["historical_v1"] for row in rows)),
         "proposed_changes": cohort["proposed_changes"], "adjudication": state,
-        "unresolved_sample_ids": ["S567"],
         "historical_v1": {key: metrics(rows, labels, predictions) for key, labels in label_sets.items()},
     }
 
@@ -141,7 +147,7 @@ def compare(rows, labels, v1, v2):
     }
 
 
-def evaluate(cohort, cohort_sha256, first, second, adjudication=None):
+def evaluate(cohort, cohort_sha256, first, second, adjudication):
     if (first.get("engine") != "v1" or second.get("engine") != "v2"
             or first.get("cohort_sha256") != cohort_sha256 or second.get("cohort_sha256") != cohort_sha256
             or any(not first.get(key) or first[key] != second.get(key)
@@ -164,7 +170,7 @@ def evaluate(cohort, cohort_sha256, first, second, adjudication=None):
         }
     return {
         "cohort_sha256": cohort_sha256, "media_sha256": first["media_sha256"],
-        "adjudication": state, "unresolved_sample_ids": ["S567"], "label_sets": studies,
+        "adjudication": state, "label_sets": studies,
         "historical_v1_to_rerun": transitions(rows, [row["historical_v1"] for row in rows], classifications(v1)),
         "v1_to_v2": transitions(rows, classifications(v1), classifications(v2)),
         "technical_errors": {name: dict(Counter(code for row in records for code in set(row["errors"])))
