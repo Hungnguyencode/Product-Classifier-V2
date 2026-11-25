@@ -133,13 +133,33 @@ def _read_csv_bytes(data: bytes) -> tuple[str, list[dict[str, str]]]:
 
     delimiter = _detect_csv_delimiter(text)
     fmt = "csv_semicolon" if delimiter == ";" else "csv_comma"
+    missing_sentinel = object()
+    extra_key = "__extra_fields__"
+
     with io.StringIO(text, newline="") as stream:
-        reader = csv.DictReader(stream, delimiter=delimiter)
-        _validate_headers(list(reader.fieldnames) if reader.fieldnames else None)
-        rows = [
-            {col: ("" if row.get(col) is None else str(row[col])) for col in REQUIRED_COLUMNS}
-            for row in reader
-        ]
+        reader = csv.DictReader(
+            stream,
+            delimiter=delimiter,
+            restkey=extra_key,
+            restval=missing_sentinel,
+        )
+        normalized_headers = _validate_headers(
+            list(reader.fieldnames) if reader.fieldnames else None
+        )
+        reader.fieldnames = normalized_headers
+
+        rows: list[dict[str, str]] = []
+        for row_num, row in enumerate(reader, start=1):
+            if extra_key in row:
+                raise InputValidationError(
+                    f"Malformed CSV row {row_num}: found {len(row[extra_key])} extra field(s)."
+                )
+            if any(row.get(col) is missing_sentinel for col in normalized_headers):
+                raise InputValidationError(
+                    f"Malformed CSV row {row_num}: missing field(s) compared to header."
+                )
+            rows.append({col: str(row[col]) for col in REQUIRED_COLUMNS})
+
     if not rows:
         raise InputValidationError("CSV contains no data rows.")
     return fmt, rows

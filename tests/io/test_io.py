@@ -59,6 +59,44 @@ def test_read_products_rejects_invalid_inputs_without_guessing(tmp_path: Path) -
         read_products(tmp_path / "does_not_exist.csv")
 
 
+def test_read_products_csv_header_whitespace_preserves_values(tmp_path: Path) -> None:
+    """Bug 1 fix: surrounding whitespace in CSV headers must not silently lose values."""
+    csv_path = tmp_path / "spaced_headers.csv"
+    csv_path.write_bytes(
+        b"\xef\xbb\xbf provider ; title ; product_type ; size ; thumbnail ; designs \n"
+        b"alpha;Custom Mug;mug;11oz;https://cdn.example.invalid/t.png;https://cdn.example.invalid/d.png\n"
+    )
+    loaded = read_products(csv_path)
+    assert len(loaded.rows) == 1
+    assert loaded.rows[0] == {
+        "provider": "alpha",
+        "title": "Custom Mug",
+        "product_type": "mug",
+        "size": "11oz",
+        "thumbnail": "https://cdn.example.invalid/t.png",
+        "designs": "https://cdn.example.invalid/d.png",
+    }
+
+
+def test_read_products_rejects_malformed_csv_missing_or_extra_fields(tmp_path: Path) -> None:
+    """Bug 2 fix: malformed CSV rows with missing or extra fields must raise InputValidationError."""
+    missing_fields = tmp_path / "missing_fields.csv"
+    missing_fields.write_bytes(
+        b"\xef\xbb\xbfprovider;title;product_type;size;thumbnail;designs\n"
+        b"alpha;Only Three Fields;mug\n"
+    )
+    with pytest.raises(InputValidationError, match="missing field"):
+        read_products(missing_fields)
+
+    extra_fields = tmp_path / "extra_fields.csv"
+    extra_fields.write_bytes(
+        b"\xef\xbb\xbfprovider;title;product_type;size;thumbnail;designs\n"
+        b"alpha;Too;Many;Fields;https://cdn.example.invalid/t.png;https://cdn.example.invalid/d.png;EXTRA\n"
+    )
+    with pytest.raises(InputValidationError, match="extra field"):
+        read_products(extra_fields)
+
+
 def test_export_roundtrip_conservation_and_order_preservation(tmp_path: Path) -> None:
     artifacts = generate_all(tmp_path / "fx")
     loaded = read_products(tmp_path / "fx" / artifacts["input_csv_semicolon_bom"]["rel_path"])
