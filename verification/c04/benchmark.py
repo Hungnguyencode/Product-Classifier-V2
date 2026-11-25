@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from collections import Counter
 from importlib.metadata import version
 from pathlib import Path
@@ -94,6 +95,19 @@ def gpu_samples(stop, samples, start):
         stop.wait(1)
 
 
+def initialize_cuda_stats(torch, devices):
+    for device in devices:
+        scratch = torch.empty(1, device=f"cuda:{device}")
+        torch.cuda.synchronize(device)
+        del scratch
+        torch.cuda.reset_peak_memory_stats(device)
+
+
+def failure_report(arm, exc):
+    return {"arm": arm, "status": "failed", "error_type": type(exc).__name__,
+            "error_message": str(exc), "traceback": traceback.format_exc()}
+
+
 def arm_run(arm, snapshot, work, model_dir, expected_sha):
     import torch
 
@@ -114,8 +128,7 @@ def arm_run(arm, snapshot, work, model_dir, expected_sha):
     if torch.cuda.device_count() < len(devices):
         raise RuntimeError("Missing CUDA device")
     setup = time.perf_counter()
-    for device in devices:
-        torch.cuda.reset_peak_memory_stats(device)
+    initialize_cuda_stats(torch, devices)
     runtime = load_runtime(config, legacy=legacy)
     setup_seconds = time.perf_counter() - setup
     setup_peaks = {device: torch.cuda.max_memory_allocated(device) for device in devices}
@@ -255,7 +268,7 @@ def main():
         try:
             report = arm_run(args.arm, args.snapshot, args.work, args.model_dir, args.expected_sha)
         except Exception as exc:
-            report = {"arm": args.arm, "status": "failed", "error_type": type(exc).__name__}
+            report = failure_report(args.arm, exc)
         save(args.work / "arm.json", report)
 
 

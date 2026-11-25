@@ -9,6 +9,7 @@ from .captions import CLIP_CAPTIONS
 from .config import CLIP_ID, MODEL_ID
 from .evidence import CLIPAdapter, RapidOCRAdapter, YuNetAdapter
 from .policy_v2 import SYSTEM_PROMPT
+from .profile_v2 import trace_span
 from .qwen import QwenAdapter
 
 QWEN_REV = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
@@ -69,6 +70,8 @@ def checked_file(path, expected):
 
 
 class QwenV2Adapter(QwenAdapter):
+    profile = None
+
     def empty_cache(self):
         with self.torch.cuda.device(self.device):
             self.torch.cuda.empty_cache()
@@ -76,24 +79,31 @@ class QwenV2Adapter(QwenAdapter):
     def generate(self, image, model_context, *, image_limit):
         from PIL import Image
 
-        visual = image.copy()
-        visual.thumbnail((image_limit, image_limit), Image.Resampling.LANCZOS)
-        messages = [
-            {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
-            {"role": "user", "content": [{"type": "image", "image": visual}, {"type": "text", "text": model_context}]},
-        ]
+        with trace_span(self.profile, "qwen_resize", device=self.device):
+            visual = image.copy()
+            visual.thumbnail((image_limit, image_limit), Image.Resampling.LANCZOS)
+            messages = [
+                {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+                {"role": "user", "content": [{"type": "image", "image": visual},
+                                             {"type": "text", "text": model_context}]},
+            ]
         with self.torch.cuda.device(self.device), self.torch.inference_mode():
-            inputs = self.processor.apply_chat_template(
-                messages, tokenize=True, add_generation_prompt=True, return_dict=True,
-                return_tensors="pt", enable_thinking=False,
-            ).to(self.device)
-            generated = self.model.generate(
-                **inputs, max_new_tokens=220, do_sample=False, pad_token_id=self.processor.tokenizer.eos_token_id,
-            )
-            return self.processor.batch_decode(
-                generated[:, inputs["input_ids"].shape[-1]:],
-                skip_special_tokens=True, clean_up_tokenization_spaces=False,
-            )[0]
+            with trace_span(self.profile, "qwen_template", device=self.device):
+                inputs = self.processor.apply_chat_template(
+                    messages, tokenize=True, add_generation_prompt=True, return_dict=True,
+                    return_tensors="pt", enable_thinking=False,
+                )
+            with trace_span(self.profile, "qwen_transfer", device=self.device):
+                inputs = inputs.to(self.device)
+            with trace_span(self.profile, "qwen_model", device=self.device):
+                generated = self.model.generate(
+                    **inputs, max_new_tokens=220, do_sample=False, pad_token_id=self.processor.tokenizer.eos_token_id,
+                )
+            with trace_span(self.profile, "qwen_decode", device=self.device):
+                return self.processor.batch_decode(
+                    generated[:, inputs["input_ids"].shape[-1]:],
+                    skip_special_tokens=True, clean_up_tokenization_spaces=False,
+                )[0]
 
 
 class _DeviceClip(CLIPAdapter):

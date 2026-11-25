@@ -21,7 +21,7 @@ from .runtime_v2 import RuntimeConfig
 INPUT_LIMIT = 8 * 1024 * 1024
 WORKER_MODULES = (
     "__init__", "config", "dataset", "engine", "checkpoint", "classifier", "evidence", "media",
-    "captions", "prompt", "qwen", "classifier_v2", "policy_v2", "engine_v2", "runtime_v2",
+    "captions", "prompt", "qwen", "classifier_v2", "policy_v2", "engine_v2", "runtime_v2", "profile_v2",
     "remote_artifacts", "production_artifacts", "production_media",
 )
 HOST = r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]"

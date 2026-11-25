@@ -7,6 +7,7 @@ from threading import Lock
 
 from .classifier import image_key
 from .policy_v2 import context, parse_assessment
+from .profile_v2 import trace_span
 
 
 class BoundedCache:
@@ -52,18 +53,26 @@ class BoundedCache:
 
 
 class ClassifierV2:
-    def __init__(self, helpers, *, feature_cache_size=256, classification_cache_size=256):
+    def __init__(self, helpers, *, feature_cache_size=256, classification_cache_size=256, profile=None):
         self.ocr, self.face, self.clip = helpers
         self.features = BoundedCache(feature_cache_size)
         self.classifications = BoundedCache(classification_cache_size)
         self._helper_lock = Lock()
+        self.profile = profile
 
-    def _image_features(self, image):
+    def _image_features(self, image, fields):
         # A shared YuNet mutates its input size. Keep shared helper sessions serialized.
-        with self._helper_lock:
-            ocr = self.ocr.read(image)
-            faces = self.face.count(image)
-            _, clip, margin = self.clip.score(image)
+        with trace_span(self.profile, "helper_lock_wait", **fields):
+            self._helper_lock.acquire()
+        try:
+            with trace_span(self.profile, "rapidocr", **fields):
+                ocr = self.ocr.read(image)
+            with trace_span(self.profile, "yunet", **fields):
+                faces = self.face.count(image)
+            with trace_span(self.profile, "clip", **fields):
+                _, clip, margin = self.clip.score(image)
+        finally:
+            self._helper_lock.release()
         errors = []
         if ocr.startswith("[OCR_ERROR]"):
             errors.append("OCR_ERROR")
@@ -75,14 +84,15 @@ class ClassifierV2:
             clip = "unavailable"
         return ocr, faces, clip, margin, tuple(errors)
 
-    @staticmethod
-    def _infer(qwen, image, model_context):
+    def _infer(self, qwen, image, model_context, fields):
         try:
-            raw = qwen.generate(image, model_context, image_limit=768)
+            with trace_span(self.profile, "qwen_generate", **fields, image_limit=768):
+                raw = qwen.generate(image, model_context, image_limit=768)
         except qwen.oom_error:
             qwen.empty_cache()
             try:
-                raw = qwen.generate(image, model_context, image_limit=512)
+                with trace_span(self.profile, "qwen_generate", **fields, image_limit=512):
+                    raw = qwen.generate(image, model_context, image_limit=512)
             except Exception:
                 return None, ("QWEN_RETRY_ERROR",)
             # A recovered OOM used a different image resolution. Do not memoize it.
@@ -93,18 +103,20 @@ class ClassifierV2:
         parsed = parse_assessment(raw)
         return parsed, () if parsed else ("QWEN_INVALID_OUTPUT",)
 
-    def classify(self, index, row, loaded, qwen):
+    def classify(self, index, row, loaded, qwen, *, cuda_index=None):
         errors = ["MEDIA_ERROR"] if loaded["errors"] else []
         chosen = None
         chosen_source = "none"
         review = False
         metrics = {"features_seconds": 0.0, "inference_seconds": 0.0}
-        for artwork in loaded["artworks"]:
+        for artwork_index, artwork in enumerate(loaded["artworks"]):
             image, source = artwork["image"], artwork["source"]
-            key = image_key(image)
+            fields = {"row_index": index, "artwork_index": artwork_index, "cuda_index": cuda_index}
+            with trace_span(self.profile, "image_key", **fields):
+                key = image_key(image)
             tick = time.perf_counter()
             ocr, faces, clip, margin, helper_errors = self.features.resolve(
-                key, lambda: self._image_features(image), lambda entry: not entry[-1],
+                key, lambda: self._image_features(image, fields), lambda entry: not entry[-1],
             )
             metrics["features_seconds"] += time.perf_counter() - tick
             errors.extend(helper_errors)
@@ -112,7 +124,7 @@ class ClassifierV2:
             tick = time.perf_counter()
             # This cache is scoped to the immutable policy and model config of a single run.
             candidate, model_errors = self.classifications.resolve(
-                (key, model_context), lambda: self._infer(qwen, image, model_context),
+                (key, model_context), lambda: self._infer(qwen, image, model_context, fields),
                 lambda entry: not helper_errors and not entry[1],
             )
             metrics["inference_seconds"] += time.perf_counter() - tick

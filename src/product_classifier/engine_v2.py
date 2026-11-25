@@ -17,6 +17,7 @@ from uuid import uuid4
 from .classifier_v2 import ClassifierV2
 from .config import SOURCE_FIELDS
 from .policy_v2 import POLICY_VERSION, PROMPT_SHA256
+from .profile_v2 import trace_span
 from .runtime_v2 import MODEL_REVISIONS, RuntimeConfig, load_runtime
 
 ACTIVE = {"STARTING", "RUNNING"}
@@ -91,7 +92,7 @@ def _load_media(load_row, index, row):
     return fetched, time.perf_counter() - tick
 
 
-def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=None):
+def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=None, profile=None):
     """Keep at most max_in_flight rows across CPU, ready and GPU stages."""
     pending = iter(indices)
     exhausted = False
@@ -99,6 +100,22 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=Non
     free = deque(runtime.workers)
     futures = {}
     draining = False
+
+    def load(index, submitted):
+        profile.mark("media_queue", submitted, time.perf_counter_ns(), row_index=index)
+        with profile.span("media", row_index=index):
+            fetched, duration = _load_media(load_row, index, rows[index])
+        return fetched, duration, time.perf_counter_ns()
+
+    def classify(index, fetched, worker, media_done, submitted):
+        device = worker_devices[id(worker)]
+        fields = {"row_index": index, "cuda_index": device}
+        profile.mark("ready_wait", media_done, submitted, **fields)
+        profile.mark("worker_queue", submitted, time.perf_counter_ns(), **fields)
+        with profile.span("worker_row", **fields):
+            return classifier.classify(index, rows[index], fetched, worker, cuda_index=device)
+
+    worker_devices = {id(worker): device for worker, device in zip(runtime.workers, runtime.devices)}
     with ThreadPoolExecutor(max_workers=config.cpu_workers) as cpu, ThreadPoolExecutor(
         max_workers=len(runtime.workers),
     ) as gpu:
@@ -111,15 +128,21 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=Non
                         del futures[future]
             while ready and free:
                 worker = free.popleft()
-                index, fetched, media_time = ready.popleft()
-                future = gpu.submit(classifier.classify, index, rows[index], fetched, worker)
+                index, fetched, media_time, media_done = ready.popleft()
+                if profile is None:
+                    future = gpu.submit(classifier.classify, index, rows[index], fetched, worker)
+                else:
+                    future = gpu.submit(classify, index, fetched, worker, media_done, time.perf_counter_ns())
                 futures[future] = (index, worker, media_time)
             while not exhausted and len(futures) + len(ready) < config.max_in_flight:
                 index = next(pending, None)
                 if index is None:
                     exhausted = True
                 else:
-                    future = cpu.submit(_load_media, load_row, index, rows[index])
+                    if profile is None:
+                        future = cpu.submit(_load_media, load_row, index, rows[index])
+                    else:
+                        future = cpu.submit(load, index, time.perf_counter_ns())
                     futures[future] = (index, None, None)
             if not futures:
                 continue
@@ -128,9 +151,9 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=Non
             for future in done:
                 index, worker, media_time = futures.pop(future)
                 if worker is None:
-                    fetched, duration = future.result()
+                    fetched, duration, *finished = future.result()
                     if not draining:
-                        ready.append((index, fetched, duration))
+                        ready.append((index, fetched, duration, finished[0] if finished else None))
                 else:
                     free.append(worker)
                     result, metrics = future.result()
@@ -138,11 +161,12 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=Non
 
 
 class ClassificationEngine:
-    def __init__(self, work_dir, *, load_row, config=EngineConfig(), runtime_factory=load_runtime):
+    def __init__(self, work_dir, *, load_row, config=EngineConfig(), runtime_factory=load_runtime, profile=None):
         self.root = Path(work_dir)
         self.load_row = load_row
         self.config = config
         self.runtime_factory = runtime_factory
+        self.profile = profile
         settings = asdict(config)
         del settings["runtime"]["model_dir"]  # Only pin identities affect semantics.
         self.signature = _hash(_encode({
@@ -234,18 +258,20 @@ class ClassificationEngine:
                     meta["state"] = "COMPLETED"
                     self._publish(db, meta, previous, start)
                     return
-                runtime = self.runtime_factory(self.config.runtime)
+                with trace_span(self.profile, "runtime_init"):
+                    runtime = self.runtime_factory(self.config.runtime)
                 if not 1 <= len(runtime.workers) == len(runtime.devices) <= 2:
                     raise RuntimeError("Runtime returned no usable worker")
                 classifier = ClassifierV2(runtime.helpers, feature_cache_size=self.config.feature_cache_size,
-                                          classification_cache_size=self.config.classification_cache_size)
+                                          classification_cache_size=self.config.classification_cache_size,
+                                          profile=self.profile)
                 meta.update(state="RUNNING", devices=list(runtime.devices), fallback=runtime.fallback,
                             setup_seconds=meta["setup_seconds"] + time.perf_counter() - start)
                 self._publish(db, meta, previous, start)
                 deadline = None if max_seconds is None else time.monotonic() + max_seconds
                 for result, metrics in _dispatch(rows, pending[:max_rows], self.load_row, runtime, classifier,
-                                                 self.config, deadline):
-                    with db:
+                                                 self.config, deadline, self.profile):
+                    with trace_span(self.profile, "checkpoint", row_index=result["row_index"]), db:
                         db.execute("INSERT INTO results VALUES (?, ?, ?, ?, ?, ?)", (
                             result["row_index"], result["classification"], _encode(result),
                             metrics["media_seconds"], metrics["features_seconds"], metrics["inference_seconds"],
@@ -254,7 +280,9 @@ class ClassificationEngine:
                         _save_metadata(db, meta)
                 processed = db.execute("SELECT COUNT(*) FROM results").fetchone()[0]
                 meta["state"] = "COMPLETED" if processed == len(rows) else "INTERRUPTED"
-            except Exception:
+            except Exception as exc:
+                if self.profile is not None:
+                    self.profile.record_engine_error(exc)
                 meta["last_error"] = "RUNTIME_START_FAILED" if meta["state"] == "STARTING" else "ENGINE_ERROR"
                 meta["state"] = "FAILED"
             self._publish(db, meta, previous, start)
