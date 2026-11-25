@@ -1,8 +1,11 @@
 """Minimal admin configuration and injectable C03/C04/C05 backend adapters for Local UI.
 
 - Strictly follows `docs/engineering/C03_CONTRACT.md`, `C04_CONTRACT.md`, and `C05_CONTRACT.md`.
-- Keeps credentials, provider authorization, data approval, media host allowlist,
-  and GPU device selection (`qwen_devices`) strictly in administrator configuration.
+- Supports disk-backed job recovery across application restarts by reusing C05 persisted
+  job directories (`job.json`, `input.json`, verified `result-a*.zip`, `exports/`).
+- Prevents duplicate remote submissions when a previous attempt is active or UNKNOWN.
+- Provisional default GPU configuration: single GPU `[0]`; dual GPU `[0, 1]` is opt-in
+  via administrator configuration only.
 """
 
 from __future__ import annotations
@@ -13,12 +16,17 @@ import time
 import uuid
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from .io import ExportSummary, export_results
 from .production import ProductionBackend, ProductionConfig
 from .remote import kaggle_cli
+
+ACTIVE_OR_UNKNOWN_REMOTE_STATES = frozenset(
+    {"SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN", "OUTPUT_READY"}
+)
 
 
 class RemoteBackendProtocol(Protocol):
@@ -62,6 +70,7 @@ BackendFactoryFn = Callable[[Path], RemoteBackendProtocol]
 class AdminRemoteConfig:
     """One-time administrator authorization config for remote jobs.
 
+    Provisional default: single GPU `(0,)`. Dual GPU `(0, 1)` is an admin option.
     Never stores or exposes API tokens (Kaggle CLI auth is managed externally).
     Never fabricates `provider_permitted`, `written_approval`, or `data_approval`.
     """
@@ -116,7 +125,11 @@ class AdminRemoteConfig:
             "gpu_mode": "dual" if len(self.qwen_devices) > 1 else "single",
             "auto_resume": self.auto_resume,
             "poll_interval_seconds": self.poll_interval_seconds,
-            "supported_scope": "C05 general V2 classification" if engine_available else "C03 synthetic verification (24 frozen rows)",
+            "supported_scope": (
+                "C05 general V2 classification"
+                if engine_available
+                else "C03 synthetic verification (24 frozen rows)"
+            ),
         }
 
     @classmethod
@@ -139,10 +152,19 @@ class AdminRemoteConfig:
             permitted = data.get("provider_permitted") is True
 
         raw_hosts = data.get("media_hosts", ())
-        media_hosts = tuple(str(h).strip() for h in raw_hosts if str(h).strip()) if isinstance(raw_hosts, (list, tuple)) else ()
+        media_hosts = (
+            tuple(str(h).strip() for h in raw_hosts if str(h).strip())
+            if isinstance(raw_hosts, (list, tuple))
+            else ()
+        )
 
+        # Provisional default: single GPU (0,); dual GPU (0, 1) opt-in by admin
         raw_devices = data.get("qwen_devices", (0,))
-        qwen_devices = tuple(int(d) for d in raw_devices) if isinstance(raw_devices, (list, tuple)) and raw_devices else (0,)
+        qwen_devices = (
+            tuple(int(d) for d in raw_devices)
+            if isinstance(raw_devices, (list, tuple)) and raw_devices
+            else (0,)
+        )
 
         poll_sec = float(data.get("poll_interval_seconds", 30.0))
         poll_sec = max(0.01, min(300.0, poll_sec))
@@ -163,13 +185,70 @@ class AdminRemoteConfig:
         )
 
 
-class C05ProductionEngineAdapter:
-    """Thin adapter connecting `ProductionBackend` (C05) to `ClassificationEngineProtocol`.
+def _format_c05_status(
+    job_id: str,
+    snap: dict[str, Any],
+    *,
+    devices: list[int],
+    elapsed_seconds: float,
+) -> dict[str, Any]:
+    remote_state = str(snap.get("state", "UNKNOWN"))
+    last_known = snap.get("last_known_state")
 
-    Preserves C05's actual authorization checks, private Kaggle lifecycle
-    (prepare_rows -> submit -> poll -> fetch_results -> resume -> results),
-    single/dual GPU admin config (`qwen_devices`), and honest progress reporting
-    (processed/counts are None until verified artifact is fetched).
+    if remote_state in ("PREPARED", "SUBMITTING", "QUEUED"):
+        ui_state = "STARTING"
+    elif remote_state in ("RUNNING", "OUTPUT_READY"):
+        ui_state = "RUNNING"
+    elif remote_state == "UNKNOWN":
+        ui_state = "UNKNOWN"
+    elif remote_state == "PARTIAL":
+        ui_state = "INTERRUPTED"
+    elif remote_state == "COMPLETED":
+        ui_state = "COMPLETED"
+    else:
+        ui_state = "FAILED"
+
+    result = snap.get("result")
+    has_result = isinstance(result, dict)
+    counts = (
+        result.get("counts")
+        if has_result and isinstance(result.get("counts"), dict)
+        else {"PER": None, "FIX": None, "failed": None}
+    )
+
+    error_msg = None
+    if remote_state == "UNKNOWN":
+        error_msg = (
+            f"Remote status is UNKNOWN (last known: {last_known or 'unknown'}). "
+            "Do not resubmit; retry monitoring to verify existing attempt."
+        )
+    elif remote_state in ("FAILED", "CANCELLED"):
+        error_msg = f"Remote C05 attempt ended with state {remote_state}."
+
+    return {
+        "job_id": job_id,
+        "state": ui_state,
+        "remote_state": remote_state,
+        "last_known_state": last_known,
+        "attempt": snap.get("attempt", 0),
+        "remote_ref": snap.get("remote_ref"),
+        "row_count": snap.get("row_count"),
+        "processed": result.get("processed") if has_result else None,
+        "pending": result.get("pending") if has_result else None,
+        "counts": counts,
+        "devices": snap.get("qwen_devices") or devices,
+        "setup_seconds": None,
+        "elapsed_seconds": elapsed_seconds,
+        "error": error_msg,
+        "created_at": snap.get("created_at"),
+    }
+
+
+class C05ProductionEngineAdapter:
+    """Disk-backed thin adapter connecting `ProductionBackend` (C05) to `ClassificationEngineProtocol`.
+
+    Reuses C05 persisted job directories directly across application restarts.
+    Prevents duplicate remote submissions while any previous attempt is active or UNKNOWN.
     """
 
     def __init__(
@@ -184,20 +263,155 @@ class C05ProductionEngineAdapter:
         self.production_config = production_config
         self._cli = cli
         self._backends: dict[str, ProductionBackend] = {}
+        self._job_dirs: dict[str, Path] = {}
         self._started_at: dict[str, float] = {}
+        self._last_observed_remote_state: dict[str, str] = {}
+        self._scan_persisted_jobs()
 
-    def start(self, rows: list[dict[str, str]], *, max_rows: int | None = None) -> str:
+    def _scan_persisted_jobs(self) -> None:
+        """Discover persisted C05 job directories on disk without making network calls."""
+        if not self.jobs_root.is_dir():
+            return
+        for child in sorted(self.jobs_root.iterdir()):
+            job_json = child / "job.json"
+            if not child.is_dir() or not job_json.is_file():
+                continue
+            try:
+                raw = json.loads(job_json.read_text(encoding="utf-8"))
+                if raw.get("scope") != "classification_v2":
+                    continue
+                jid = str(raw["job_id"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            self._job_dirs[jid] = child
+            if jid not in self._backends:
+                self._backends[jid] = ProductionBackend(child, self.production_config, cli=self._cli)
+
+    def _get_backend(self, job_id: str) -> ProductionBackend:
+        if job_id not in self._backends:
+            self._scan_persisted_jobs()
+        if job_id not in self._backends:
+            raise KeyError(f"Unknown C05 job_id: {job_id}")
+        return self._backends[job_id]
+
+    def get_job_dir(self, job_id: str) -> Path:
+        self._get_backend(job_id)
+        return self._job_dirs[job_id]
+
+    def load_input_rows(self, job_id: str) -> list[dict[str, str]]:
+        input_path = self.get_job_dir(job_id) / "input.json"
+        payload = json.loads(input_path.read_text(encoding="utf-8"))
+        return list(payload.get("rows", []))
+
+    def load_ui_metadata(self, job_id: str) -> dict[str, Any]:
+        meta_path = self.get_job_dir(job_id) / "ui_meta.json"
+        if meta_path.is_file():
+            try:
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, ValueError):
+                pass
+        return {}
+
+    def save_ui_metadata(self, job_id: str, *, filename: str) -> None:
+        meta_path = self.get_job_dir(job_id) / "ui_meta.json"
+        payload = {
+            "filename": filename,
+            "saved_at": datetime.now(timezone.utc).isoformat(),
+        }
+        meta_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    def find_active_or_unknown_job(self) -> tuple[str, str] | None:
+        """Return (job_id, remote_state) if any persisted job is active or UNKNOWN."""
+        self._scan_persisted_jobs()
+        for jid, backend in self._backends.items():
+            try:
+                snap = backend.status()
+            except Exception:
+                continue
+            persisted_state = str(snap.get("state", "UNKNOWN"))
+            observed_state = self._last_observed_remote_state.get(jid, persisted_state)
+            if persisted_state in ACTIVE_OR_UNKNOWN_REMOTE_STATES:
+                return jid, persisted_state
+            if observed_state == "UNKNOWN":
+                return jid, "UNKNOWN"
+        return None
+
+    def discover_jobs(self) -> list[dict[str, Any]]:
+        """Return local-only status snapshots for all persisted C05 jobs (zero network)."""
+        self._scan_persisted_jobs()
+        discovered: list[dict[str, Any]] = []
+        for jid, backend in self._backends.items():
+            try:
+                snap = backend.status()
+            except Exception:
+                continue
+            status_dict = _format_c05_status(
+                jid,
+                snap,
+                devices=list(self.production_config.qwen_devices),
+                elapsed_seconds=0.0,
+            )
+            meta = self.load_ui_metadata(jid)
+            discovered.append(
+                {
+                    "job_id": jid,
+                    "job_dir": self._job_dirs[jid],
+                    "filename": meta.get("filename") or self._job_dirs[jid].name,
+                    "status": status_dict,
+                }
+            )
+        discovered.sort(key=lambda item: str(item["status"].get("created_at") or ""), reverse=True)
+        return discovered
+
+    def local_status(self, job_id: str) -> dict[str, Any]:
+        """Read local persisted job status without contacting Kaggle."""
+        backend = self._get_backend(job_id)
+        snap = backend.status()
+        elapsed = (
+            round(max(0.0, time.monotonic() - self._started_at[job_id]), 2)
+            if job_id in self._started_at
+            else 0.0
+        )
+        return _format_c05_status(
+            job_id,
+            snap,
+            devices=list(self.production_config.qwen_devices),
+            elapsed_seconds=elapsed,
+        )
+
+    def start(
+        self,
+        rows: list[dict[str, str]],
+        *,
+        max_rows: int | None = None,
+        filename: str = "",
+    ) -> str:
+        active = self.find_active_or_unknown_job()
+        if active is not None:
+            active_id, active_state = active
+            raise RuntimeError(
+                f"Duplicate submission blocked: existing job {active_id} is still {active_state}. "
+                "Reopen and monitor the existing job before starting a new submission."
+            )
+
         job_dir = self.jobs_root / f"c05_{uuid.uuid4().hex[:12]}"
         backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)
         prepared = backend.prepare_rows(rows)
-        backend.submit(max_rows=max_rows)
         job_id = str(prepared["job_id"])
         self._backends[job_id] = backend
+        self._job_dirs[job_id] = job_dir
+        if filename:
+            self.save_ui_metadata(job_id, filename=filename)
+
+        backend.submit(max_rows=max_rows)
         self._started_at[job_id] = time.monotonic()
+        self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
         return job_id
 
     def status(self, job_id: str) -> dict[str, Any]:
-        backend = self._backends[job_id]
+        backend = self._get_backend(job_id)
         snap = backend.status()
 
         if snap.get("state") in ("PREPARED", "SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN"):
@@ -205,51 +419,34 @@ class C05ProductionEngineAdapter:
         if snap.get("state") == "OUTPUT_READY":
             snap = backend.fetch_results()
 
-        remote_state = str(snap.get("state", "UNKNOWN"))
-        if remote_state in ("PREPARED", "SUBMITTING", "QUEUED"):
-            ui_state = "STARTING"
-        elif remote_state in ("RUNNING", "UNKNOWN", "OUTPUT_READY"):
-            ui_state = "RUNNING"
-        elif remote_state == "PARTIAL":
-            ui_state = "INTERRUPTED"
-        elif remote_state == "COMPLETED":
-            ui_state = "COMPLETED"
-        else:
-            ui_state = "FAILED"
-
-        result = snap.get("result")
-        has_result = isinstance(result, dict)
-        counts = (
-            result.get("counts")
-            if has_result and isinstance(result.get("counts"), dict)
-            else {"PER": None, "FIX": None, "failed": None}
+        self._last_observed_remote_state[job_id] = str(snap.get("state", "UNKNOWN"))
+        if job_id not in self._started_at:
+            self._started_at[job_id] = time.monotonic()
+        elapsed = round(max(0.0, time.monotonic() - self._started_at[job_id]), 2)
+        return _format_c05_status(
+            job_id,
+            snap,
+            devices=list(self.production_config.qwen_devices),
+            elapsed_seconds=elapsed,
         )
-        elapsed = round(max(0.0, time.monotonic() - self._started_at.get(job_id, time.monotonic())), 2)
-        error_msg = None
-        if remote_state in ("FAILED", "CANCELLED"):
-            error_msg = f"Remote C05 attempt ended with state {remote_state}."
-
-        return {
-            "job_id": job_id,
-            "state": ui_state,
-            "remote_state": remote_state,
-            "last_known_state": snap.get("last_known_state"),
-            "attempt": snap.get("attempt", 0),
-            "row_count": snap.get("row_count"),
-            "processed": result.get("processed") if has_result else None,
-            "pending": result.get("pending") if has_result else None,
-            "counts": counts,
-            "devices": list(self.production_config.qwen_devices),
-            "setup_seconds": None,
-            "elapsed_seconds": elapsed,
-            "error": error_msg,
-        }
 
     def results(self, job_id: str) -> list[dict[str, Any]]:
-        return self._backends[job_id].results()
+        return self._get_backend(job_id).results()
 
     def resume(self, job_id: str, *, max_rows: int | None = None) -> str:
-        self._backends[job_id].resume(max_rows=max_rows)
+        backend = self._get_backend(job_id)
+        snap = backend.status()
+        persisted_state = str(snap.get("state", "UNKNOWN"))
+        observed_state = self._last_observed_remote_state.get(job_id, persisted_state)
+        if persisted_state in ACTIVE_OR_UNKNOWN_REMOTE_STATES or observed_state == "UNKNOWN":
+            raise RuntimeError(
+                f"Duplicate submission blocked: job {job_id} attempt is still {observed_state}. "
+                "Monitor the existing attempt until it reaches PARTIAL/FAILED/CANCELLED before resuming."
+            )
+
+        backend.resume(max_rows=max_rows)
+        self._started_at[job_id] = time.monotonic()
+        self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
         return job_id
 
 

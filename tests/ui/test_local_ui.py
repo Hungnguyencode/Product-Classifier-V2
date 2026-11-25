@@ -586,3 +586,239 @@ def test_real_c05_production_backend_end_to_end_offline(tmp_path: Path, monkeypa
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a04_restart_recovery_partial_resume_and_completed_exports(tmp_path: Path, monkeypatch) -> None:
+    """Verify A04 persistent recovery across app restarts:
+    1. Run attempt 1 (max_rows=2, auto_resume=False) -> PARTIAL (INTERRUPTED), single GPU default [0].
+    2. Simulate full app restart (new C05 adapter + new LocalUIApp on same work_dir).
+    3. Verify recovered job appears in /api/engine/jobs with partial export downloadable.
+    4. Resume recovered job -> COMPLETED (4/4).
+    5. Simulate second restart -> verify COMPLETED job & exports remain downloadable without network.
+    """
+    from tests.parity.test_production_backend import HOST, OfflineKaggle, products, write_input
+
+    admin_json = tmp_path / "admin_single_gpu.json"
+    admin_json.write_text(
+        json.dumps(
+            {
+                "kaggle_owner": "fixture-owner",
+                "written_approval": "PO-RUN-APPROVED",
+                "provider_permitted": True,
+                "data_approval": "PO-DATA-APPROVED",
+                "media_hosts": [HOST],
+                # qwen_devices omitted -> provisional default single GPU [0]
+                "poll_interval_seconds": 0.01,
+                "auto_resume": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    admin_cfg = AdminRemoteConfig.load(admin_json)
+    assert admin_cfg.qwen_devices == (0,)
+
+    work_dir = tmp_path / "persisted_work"
+    sim_dir = tmp_path / "sim"
+    sim_dir.mkdir(parents=True, exist_ok=True)
+    cli = OfflineKaggle(sim_dir, monkeypatch)
+    cli.scope = "COMPLETE"
+
+    inputs_dir = tmp_path / "inputs"
+    inputs_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = write_input(inputs_dir, "csv", products())
+
+    # --- Session 1: Start with max_rows=2 and auto_resume=False -> stops at INTERRUPTED (PARTIAL) ---
+    adapter1 = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=cli)
+    assert adapter1 is not None
+    app1 = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter1, engine_poll_interval=0.01)
+    srv1 = create_server(app1, host="127.0.0.1", port=0)
+    url1 = f"http://127.0.0.1:{srv1.server_address[1]}"
+    threading.Thread(target=srv1.serve_forever, daemon=True).start()
+    try:
+        _, cfg = _get_json(f"{url1}/api/config")
+        assert cfg["gpu_mode"] == "single"
+
+        _, upload = _post_json(
+            f"{url1}/api/validate",
+            {"filename": "batch_a04.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
+        )
+        status, started = _post_json(
+            f"{url1}/api/engine/start",
+            {"upload_job_id": upload["job_id"], "max_rows": 2, "auto_resume": False},
+        )
+        assert status == 200
+        job_id = started["job_id"]
+
+        snap1 = started
+        for _ in range(150):
+            _, snap1 = _get_json(f"{url1}/api/engine/job/{job_id}")
+            if snap1["state"] == "INTERRUPTED":
+                break
+            time.sleep(0.02)
+        assert snap1["state"] == "INTERRUPTED"
+        assert snap1["processed"] == 2
+        assert snap1["pending"] == 2
+    finally:
+        srv1.shutdown()
+        srv1.server_close()
+
+    # --- Session 2 (Restart 1): Recover PARTIAL job from disk, download partial export, then Resume ---
+    calls_before_restart = len(cli.calls)
+    adapter2 = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=cli)
+    assert adapter2 is not None
+    app2 = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter2, engine_poll_interval=0.01)
+    srv2 = create_server(app2, host="127.0.0.1", port=0)
+    url2 = f"http://127.0.0.1:{srv2.server_address[1]}"
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    try:
+        # Startup recovery must NOT call Kaggle CLI
+        assert len(cli.calls) == calls_before_restart
+
+        status, jobs_resp = _get_json(f"{url2}/api/engine/jobs")
+        assert status == 200
+        assert len(jobs_resp["jobs"]) == 1
+        rec = jobs_resp["jobs"][0]
+        assert rec["job_id"] == job_id
+        assert rec["filename"] == "batch_a04.csv"
+        assert rec["state"] == "INTERRUPTED"
+        assert rec["processed"] == 2
+        assert rec["export_ready"] is True
+        assert rec["is_partial_export"] is True
+
+        # Partial export is downloadable immediately after restart
+        with urllib.request.urlopen(f"{url2}/api/export/v2_engine/{job_id}/combined_csv", timeout=5) as resp:
+            part_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
+        assert len(part_rows) == 2
+
+        # Resume recovered partial job -> COMPLETED (4/4)
+        status, resumed = _post_json(f"{url2}/api/engine/resume/{job_id}", {})
+        assert status == 200
+
+        snap2 = resumed
+        for _ in range(150):
+            _, snap2 = _get_json(f"{url2}/api/engine/job/{job_id}")
+            if snap2["state"] == "COMPLETED":
+                break
+            time.sleep(0.02)
+        assert snap2["state"] == "COMPLETED"
+        assert snap2["processed"] == 4
+        assert snap2["counts"] == {"PER": 1, "FIX": 2, "failed": 1}
+        assert cli.model_configs == [(0,), (0,)]
+    finally:
+        srv2.shutdown()
+        srv2.server_close()
+
+    # --- Session 3 (Restart 2): Recover COMPLETED job and download exports with zero network ---
+    calls_before_restart2 = len(cli.calls)
+    adapter3 = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=cli)
+    app3 = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter3, engine_poll_interval=0.01)
+    srv3 = create_server(app3, host="127.0.0.1", port=0)
+    url3 = f"http://127.0.0.1:{srv3.server_address[1]}"
+    threading.Thread(target=srv3.serve_forever, daemon=True).start()
+    try:
+        assert len(cli.calls) == calls_before_restart2
+        _, rec3 = _get_json(f"{url3}/api/engine/job/{job_id}")
+        assert rec3["state"] == "COMPLETED"
+        assert rec3["export_ready"] is True
+        assert rec3["is_partial_export"] is False
+
+        with urllib.request.urlopen(f"{url3}/api/export/v2_engine/{job_id}/combined_csv", timeout=5) as resp:
+            full_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
+        assert len(full_rows) == 4
+        assert len(cli.calls) == calls_before_restart2
+    finally:
+        srv3.shutdown()
+        srv3.server_close()
+
+
+def test_a04_unknown_remote_state_and_duplicate_submission_prevention(tmp_path: Path, monkeypatch) -> None:
+    """Verify UNKNOWN state is reported honestly and blocks duplicate submit/resume until resolved."""
+    from product_classifier.remote import RemoteError
+    from tests.parity.test_production_backend import HOST, OfflineKaggle, products, write_input
+
+    admin_cfg = AdminRemoteConfig(
+        kaggle_owner="fixture-owner",
+        written_approval="PO-RUN-APPROVED",
+        provider_permitted=True,
+        data_approval="PO-DATA-APPROVED",
+        media_hosts=(HOST,),
+        qwen_devices=(0,),
+        poll_interval_seconds=0.01,
+        auto_resume=False,
+    )
+    work_dir = tmp_path / "unknown_work"
+    sim_dir = tmp_path / "sim_unknown"
+    sim_dir.mkdir(parents=True, exist_ok=True)
+    base_cli = OfflineKaggle(sim_dir, monkeypatch)
+    fail_status_poll = {"enabled": True}
+
+    def flaky_cli(*args):
+        if args[:2] == ("kernels", "status") and fail_status_poll["enabled"]:
+            raise RemoteError("Simulated network outage during poll")
+        return base_cli(*args)
+
+    inputs_dir = tmp_path / "inputs_unknown"
+    inputs_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = write_input(inputs_dir, "csv", products())
+
+    adapter = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=flaky_cli)
+    app = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter, engine_poll_interval=0.01)
+    server = create_server(app, host="127.0.0.1", port=0)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        _, upload1 = _post_json(
+            f"{base_url}/api/validate",
+            {"filename": "first.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
+        )
+        status, started = _post_json(f"{base_url}/api/engine/start", {"upload_job_id": upload1["job_id"]})
+        assert status == 200
+        job_id = started["job_id"]
+
+        # Poll settles honestly in UNKNOWN with no fabricated progress
+        snap = started
+        for _ in range(100):
+            _, snap = _get_json(f"{base_url}/api/engine/job/{job_id}")
+            if snap["state"] == "UNKNOWN":
+                break
+            time.sleep(0.02)
+        assert snap["state"] == "UNKNOWN"
+        assert snap["processed"] is None
+        assert "do not resubmit" in (snap["error_message"] or "").lower()
+
+        # Duplicate start MUST be blocked with HTTP 409 Conflict
+        _, upload2 = _post_json(
+            f"{base_url}/api/validate",
+            {"filename": "second.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
+        )
+        status, dup_err = _post_json(f"{base_url}/api/engine/start", {"upload_job_id": upload2["job_id"]})
+        assert status == 409
+        assert "duplicate submission blocked" in dup_err["error"].lower()
+
+        # Duplicate resume on UNKNOWN job MUST also be blocked with HTTP 409 Conflict
+        status, res_err = _post_json(f"{base_url}/api/engine/resume/{job_id}", {})
+        assert status == 409
+        assert "duplicate submission blocked" in res_err["error"].lower()
+
+        # Only 1 kernels push occurred so far
+        push_count = sum(1 for c in base_cli.calls if c[:2] == ("kernels", "push"))
+        assert push_count == 1
+
+        # Network recovers -> continue monitoring existing job completes WITHOUT duplicate push
+        fail_status_poll["enabled"] = False
+        base_cli.scope = "COMPLETE"
+        status, mon = _post_json(f"{base_url}/api/engine/monitor/{job_id}", {})
+        assert status == 200
+
+        final = mon
+        for _ in range(150):
+            _, final = _get_json(f"{base_url}/api/engine/job/{job_id}")
+            if final["state"] == "COMPLETED":
+                break
+            time.sleep(0.02)
+        assert final["state"] == "COMPLETED"
+        assert final["processed"] == 4
+        assert sum(1 for c in base_cli.calls if c[:2] == ("kernels", "push")) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
