@@ -199,56 +199,67 @@ def test_finding3_interrupted_conservation_requires_independent_pending() -> Non
 # --- Finding 4: Legacy V1 failed->classified upgrade & cache last-wins vs V2 merge ---
 
 def test_finding4_legacy_v1_merge_upgrade_and_cache_last_wins() -> None:
-    records = [
+    # 1. Flattened fixture records (explicitly declared record_format="flattened")
+    flattened_records = [
         {
             "row_index": 0,
             "status": "failed",
             "classification": "",
-            "details": [{"image_key": "k0", "error": "CUDA_OOM"}],
+            "details": [
+                {"img_sha256": "sha_k0", "label": "uncertain", "error": "CUDA_OOM"},
+                {"img_sha256": "sha_invalid_lbl", "label": "PER", "error": ""},
+                {"image_key": "legacy_wrong_field_name", "label": "fixed", "error": ""},
+            ],
         },
         {
             "row_index": 0,
             "status": "classified",
             "classification": "personalized",
-            "details": [{"image_key": "k0", "label": "personalized", "reason": "r1"}],
+            "details": [{"img_sha256": "sha_k0", "label": "personalized", "reason": "r1", "error": ""}],
         },
         {
             "row_index": 0,
             "status": "classified",
             "classification": "fixed",
-            "details": [{"image_key": "k0", "label": "fixed", "reason": "r2"}],
+            "details": [{"img_sha256": "sha_k0", "label": "fixed", "reason": "r2", "error": ""}],
         },
         {
             "row_index": 1,
             "status": "classified",
             "classification": "fixed",
-            "details": [{"image_key": "k1", "label": "fixed", "reason": "r3"}],
+            "details": [{"img_sha256": "sha_k1", "label": "fixed", "reason": "r3", "error": ""}],
         },
         {
             "row_index": 1,
             "status": "failed",
             "classification": "",
-            "details": [{"image_key": "k1", "error": "HTTP_404"}],
+            "details": [{"img_sha256": "sha_k1", "label": "uncertain", "error": "HTTP_404"}],
         },
     ]
 
-    merged = merge_checkpoint_legacy_v1(records)
+    merged = merge_checkpoint_legacy_v1(flattened_records, record_format="flattened")
     assert len(merged) == 2
-    # Row 0: failed upgraded to first classified (personalized), NOT overwritten by later fixed
     assert merged[0]["status"] == "classified"
     assert merged[0]["classification"] == "personalized"
-    # Row 1: classified NOT downgraded by later failed
     assert merged[1]["status"] == "classified"
     assert merged[1]["classification"] == "fixed"
 
-    # Cache rebuild: last-wins across valid non-error details, skipping error details
-    cache = rebuild_image_cache_legacy_v1(records)
-    assert cache["k0"]["reason"] == "r2"
-    assert cache["k1"]["reason"] == "r3"
+    # Cache rebuild: last-wins by img_sha256, skipping error details, invalid labels, and wrong key names
+    cache = rebuild_image_cache_legacy_v1(flattened_records, record_format="flattened")
+    assert set(cache.keys()) == {"sha_k0", "sha_k1"}
+    assert cache["sha_k0"]["reason"] == "r2"
+    assert cache["sha_k1"]["reason"] == "r3"
+
+    # Reject format confusion between raw_checkpoint and flattened
+    with pytest.raises(ValueError):
+        merge_checkpoint_legacy_v1(flattened_records, record_format="raw_checkpoint")
 
     # Legacy merge rejects V2 vocabulary
     with pytest.raises(ValueError):
-        merge_checkpoint_legacy_v1([{"row_index": 0, "status": "completed", "classification": "PER"}])
+        merge_checkpoint_legacy_v1(
+            [{"row_index": 0, "status": "completed", "classification": "PER"}],
+            record_format="flattened",
+        )
 
     # V2 merge handles failed->completed upgrade separately and rejects V1 vocabulary
     v2_merged = merge_checkpoint_v2_idempotent(
@@ -263,6 +274,82 @@ def test_finding4_legacy_v1_merge_upgrade_and_cache_last_wins() -> None:
             existing=[{"job_id": "j1", "row_index": 0, "status": "classified", "classification": "personalized"}],
             incoming=[],
         )
+
+
+def test_legacy_v1_oracle_matches_actual_engine_checkpoint_schema(tmp_path: Path) -> None:
+    """Regression test aligning oracle merge & cache rebuild with actual C02 CheckpointStore schema."""
+    from product_classifier.checkpoint import CheckpointStore
+    from product_classifier.dataset import load_dataset
+    from tests.fixtures.synthetic.generator import generate_all
+
+    artifacts = generate_all(tmp_path / "fx")
+    csv_path = tmp_path / "fx" / artifacts["input_csv_semicolon_bom"]["rel_path"]
+    dataset = load_dataset(csv_path)
+
+    out_dir = tmp_path / "engine_out"
+    store = CheckpointStore(dataset, run_signature="test_sig_v1", output_dir=out_dir)
+
+    # Append 3 raw engine checkpoint records for row 0 (failed -> personalized -> fixed)
+    store.append(
+        0,
+        {
+            "status": "failed",
+            "classification": "",
+            "review_required": True,
+            "details": [
+                {"img_sha256": "sha_engine_0", "label": "uncertain", "error": "CUDA_OOM"},
+                {"img_sha256": "sha_invalid_v2_label", "label": "PER", "error": ""},
+            ],
+        },
+    )
+    store.append(
+        0,
+        {
+            "status": "classified",
+            "classification": "personalized",
+            "review_required": False,
+            "details": [
+                {"img_sha256": "sha_engine_0", "label": "personalized", "reason": "from_r1", "error": ""},
+            ],
+        },
+    )
+    store.append(
+        0,
+        {
+            "status": "classified",
+            "classification": "fixed",
+            "review_required": False,
+            "details": [
+                {"img_sha256": "sha_engine_0", "label": "fixed", "reason": "from_r2", "error": ""},
+                {"img_sha256": "sha_uncertain_ok", "label": "uncertain", "reason": "valid_uncertain", "error": ""},
+            ],
+        },
+    )
+
+    # Restore via actual engine CheckpointStore
+    restored_store = CheckpointStore(dataset, run_signature="test_sig_v1", output_dir=out_dir)
+    engine_cache: dict = {}
+    restored_store.restore(engine_cache)
+
+    # Restore via oracle on the exact same raw JSONL lines
+    raw_records = [
+        json.loads(line)
+        for line in (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    oracle_merged = merge_checkpoint_legacy_v1(raw_records, record_format="raw_checkpoint")
+    oracle_cache = rebuild_image_cache_legacy_v1(raw_records, record_format="raw_checkpoint")
+
+    # Oracle and actual engine must agree 100%
+    assert len(oracle_merged) == 1
+    assert oracle_merged[0]["result"] == restored_store.results[0]
+    assert oracle_cache == engine_cache
+    assert set(oracle_cache.keys()) == {"sha_engine_0", "sha_uncertain_ok"}
+    assert oracle_cache["sha_engine_0"]["reason"] == "from_r2"
+
+    # Raw checkpoint records must be rejected if passed as flattened
+    with pytest.raises(ValueError):
+        rebuild_image_cache_legacy_v1(raw_records, record_format="flattened")
 
 
 # --- Finding 5: Progress validation negative counts, booleans, sequencing & transitions ---

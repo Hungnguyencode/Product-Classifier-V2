@@ -23,9 +23,11 @@ import re
 from typing import Any, Literal
 
 SchemaMode = Literal["v1_legacy", "v2_public"]
+CheckpointRecordFormat = Literal["raw_checkpoint", "flattened"]
 
 V1_LEGACY_STATUSES = {"classified", "failed"}
 V1_LEGACY_LABELS = {"personalized", "fixed"}
+V1_DETAIL_LABELS = {"personalized", "fixed", "uncertain"}
 V1_LEGACY_REVIEW_FIELD = "review_required"
 
 V2_PUBLIC_STATUSES = {"completed", "failed"}
@@ -235,8 +237,42 @@ def validate_conservation(
     return errors
 
 
+def _extract_v1_payload(
+    rec: dict[str, Any],
+    record_format: CheckpointRecordFormat,
+) -> tuple[int, dict[str, Any]]:
+    """Explicitly distinguish raw V1 checkpoint records from flattened fixture records.
+
+    - raw_checkpoint: {"row_index", "row_signature", "dataset_hash", "run_signature", "result": {...}}
+      (matches src/product_classifier/checkpoint.py CheckpointStore._record)
+    - flattened: {"row_index", "status", "classification", "details": [...], ...}
+      (simplified synthetic fixture representation without nested "result")
+    """
+    if record_format not in ("raw_checkpoint", "flattened"):
+        raise ValueError(f"Unsupported record_format: {record_format!r}")
+    if not isinstance(rec, dict):
+        raise ValueError(f"Checkpoint record must be a dict, got {type(rec).__name__}")
+
+    idx = rec.get("row_index")
+    if not _is_strict_int(idx) or idx < 0:
+        raise ValueError(f"Invalid row_index in checkpoint record: {idx!r}")
+
+    if record_format == "raw_checkpoint":
+        if "result" not in rec or not isinstance(rec["result"], dict):
+            raise ValueError("raw_checkpoint record must contain a dict 'result' field")
+        if "status" in rec:
+            raise ValueError("raw_checkpoint record must not have top-level 'status' (looks flattened)")
+        return idx, rec["result"]
+
+    if "result" in rec:
+        raise ValueError("flattened record must not contain nested 'result' (looks like raw_checkpoint)")
+    return idx, rec
+
+
 def merge_checkpoint_legacy_v1(
     records_in_read_order: list[dict[str, Any]],
+    *,
+    record_format: CheckpointRecordFormat = "raw_checkpoint",
 ) -> list[dict[str, Any]]:
     """Verified V1 legacy row merge (R9:10141-10165, M17:5-42, R19:5-42).
 
@@ -245,39 +281,45 @@ def merge_checkpoint_legacy_v1(
     An already `classified` record is never overwritten by a later `classified`
     or `failed` record.
     """
-    merged: dict[int, dict[str, Any]] = {}
+    merged: dict[int, tuple[dict[str, Any], str]] = {}
     for rec in records_in_read_order:
-        idx = rec.get("row_index")
-        if not _is_strict_int(idx) or idx < 0:
-            raise ValueError(f"Invalid row_index in checkpoint record: {idx!r}")
-        status = rec.get("status")
+        idx, payload = _extract_v1_payload(rec, record_format)
+        status = payload.get("status")
         if status not in V1_LEGACY_STATUSES:
             raise ValueError(f"Legacy V1 merge requires status in {V1_LEGACY_STATUSES}, got {status!r}")
 
         prev = merged.get(idx)
         if prev is None:
-            merged[idx] = rec
-        elif prev["status"] == "failed" and status == "classified":
-            merged[idx] = rec
+            merged[idx] = (rec, status)
+        elif prev[1] == "failed" and status == "classified":
+            merged[idx] = (rec, status)
         # Otherwise keep prev (first-wins for classified->classified, classified->failed, failed->failed)
 
-    return [merged[k] for k in sorted(merged)]
+    return [merged[k][0] for k in sorted(merged)]
 
 
 def rebuild_image_cache_legacy_v1(
     records_in_read_order: list[dict[str, Any]],
+    *,
+    record_format: CheckpointRecordFormat = "raw_checkpoint",
 ) -> dict[str, dict[str, Any]]:
-    """Verified V1 legacy image cache rebuild (M17:5-42, R19:5-42).
+    """Verified V1 legacy image cache rebuild (M17:5-42, R19:5-42; CheckpointStore.restore).
 
-    Semantics: last-wins across all valid non-error details of all valid records
-    read, even when the parent row was not selected by first-wins row merge.
+    Semantics: last-wins across all valid details of all valid records read,
+    keyed by `img_sha256`, caching ONLY details where:
+    - `detail.get("img_sha256")` is truthy,
+    - `not detail.get("error")`, and
+    - `detail.get("label") in {"fixed", "personalized", "uncertain"}`.
     """
     cache: dict[str, dict[str, Any]] = {}
     for rec in records_in_read_order:
-        for detail in rec.get("details", []):
-            key = detail.get("image_key")
-            if key and not detail.get("error"):
-                cache[str(key)] = detail
+        _, payload = _extract_v1_payload(rec, record_format)
+        for detail in payload.get("details", []):
+            if not isinstance(detail, dict):
+                continue
+            sha = detail.get("img_sha256")
+            if sha and not detail.get("error") and detail.get("label") in V1_DETAIL_LABELS:
+                cache[str(sha)] = detail
     return cache
 
 
