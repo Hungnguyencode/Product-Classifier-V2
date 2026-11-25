@@ -1,13 +1,14 @@
 {
-  "schema_version": "1.0.0",
-  "task_id": "A01",
+  "schema_version": "1.1.0",
+  "task_id": "A01b",
+  "reconciled_with": "docs/audit/LEGACY_AUDIT.md (commit 5c3cacb)",
   "policy_reference": "CLASSIFICATION_POLICY.md (V1 frozen / V2 approved direction)",
-  "disclaimer": "All fixtures are 100% synthetic with RFC 2606 .invalid URLs and textual evidence descriptors/mock predictions. Passing fixture checks validates fixture integrity and oracle structure only; it does NOT validate AI Engine parity or real vision accuracy.",
+  "disclaimer": "All fixtures are 100% synthetic with RFC 2606 .invalid URLs and textual evidence descriptors/mock predictions. Passing fixture checks validates fixture integrity and oracle structure only; it does NOT validate AI Engine parity, real vision accuracy, or proven Qwen predictions.",
   "cases": [
     {
       "id": "FX-INP-001",
       "category": "input_schema",
-      "purpose": "Primary V1-compatible CSV semicolon UTF-8 BOM with all 6 required columns and non-ASCII UTF-8 content.",
+      "purpose": "Primary V1-compatible CSV semicolon UTF-8 BOM with all 6 required columns in exact order and non-ASCII UTF-8 content.",
       "inputs": {
         "generator_artifact": "input_csv_semicolon_bom",
         "format": "csv_semicolon_utf8_bom",
@@ -16,8 +17,8 @@
       "expected_v1": {
         "status": "valid_input",
         "label": null,
-        "notes": "Parsed with exact 6 original columns preserved and 0-based row_index 0..5.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Dataset cell 7/7 (exact parser details pending C01)"
+        "notes": "Reads UTF-8 BOM delimiter ';', exact 6-field order, missing values coerced to '', row_signature = 20-char hex SHA-256 of sorted-keys Unicode JSON.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M7:3497-3515 / R7:3497-3515"
       },
       "expected_v2": {
         "status": "valid_input",
@@ -25,9 +26,9 @@
         "policy_status": "approved_direction"
       },
       "policy_scope": "engine_invariant",
-      "rationale": "Baseline schema compatibility and Unicode/Vietnamese preservation.",
+      "rationale": "Baseline schema compatibility, 6-field preservation, and Unicode/Vietnamese preservation.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-INP-002",
@@ -36,13 +37,14 @@
       "inputs": {
         "generator_artifacts": ["input_csv_comma", "input_xlsx_valid"],
         "format": "csv_comma_and_xlsx",
-        "row_count": 6
+        "row_count": 6,
+        "reproducibility_note": "CSV is byte-level reproducible (SHA-256); XLSX is semantically reproducible (identical sheet/header/cell values) because openpyxl zip entry timestamps can vary."
       },
       "expected_v1": {
         "status": "not_supported_in_v1_notebook",
         "label": null,
         "notes": "V1 notebook reads semicolon UTF-8 BOM CSV only.",
-        "source_ref": "pending C01"
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M7:3497-3512"
       },
       "expected_v2": {
         "status": "valid_input",
@@ -69,7 +71,8 @@
       "expected_v1": {
         "status": "validation_error",
         "label": null,
-        "source_ref": "pending C01"
+        "notes": "V1 expects exact 6 columns in M7:3497-3512; missing required columns fail validation.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M7:3497-3512"
       },
       "expected_v2": {
         "status": "validation_error",
@@ -91,10 +94,10 @@
         "designs_raw": "https://cdn.example.invalid/design/row1_fix.png | https://cdn.example.invalid/design/row1_fix.png | https://cdn.example.invalid/design/row1_per.png"
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "PER",
-        "notes": "Trim and exact intra-row dedup yields 2 unique URLs; any valid PER wins.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Media cell 13/15, Policy cell 15/17 (exact order pending C01)"
+        "status": "classified",
+        "label": "personalized",
+        "notes": "split_urls (M13:10-11) splits on '|', trims, and deduplicates preserving order; combine_row (M15:136-163) short-circuits inference at first personalized.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M13:10-11, M15:136-163"
       },
       "expected_v2": {
         "status": "completed",
@@ -102,53 +105,67 @@
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_parity",
-      "rationale": "Verifies intra-row URL splitting, whitespace trimming, dedup, and multi-image any-PER aggregation.",
+      "rationale": "Verifies intra-row URL splitting, whitespace trimming, order-preserving dedup, and multi-image any-PER aggregation.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-INP-005",
       "category": "input_schema",
-      "purpose": "Blank designs column with valid thumbnail URL triggers thumbnail-only fallback.",
+      "purpose": "Thumbnail fallback rules: blank designs triggers thumbnail fallback; decoded design whose Qwen inference fails does NOT trigger thumbnail fallback in V1.",
       "inputs": {
         "generator_artifact": "input_csv_semicolon_bom",
-        "row_index": 2,
-        "designs_raw": "",
-        "thumbnail": "https://cdn.example.invalid/thumb/row2_shared_pixels.png"
+        "subcases": [
+          {
+            "name": "blank_designs_uses_thumbnail",
+            "row_index": 2,
+            "designs_raw": "",
+            "thumbnail": "https://cdn.example.invalid/thumb/row2_shared_pixels.png"
+          },
+          {
+            "name": "decoded_design_qwen_fail_no_thumbnail_fallback",
+            "designs_decoded": true,
+            "qwen_all_failed": true,
+            "thumbnail_available": true
+          }
+        ]
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "FIX",
-        "source_used": "thumbnail",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Media cell 13/15 (thumbnail only if no design decoded)"
+        "status": "subcase1=classified, subcase2=failed",
+        "label": "subcase1=fixed (review_required=true because thumbnail), subcase2=''",
+        "notes": "load_row_artworks (M13:75-98) tries thumbnail ONLY if zero design images/pages decoded; decoded design with all-Qwen failure never falls back to thumbnail.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M13:75-98, M15:176-193"
       },
       "expected_v2": {
-        "status": "completed",
-        "label": "FIX",
-        "source_used": "thumbnail",
+        "status": "subcase1=completed, subcase2=failed",
+        "label": "subcase1=FIX, subcase2=''",
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_parity",
-      "rationale": "Design URLs have priority; thumbnail is fallback only when designs are empty or none decode.",
+      "rationale": "Locks exact V1 thumbnail-fallback trigger boundary (decode-stage only, not inference-stage).",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-CACHE-001",
       "category": "cache_context",
-      "purpose": "Identical image pixel bytes in two separate rows with different source contexts (thumbnail vs design) and different titles/product_types.",
+      "purpose": "Identical image pixel bytes in two separate rows with different source contexts (thumbnail vs design) and restore cache ordering.",
       "inputs": {
-        "generator_artifacts": ["media_shared_pixels_thumb", "media_shared_pixels_design"],
+        "generator_artifacts": [
+          "media_shared_pixels_thumb",
+          "media_shared_pixels_design",
+          "checkpoint_legacy_v1_upgrade"
+        ],
         "rows": [
           {"row_index": 2, "source": "thumbnail", "title": "Minimalist Mountain Landscape Poster", "product_type": "poster"},
           {"row_index": 3, "source": "design", "title": "Custom Pet Portrait Mug - Milo", "product_type": "mug"}
         ]
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "cache_reuses_first_row_result",
-        "notes": "V1 caches by normalized image hash only, ignoring title/product_type/source context (known V1 risk). Both rows must still remain distinct in output (no product dedup).",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Policy/inference cell 15/17 (exact hash function pending C01)"
+        "status": "classified",
+        "label": "order_dependent_cache_reuse",
+        "notes": "image_key (M15:11-12) = SHA-256(str(img.size) + '|' + rgb_bytes). Cache hit shallow-copies detail overriding only source/url/page/cache_hit (retaining old label/reason). Error details are never cached. On restore (M17:5-42), row merge is first-wins (except failed->classified) while cache rebuild is last-wins across all valid non-error details. Both rows remain distinct in output.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:11-12, M15:90-134, M17:5-42"
       },
       "expected_v2": {
         "status": "completed",
@@ -157,14 +174,14 @@
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_vs_V2_divergent",
-      "rationale": "Explicitly separates V1 parity cache risk from V2 context-aware caching (DECISION_LOG D10).",
+      "rationale": "Reconciles exact V1 cache key/hit/restore-order behavior while isolating V2 context-aware cache improvement (DECISION_LOG D10).",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-MEDIA-001",
       "category": "media_download",
-      "purpose": "All download/decode failure modes (401, 403, 404, timeout, >30MiB cap, non-HTTP scheme, corrupt PNG, HTML not-media, pixel decompression limit).",
+      "purpose": "Download/decode failure modes (401, 403, 404, 410 retry quirk, timeout, >30MiB cap, non-HTTP scheme, corrupt PNG, HTML not-media, pixel decompression limit).",
       "inputs": {
         "mock_downloads_file": "mock_downloads.json",
         "scenario_ids": [
@@ -182,8 +199,8 @@
       "expected_v1": {
         "status": "failed",
         "label": "",
-        "notes": "Row with zero decodable media ends in Failed.csv with empty business label and recorded error code.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Media cell 13/15 (exact error strings pending C01)"
+        "notes": "fetch_bytes (M13:13-39): 3 tries, 10s/35s timeout, 30 MiB cap, dropbox dl=0->dl=1. 401/403/404 break retry via 'HTTP 40' substring; 410 still retries. Zero decodable artworks -> status='failed', classification=''. MAX_IMAGE_PIXELS=180_000_000 (M5:1-12).",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M5:1-12, M13:13-39, M15:136-163"
       },
       "expected_v2": {
         "status": "failed",
@@ -192,9 +209,9 @@
         "policy_status": "approved_direction"
       },
       "policy_scope": "engine_invariant",
-      "rationale": "Guarantees strict separation of technical failure from business classes PER/FIX.",
+      "rationale": "Guarantees strict separation of technical failure from business classes and documents V1 410 retry quirk.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-MEDIA-002",
@@ -206,10 +223,10 @@
         "generator_artifacts": ["media_png_rgba_alpha", "media_pdf_2pages", "media_pdf_7pages"]
       },
       "expected_v1": {
-        "status": "completed",
+        "status": "classified",
         "label": "depends_on_mock_inference",
-        "notes": "RGBA composited to RGB with white background; 7-page PDF capped at first 5 pages.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Media cell 13/15 (exact DPI/scale pending C01)"
+        "notes": "bytes_to_images/image_to_rgb (M13:41-73): EXIF transpose, RGBA/LA/P-alpha composited on white RGB, Lanczos max side 1400; PDF first 5 pages at scale min(2, 1400/max(w,h,1)), 1-based page numbers, truncation recorded as error string.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M13:41-73, M13:75-98"
       },
       "expected_v2": {
         "status": "completed",
@@ -219,24 +236,24 @@
       "policy_scope": "V1_parity",
       "rationale": "Verifies deterministic media normalization and bounded PDF page decoding.",
       "test_priority": "P1",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-AGG-001",
       "category": "aggregation_error",
-      "purpose": "Multi-image aggregation: 2 valid FIX designs + 1 valid PER design yields PER.",
+      "purpose": "Multi-image aggregation: 2 valid FIX designs + 1 valid PER design yields PER and short-circuits inference.",
       "inputs": {
         "mock_image_results": [
-          {"image_id": "img_1", "status": "ok", "label": "FIX"},
-          {"image_id": "img_2", "status": "ok", "label": "FIX"},
-          {"image_id": "img_3", "status": "ok", "label": "PER"}
+          {"image_id": "img_1", "status": "ok", "label": "fixed", "confidence": 0.9},
+          {"image_id": "img_2", "status": "ok", "label": "fixed", "confidence": 0.85},
+          {"image_id": "img_3", "status": "ok", "label": "personalized", "confidence": 0.92}
         ]
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "PER",
-        "notes": "Any valid PER short-circuits inference.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Policy/inference cell 15/17"
+        "status": "classified",
+        "label": "personalized",
+        "notes": "combine_row (M15:136-163) iterates decoded artworks in order and stops inference on first personalized.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:136-163"
       },
       "expected_v2": {
         "status": "completed",
@@ -246,144 +263,159 @@
       "policy_scope": "V1_parity",
       "rationale": "Product-level any-valid-PER priority rule.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-AGG-002",
       "category": "aggregation_error",
-      "purpose": "Partial valid + error media in the same row (valid FIX + error image; valid PER + error image).",
+      "purpose": "Mixed valid + error details in the same row: exact V1 combine_row behavior (errored detail participates as uncertain) vs V2 pending PO.",
       "inputs": {
         "subcases": [
           {
-            "name": "valid_fix_plus_error",
+            "name": "valid_fix_plus_error_margin_0.0301_face_1",
             "mock_image_results": [
-              {"image_id": "img_1", "status": "ok", "label": "FIX"},
-              {"image_id": "img_2", "status": "error", "error_code": "HTTP_404", "label": null}
+              {"image_id": "img_1", "status": "ok", "label": "fixed", "confidence": 0.92},
+              {"image_id": "img_2", "status": "error", "label": "uncertain", "confidence": 0.0, "face_count": 1, "clip_delta": 0.0301, "error": "QWEN_ERROR"}
+            ]
+          },
+          {
+            "name": "valid_fix_plus_error_margin_0.0300_exact",
+            "mock_image_results": [
+              {"image_id": "img_1", "status": "ok", "label": "fixed", "confidence": 0.92},
+              {"image_id": "img_2", "status": "error", "label": "uncertain", "confidence": 0.0, "face_count": 1, "clip_delta": 0.03, "error": "QWEN_ERROR"}
             ]
           },
           {
             "name": "valid_per_plus_error",
             "mock_image_results": [
-              {"image_id": "img_1", "status": "ok", "label": "PER"},
-              {"image_id": "img_2", "status": "error", "error_code": "CONNECT_TIMEOUT", "label": null}
+              {"image_id": "img_1", "status": "error", "label": "uncertain", "confidence": 0.0, "error": "QWEN_ERROR"},
+              {"image_id": "img_2", "status": "ok", "label": "personalized", "confidence": 0.90}
             ]
           }
         ]
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "FIX_or_PER_per_combine_row_risk",
-        "notes": "PRELIMINARY_LEGACY_AUDIT notes failed image maps to internal uncertain in V1; exact mixed valid/error behavior pending C01 verification.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Risks + cell 15/17 (pending C01)"
+        "status": "classified",
+        "label": "subcase1=personalized(conf=0.0,review_required=true), subcase2=fixed(conf=0.0,review_required=true), subcase3=personalized(review_required=true)",
+        "notes": "M15:154-175: as long as >=1 detail has no error, errored details (label='uncertain', conf=0.0) still participate in uncertain aggregation. Strict >0.03 check makes 0.0301->personalized and exact 0.03->fixed. Lowest-confidence uncertain detail supplies reason/confidence.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:154-193 (confirmed reproduction fixture)"
       },
       "expected_v2": {
         "status": "completed",
         "label": "valid_label_with_error_metadata",
-        "notes": "Return valid label (FIX or PER) and record partial media error metadata; exact review flag behavior pending PO.",
+        "notes": "Only valid evidence should drive label; exact review flag behavior for partial media error remains pending PO.",
         "policy_status": "pending_PO"
       },
       "policy_scope": "pending_PO",
-      "rationale": "CLASSIFICATION_POLICY requires distinguishing error from valid uncertain and defining partial media error + review flag behavior.",
+      "rationale": "Preserves verified V1 mixed-error quirk for C02 parity while keeping V2 partial-error review policy pending PO.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01", "PO"]
+      "pending_dependencies": ["PO"]
     },
     {
       "id": "FX-AGG-003",
       "category": "aggregation_error",
-      "purpose": "Model returns internal uncertain: V1 uses face_count > 0 and CLIP photo-art margin > 0.03 else FIX; V2 tie-break pending PO; needs_review never becomes a 3rd label.",
+      "purpose": "Uncertain margin boundary (0.03 vs 0.0301), confidence review threshold (0.759 vs 0.76), and confidence tie first-wins in V1 vs V2 pending PO.",
       "inputs": {
         "subcases": [
-          {"name": "uncertain_high_photo_face", "qwen_label": "uncertain", "face_count": 1, "clip_photo_art_margin": 0.08},
-          {"name": "uncertain_no_face_low_margin", "qwen_label": "uncertain", "face_count": 0, "clip_photo_art_margin": -0.02}
+          {"name": "uncertain_face1_margin_0.0301", "qwen_label": "uncertain", "face_count": 1, "clip_photo_art_margin": 0.0301},
+          {"name": "uncertain_face1_margin_0.0300_exact", "qwen_label": "uncertain", "face_count": 1, "clip_photo_art_margin": 0.03},
+          {"name": "fixed_conf_0.759_below_threshold", "qwen_label": "fixed", "confidence": 0.759},
+          {"name": "fixed_conf_0.760_at_threshold", "qwen_label": "fixed", "confidence": 0.76},
+          {"name": "all_fixed_confidence_tie", "details": [{"label": "fixed", "confidence": 0.80, "reason": "first"}, {"label": "fixed", "confidence": 0.80, "reason": "second"}]}
         ]
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "subcase1=PER, subcase2=FIX",
-        "notes": "Internal uncertain resolved by combine_row heuristic; needs_review is internal metadata only.",
-        "source_ref": "CLASSIFICATION_POLICY.md L24 + cell 15/17 (exact edge condition pending C01)"
+        "status": "classified",
+        "label": "subcase1=personalized(review_required=true), subcase2=fixed(review_required=true), subcase3=fixed(review_required=true), subcase4=fixed(review_required=false), subcase5=fixed(reason='first')",
+        "notes": "M15:164-193: strict >0.03 margin, strict <0.76 confidence review threshold, Python min() selects first detail on confidence tie; review_required is metadata only.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:164-193"
       },
       "expected_v2": {
         "status": "completed",
         "label": "pending_PO_tie_break",
-        "notes": "Still strictly PER or FIX (never 3rd class); exact tie-break rule must be approved by PO via case tests.",
+        "notes": "Strictly PER or FIX (never 3rd class); exact V2 tie-break rule remains pending PO approval.",
         "policy_status": "pending_PO"
       },
       "policy_scope": "pending_PO",
-      "rationale": "Prevents hardcoding unapproved V2 tie-breaks while preserving V1 parity oracle.",
+      "rationale": "Locks exact V1 numeric boundaries for C02 while keeping V2 tie-break pending PO.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01", "PO"]
+      "pending_dependencies": ["PO"]
     },
     {
       "id": "FX-RT-001",
       "category": "helper_degradation",
-      "purpose": "Helper degradation when RapidOCR, YuNet, or CLIP is unavailable or raises runtime error.",
+      "purpose": "Helper degradation: missing helper object vs per-image exception on initialized helper for RapidOCR, YuNet, and CLIP.",
       "inputs": {
         "subcases": [
-          {"helper": "rapidocr", "failure": "ImportError"},
-          {"helper": "yunet", "failure": "RuntimeError_model_missing"},
-          {"helper": "clip", "failure": "RuntimeError_inference_error"}
+          {"helper": "rapidocr", "mode": "missing_helper", "v1_sentinel": "", "v1_review_required": true},
+          {"helper": "rapidocr", "mode": "per_image_error", "v1_sentinel": "[OCR_ERROR] ...", "v1_review_required": false},
+          {"helper": "yunet", "mode": "missing_helper", "v1_sentinel": -1, "v1_review_required": true},
+          {"helper": "yunet", "mode": "per_image_error", "v1_sentinel": -1, "v1_review_required": false},
+          {"helper": "clip", "mode": "missing_helper", "v1_sentinel": "({}, 'unavailable', 0.0)", "v1_review_required": true},
+          {"helper": "clip", "mode": "per_image_error", "v1_sentinel": "top starts with 'error:', margin=0.0", "v1_review_required": false}
         ]
       },
       "expected_v1": {
-        "status": "degraded_continue",
+        "status": "classified",
         "label": "depends_on_qwen",
-        "notes": "V1 helpers degrade gracefully (cell 11/13); exact degraded flag fields pending C01.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Helpers cell 11/13 (pending C01)"
+        "notes": "M11:5-53, M15:14-53, M15:176-193: missing helper object sets review_required=true, but per-image error on an initialized helper may NOT set review_required.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M11:5-53, M15:14-53, M15:176-193"
       },
       "expected_v2": {
         "status": "degraded_with_explicit_flag",
         "label": "depends_on_qwen",
-        "notes": "Must emit explicit helper_degraded telemetry/flags; never report silent full-helper success at production gate.",
+        "notes": "Must emit explicit helper_degraded telemetry/flags for both missing helper and per-image helper errors.",
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_vs_V2_divergent",
-      "rationale": "Ensures helper outages are observable and never silently masked.",
+      "rationale": "Captures exact V1 sentinel/review-flag asymmetry discovered in C01.",
       "test_priority": "P1",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-RT-002",
       "category": "qwen_runtime",
-      "purpose": "Qwen returns malformed/non-JSON output or truncated response.",
+      "purpose": "Qwen returns malformed/non-JSON output, <think> wrapped JSON, or truncated response.",
       "inputs": {
         "mock_qwen_outputs": [
           "Sure! This looks personalized because...",
-          "{\"classification\": \"PER\", \"reason\": \"unterminated",
+          "{\"label\": \"personalized\", \"reason\": \"unterminated",
           ""
         ]
       },
       "expected_v1": {
-        "status": "parse_error_or_uncertain",
-        "label": "pending_C01_exact_mapping",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Policy/inference cell 15/17 (pending C01)"
+        "status": "failed_if_all_error_else_uncertain_detail",
+        "label": "'' if all details error; else participates as uncertain(conf=0.0) in combine_row",
+        "notes": "json_from_qwen (M15:55-65) strips <think>...</think>, takes first non-greedy {...}; None creates error detail (label='uncertain', conf=0.0, not cached, error may embed raw snippet).",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:55-65, M15:90-175"
       },
       "expected_v2": {
         "status": "failed",
         "label": "",
         "error_code": "QWEN_MALFORMED_JSON",
-        "notes": "Malformed model output must not silently become FIX.",
+        "notes": "Malformed model output must not silently become FIX or leak raw output snippets into logs.",
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_vs_V2_divergent",
-      "rationale": "PROJECT_SPEC prohibits turning prediction errors into FIX.",
+      "rationale": "Reconciles exact V1 parser/error-detail behavior while enforcing V2 error isolation and log redaction.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-RT-003",
       "category": "qwen_runtime",
-      "purpose": "Qwen CUDA OOM mock: single OOM retries at 512px (from 768px) and succeeds; double OOM fails technically without silent FIX.",
+      "purpose": "Qwen CUDA OOM mock: single OOM calls empty_cache() and retries once at 512px (keeping original processor); double OOM creates uncached error detail -> failed if all details error.",
       "inputs": {
         "subcases": [
-          {"name": "oom_768_then_ok_512", "attempt_768": "CUDA_OOM", "attempt_512": {"label": "PER"}},
+          {"name": "oom_768_then_ok_512", "attempt_768": "CUDA_OOM", "attempt_512": {"label": "personalized", "confidence": 0.9}},
           {"name": "oom_768_and_512", "attempt_768": "CUDA_OOM", "attempt_512": "CUDA_OOM"}
         ]
       },
       "expected_v1": {
-        "status": "subcase1=completed, subcase2=failed",
-        "label": "subcase1=PER, subcase2=''",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Policy/inference cell 15/17 (512 OOM retry; exact double-OOM code pending C01)"
+        "status": "subcase1=classified, subcase2=failed",
+        "label": "subcase1=personalized, subcase2=''",
+        "notes": "M15:90-134: CUDA OOM calls empty_cache() and retries once at 512px with original processor; double OOM yields error detail (not cached), resulting in status='failed', classification='' when all details error.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:90-163"
       },
       "expected_v2": {
         "status": "subcase1=completed, subcase2=failed",
@@ -391,57 +423,63 @@
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_parity",
-      "rationale": "Verifies OOM fallback resilience and honest failure on unrecoverable OOM.",
+      "rationale": "Verifies exact OOM fallback resilience and uncached failure handling.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-CP-001",
       "category": "checkpoint_resume",
-      "purpose": "Interrupted checkpoint JSONL resumes remaining rows idempotently; processed + pending == total before resume, PER + FIX + FAILED == total after completion.",
+      "purpose": "Checkpoint restore & resume: V1 first-wins except failed->classified upgrade, cache last-wins, Main retries failed vs Resume skips failed.",
       "inputs": {
-        "generator_artifacts": ["input_csv_semicolon_bom", "checkpoint_interrupted_partial"],
+        "generator_artifacts": [
+          "input_csv_semicolon_bom",
+          "checkpoint_interrupted_partial",
+          "checkpoint_legacy_v1_upgrade"
+        ],
         "completed_row_indices": [0, 1],
         "pending_row_indices": [2, 3, 4, 5]
       },
       "expected_v1": {
-        "status": "resumed_completed",
+        "status": "resumed_classified",
         "label": null,
-        "notes": "Preserves first valid result for rows 0..1; processes only rows 2..5.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Checkpoint/export cell 17/19"
+        "notes": "R9:10141-10165 & M17:5-42: row merge is first-wins EXCEPT failed->classified upgrade; cache rebuild is last-wins across all valid non-error details. M5:31 retries failed; R5:31 skips failed.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M5:31, R5:31, R9:10141-10167, M17:5-42"
       },
       "expected_v2": {
         "status": "resumed_completed",
         "label": null,
+        "notes": "Durable conservation verified with independent pending_count/pending_indices.",
         "policy_status": "approved_direction"
       },
       "policy_scope": "engine_invariant",
-      "rationale": "Core durability and idempotency invariant for G5.",
+      "rationale": "Core durability, V1 restore parity, and non-tautological resume conservation.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-CP-002",
       "category": "checkpoint_resume",
-      "purpose": "Truncated/malformed trailing JSONL line in checkpoint is detected/handled safely without corrupting prior valid rows.",
+      "purpose": "Truncated/malformed trailing JSONL line in checkpoint is skipped safely without corrupting prior valid rows.",
       "inputs": {
         "generator_artifact": "checkpoint_truncated_tail"
       },
       "expected_v1": {
-        "status": "recover_valid_prefix_or_warn",
+        "status": "skip_malformed_lines_keep_valid_prefix",
         "label": null,
-        "source_ref": "pending C01"
+        "notes": "M17:5-42 / R19:5-42 skips lines failing JSON parse or signature check; valid rows 0..1 retained and row 2 remains pending.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M17:5-42 / R19:5-42"
       },
       "expected_v2": {
         "status": "recover_valid_prefix_with_warning",
         "label": null,
-        "notes": "Valid rows 0..1 retained; malformed trailing line quarantined/ignored so row 2 is re-queued.",
+        "notes": "Valid rows 0..1 retained; malformed trailing line quarantined/logged so row 2 is re-queued.",
         "policy_status": "approved_direction"
       },
       "policy_scope": "engine_invariant",
       "rationale": "Simulates crash mid-write on JSONL checkpoint.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-CP-003",
@@ -451,44 +489,44 @@
         "generator_artifact": "checkpoint_signature_mismatch"
       },
       "expected_v1": {
-        "status": "checkpoint_mismatch_rejected",
+        "status": "checkpoint_mismatch_skipped",
         "label": null,
-        "notes": "V1 validates dataset/run/row signature, though run signature omits some prompt/model revisions (known risk).",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Checkpoint cell 17/19 + Risks (pending C01)"
+        "notes": "M5:35 / M17:5-42: run_signature (16 hex SHA-256 of pipeline_version + Qwen ID + CLIP ID + PDF cap) + dataset_sha256 + row_signature must match; omits prompt/helper revisions/retry flags (documented V1 risk).",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M5:35, M17:5-42"
       },
       "expected_v2": {
         "status": "checkpoint_mismatch_rejected",
         "label": null,
-        "notes": "V2 checks full config/policy/model fingerprint.",
+        "notes": "V2 checks full config/prompt/policy/model/package fingerprint.",
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_vs_V2_divergent",
       "rationale": "Prevents silently mixing results from different inputs or policy versions.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-EXP-001",
       "category": "export_roundtrip",
-      "purpose": "Export round-trip conservation, original field preservation, formula-injection sanitization, and redacted technical log.",
+      "purpose": "Export round-trip conservation, per-file atomic CSV replacement vs non-atomic multi-file snapshot publication, formula-injection sanitization, and redacted technical log.",
       "inputs": {
         "generator_artifacts": ["input_csv_semicolon_bom", "input_formula_injection"],
-        "forbidden_log_patterns": ["OCR_RAW_NAME", "token=", "Bearer ", "sk-", "RAW_PROMPT"]
+        "forbidden_log_patterns": ["OCR_RAW_NAME:", "token=", "Bearer ", "sk-", "RAW_PROMPT:"]
       },
       "expected_v1": {
-        "status": "conservation_and_fields_preserved",
+        "status": "per_file_atomic_csv_replace_only",
         "label": null,
-        "notes": "V1 writes Personalized.csv, Fixed.csv, Failed.csv atomically; formula sanitization is a V2 security addition.",
-        "source_ref": "PRELIMINARY_LEGACY_AUDIT.md: Checkpoint/export cell 17/19, Summary cell 21/23"
+        "notes": "M17:43-91 writes each UTF-8 BOM ';' CSV and summary via temp file + os.replace one file at a time (each file is atomic, NOT the multi-file snapshot as a whole — crash between replaces can skew generations). Core CSVs omit row_index (present in JSONL); needs_review.csv overlaps PER/FIX.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M17:43-91, M21:1-20"
       },
       "expected_v2": {
         "status": "conservation_sanitized_redacted",
         "label": null,
-        "notes": "Split CSVs + combined CSV/XLSX + summary + redacted technical log; neutralize =,+,-,@ formula prefixes in spreadsheet export without mutating input file.",
+        "notes": "Split CSVs + combined CSV/XLSX + summary + redacted technical log; neutralize =,+,-,@ formula prefixes without mutating input file; snapshot publication generation planned for V2.",
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_vs_V2_divergent",
-      "rationale": "Verifies ACCEPTANCE_CRITERIA export round-trip, formula injection safety, and log redaction.",
+      "rationale": "Distinguishes per-file atomic replace from whole-snapshot atomic publication and enforces V2 export security.",
       "test_priority": "P0",
       "pending_dependencies": []
     },
@@ -508,33 +546,33 @@
       "expected_v1": {
         "status": "not_applicable_v1_notebook",
         "label": null,
-        "source_ref": "N/A (V2 architecture contract)"
+        "source_ref": "N/A (V2 architecture contract; R21 logs elapsed/ETA to stdout only)"
       },
       "expected_v2": {
         "status": "valid_state_transitions",
         "label": null,
-        "notes": "Honest error/disconnect state, partial vs completed export separation, monotonic conservation.",
+        "notes": "Non-negative integer counts, monotonic sequencing, honest disconnect/failed state, partial vs completed export separation; unspecified intermediate transitions remain pending contract approval.",
         "policy_status": "approved_direction"
       },
       "policy_scope": "V2_approved_direction",
-      "rationale": "Prepares contract oracle for A03/C03/C05 without implementing UI or backend in A01.",
+      "rationale": "Prepares hardened contract oracle for A03/C03/C05 without implementing UI or backend.",
       "test_priority": "P1",
       "pending_dependencies": []
     },
     {
       "id": "FX-V2-001",
       "category": "v2_policy_style",
-      "purpose": "Family photo without visible face (e.g., candid back-view beach photo printed on canvas).",
+      "purpose": "Family photo without visible face (candid back-view beach photo printed on canvas).",
       "inputs": {
         "evidence_descriptor": "Candid phone photograph of a family of four walking away on a beach; backs turned, no faces visible (face_count=0), no text.",
         "mock_signals": {"ocr_text": "", "face_count": 0, "clip_style": "candid_personal_photo"},
-        "note": "Textual evidence descriptor / mock prediction only; does NOT validate vision accuracy."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction and does NOT validate vision accuracy."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "risk_FIX_if_uncertain_no_face",
-        "notes": "If V1 Qwen outputs uncertain, face_count=0 causes combine_row to fall back to FIX.",
-        "source_ref": "CLASSIFICATION_POLICY.md L24 (exact V1 prompt behavior pending C01)"
+        "status": "classified",
+        "label": "personalized_if_qwen_certain_else_fixed_if_uncertain",
+        "notes": "V1 prompt rule A (M15:1-9) includes real photo without visible face, but if Qwen outputs uncertain then face_count=0 causes combine_row (M15:164-175) to fall back to fixed.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9, M15:164-175"
       },
       "expected_v2": {
         "status": "completed",
@@ -544,22 +582,22 @@
       "policy_scope": "V1_vs_V2_divergent",
       "rationale": "CLASSIFICATION_POLICY: personal real-person photo is PER even when face is not visible.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-V2-002",
       "category": "v2_policy_style",
-      "purpose": "Custom illustration with printed personal name (e.g., watercolor couple illustration with 'Minh & Lan 2026').",
+      "purpose": "Custom illustration with printed personal name (watercolor couple illustration with 'Minh & Lan 2026').",
       "inputs": {
         "evidence_descriptor": "Custom digital watercolor illustration of two people holding hands with printed personal names 'Minh & Lan' and date '2026'.",
         "mock_signals": {"ocr_text": "Minh & Lan 2026", "face_count": 0, "clip_style": "illustration"},
-        "note": "Textual evidence descriptor / mock prediction only; does NOT validate vision accuracy."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "risk_FIX_illustration_exception",
-        "notes": "V1 prompt has illustration exception that can suppress PER.",
-        "source_ref": "CLASSIFICATION_POLICY.md L24 (exact prompt wording pending C01)"
+        "status": "classified",
+        "label": "risk_fixed_under_illustration_exception",
+        "notes": "V1 prompt (M15:1-9) lists hand-drawn/cartoon/painted portraits under Critical exceptions -> FIXED, conflicting with rule B personal names.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -567,9 +605,9 @@
         "policy_status": "approved_direction"
       },
       "policy_scope": "V1_vs_V2_divergent",
-      "rationale": "CLASSIFICATION_POLICY: custom illustration with personal name is PER; printed name does not lose personalization; no editable placeholder required.",
+      "rationale": "CLASSIFICATION_POLICY: custom illustration with personal name is PER; printed name does not lose personalization.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-V2-003",
@@ -578,12 +616,12 @@
       "inputs": {
         "evidence_descriptor": "Commercial graphic poster with stylized typography reading 'Stay Wild, Moon Child' and floral border.",
         "mock_signals": {"ocr_text": "Stay Wild Moon Child", "face_count": 0, "clip_style": "commercial_typography"},
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "FIX",
-        "source_ref": "CLASSIFICATION_POLICY.md L24"
+        "status": "classified",
+        "label": "fixed",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -602,12 +640,13 @@
       "inputs": {
         "evidence_descriptor": "Mass-market stylized basketball fan art poster with commercial graphic layout, jersey number '99', generic team motif, no buyer/recipient personalization.",
         "mock_signals": {"ocr_text": "CHAMPIONS 99", "face_count": 1, "clip_style": "commercial_fan_art"},
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "FIX",
-        "source_ref": "pending C01"
+        "status": "classified",
+        "label": "fixed",
+        "notes": "V1 prompt (M15:1-9) forbids inferring identity from face and marks stylized/illustrated art fixed.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -618,7 +657,7 @@
       "policy_scope": "V2_approved_direction",
       "rationale": "CLASSIFICATION_POLICY forbids public-figure inference and classifies fixed commercial sports posters as FIX.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-V2-005",
@@ -627,12 +666,13 @@
       "inputs": {
         "evidence_descriptor": "Custom youth soccer portrait card featuring an amateur player photo with printed personal name 'Coach Nam - Pride of Team Blue 2026'.",
         "mock_signals": {"ocr_text": "Coach Nam Pride of Team Blue 2026", "face_count": 1, "clip_style": "custom_portrait"},
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "PER",
-        "source_ref": "pending C01"
+        "status": "classified",
+        "label": "personalized",
+        "notes": "Satisfies both rule A (real person photo) and rule B (specific personal name) in M15:1-9.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -642,7 +682,7 @@
       "policy_scope": "V2_approved_direction",
       "rationale": "CLASSIFICATION_POLICY: custom sports portrait with personal name/context is PER.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-V2-006",
@@ -661,12 +701,13 @@
             "mock_signals": {"ocr_text": "Milo", "face_count": 0, "clip_style": "personal_pet_cutout"}
           }
         ],
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "pending_C01",
-        "source_ref": "pending C01"
+        "status": "classified",
+        "label": "subcase1=fixed, subcase2=depends_on_name_rule_B",
+        "notes": "M15:1-9 has no pet-cutout rule; rule A covers human photos only, rule B covers human personal names.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -677,7 +718,7 @@
       "policy_scope": "pending_PO",
       "rationale": "Do not default all animal photos to PER; await PO evidence threshold.",
       "test_priority": "P1",
-      "pending_dependencies": ["C01", "PO"]
+      "pending_dependencies": ["PO"]
     },
     {
       "id": "FX-V2-007",
@@ -686,12 +727,13 @@
       "inputs": {
         "evidence_descriptor": "Grid collage of 6 candid family travel snapshots arranged in a heart layout with caption 'Our 2025 Memories'.",
         "mock_signals": {"ocr_text": "Our 2025 Memories", "face_count": 3, "clip_style": "photo_collage"},
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "PER",
-        "source_ref": "pending C01"
+        "status": "classified",
+        "label": "personalized",
+        "notes": "Satisfies rule A (real human photographs) in M15:1-9.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -701,7 +743,7 @@
       "policy_scope": "V2_approved_direction",
       "rationale": "CLASSIFICATION_POLICY style table: commemorative collage leans PER.",
       "test_priority": "P1",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-V2-008",
@@ -710,12 +752,13 @@
       "inputs": {
         "evidence_descriptor": "Watercolor rendering of a suburban brick house with no street number, family name, or date.",
         "mock_signals": {"ocr_text": "", "face_count": 0, "clip_style": "object_house_car"},
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "FIX",
-        "source_ref": "pending C01"
+        "status": "classified",
+        "label": "fixed",
+        "notes": "M15:1-9 has no human photo or personal name -> fixed.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -735,13 +778,13 @@
       "inputs": {
         "evidence_descriptor": "Product thumbnail showing a smiling human model wearing a t-shirt; the printed artwork region on the shirt is a generic geometric mountain icon.",
         "mock_signals": {"ocr_text": "", "face_count": 1, "clip_style": "mockup_model_generic_art", "source": "thumbnail"},
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "risk_PER_from_model_face",
-        "notes": "YuNet detects model's face (face_count=1); if uncertain, V1 combine_row may misclassify as PER.",
-        "source_ref": "CLASSIFICATION_POLICY.md L3, L24 (exact V1 behavior pending C01)"
+        "status": "classified",
+        "label": "fixed_if_qwen_follows_mockup_prompt_else_risk_personalized_if_uncertain",
+        "notes": "M15:1-9 instructs ignoring mockup model (prompt-only, no actual crop per M13:75-98); if Qwen returns uncertain, YuNet face_count=1 + margin>0.03 triggers provisional personalized in combine_row.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M13:75-98, M15:1-9, M15:164-175"
       },
       "expected_v2": {
         "status": "completed",
@@ -752,7 +795,7 @@
       "policy_scope": "V1_vs_V2_divergent",
       "rationale": "Prevents mockup model faces from triggering false-positive PER.",
       "test_priority": "P0",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-V2-010",
@@ -771,22 +814,23 @@
             "mock_signals": {"ocr_text": "Baby An Baptism 2026", "face_count": 2, "clip_style": "personal_photo_religious_event"}
           }
         ],
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "subcase1=FIX, subcase2=risk_FIX_religious_exception",
-        "source_ref": "CLASSIFICATION_POLICY.md L24 (exact V1 prompt pending C01)"
+        "status": "classified",
+        "label": "subcase1=fixed, subcase2=personalized",
+        "notes": "M15:1-9 explicitly states 'If a photograph contains REAL PEOPLE during a religious event, rule A still applies', while tarot/religious iconography is fixed.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
         "label": "subcase1=FIX, subcase2=PER",
         "policy_status": "approved_direction"
       },
-      "policy_scope": "V1_vs_V2_divergent",
-      "rationale": "CLASSIFICATION_POLICY: generic art exception must not automatically negate independent personal photo/name cues.",
+      "policy_scope": "V1_parity",
+      "rationale": "C01 verified V1 prompt already preserves real-person photo at religious event as personalized; generic tarot remains fixed.",
       "test_priority": "P1",
-      "pending_dependencies": ["C01"]
+      "pending_dependencies": []
     },
     {
       "id": "FX-V2-011",
@@ -795,12 +839,13 @@
       "inputs": {
         "evidence_descriptor": "Realistic oil-style portrait with single word 'Grace' printed at bottom (could be personal name or generic virtue word).",
         "mock_signals": {"ocr_text": "Grace", "face_count": 1, "clip_style": "realistic_painting"},
-        "note": "Textual evidence descriptor / mock prediction only."
+        "note": "Textual visual-policy descriptor only; NOT a proven Qwen prediction."
       },
       "expected_v1": {
-        "status": "completed",
-        "label": "pending_C01",
-        "source_ref": "pending C01"
+        "status": "classified",
+        "label": "uncertain_or_fixed_per_photorealistic_exception",
+        "notes": "M15:1-9 marks photorealistic digital paintings FIXED if ascertainable or uncertain if unclear.",
+        "source_ref": "docs/audit/LEGACY_AUDIT.md: M15:1-9"
       },
       "expected_v2": {
         "status": "completed",
@@ -811,7 +856,7 @@
       "policy_scope": "pending_PO",
       "rationale": "Keeps unresolved ambiguity explicitly pending PO.",
       "test_priority": "P2",
-      "pending_dependencies": ["C01", "PO"]
+      "pending_dependencies": ["PO"]
     },
     {
       "id": "FX-GUARD-001",
@@ -828,7 +873,7 @@
       "expected_v1": {
         "status": "guardrail_enforced",
         "label": null,
-        "source_ref": "AGENTS.md + CLASSIFICATION_POLICY.md L24"
+        "source_ref": "AGENTS.md + CLASSIFICATION_POLICY.md L24 + docs/audit/LEGACY_AUDIT.md"
       },
       "expected_v2": {
         "status": "guardrail_enforced",

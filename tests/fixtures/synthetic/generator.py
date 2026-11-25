@@ -371,6 +371,44 @@ def generate_all(output_dir: Path) -> dict[str, Any]:
     write_jsonl(p_cp_mismatch, mismatched_records)
     record("checkpoint_signature_mismatch", p_cp_mismatch)
 
+    # Legacy V1 vocabulary checkpoint fixture (R9:10141-10165, M17:5-42):
+    # Demonstrates failed->classified upgrade, classified first-wins, and cache last-wins.
+    v1_legacy_records = [
+        {
+            "dataset_sha256": dataset_sha,
+            "run_signature": run_sig,
+            "row_index": 0,
+            "row_signature": "row_sig_0",
+            "status": "failed",
+            "classification": "",
+            "review_required": True,
+            "details": [{"image_key": "img_key_shared", "label": "uncertain", "error": "CUDA_OOM"}],
+        },
+        {
+            "dataset_sha256": dataset_sha,
+            "run_signature": run_sig,
+            "row_index": 0,
+            "row_signature": "row_sig_0",
+            "status": "classified",
+            "classification": "personalized",
+            "review_required": False,
+            "details": [{"image_key": "img_key_shared", "label": "personalized", "reason": "first_valid"}],
+        },
+        {
+            "dataset_sha256": dataset_sha,
+            "run_signature": run_sig,
+            "row_index": 0,
+            "row_signature": "row_sig_0",
+            "status": "classified",
+            "classification": "fixed",
+            "review_required": False,
+            "details": [{"image_key": "img_key_shared", "label": "fixed", "reason": "later_cache_overwrite"}],
+        },
+    ]
+    p_cp_v1_upgrade = checkpoints_dir / "checkpoint_legacy_v1_upgrade.jsonl"
+    write_jsonl(p_cp_v1_upgrade, v1_legacy_records)
+    record("checkpoint_legacy_v1_upgrade", p_cp_v1_upgrade)
+
     return artifacts
 
 

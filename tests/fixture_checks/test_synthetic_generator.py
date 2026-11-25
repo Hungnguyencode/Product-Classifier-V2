@@ -1,4 +1,4 @@
-"""Tests for the deterministic synthetic fixture generator (Task A01)."""
+"""Tests for the deterministic synthetic fixture generator (Task A01 / A01b)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,19 @@ from urllib.parse import urlparse
 from openpyxl import load_workbook
 from PIL import Image
 
+from tests.fixture_checks.oracle_validators import (
+    merge_checkpoint_legacy_v1,
+    rebuild_image_cache_legacy_v1,
+)
 from tests.fixtures.synthetic.generator import REQUIRED_COLUMNS, generate_all
 
 
-def test_generator_is_deterministic_across_runs(tmp_path: Path) -> None:
+def test_generator_reproducibility_byte_level_and_xlsx_semantic(tmp_path: Path) -> None:
+    """Verify byte-level SHA-256 reproducibility for CSV/PNG/PDF/JSONL and semantic reproducibility for XLSX.
+
+    Note: openpyxl writes current zip entry timestamps inside .xlsx archives, so XLSX
+    reproducibility is semantic (sheet names, headers, cell values), not raw zip byte identity.
+    """
     out_a = tmp_path / "run_a"
     out_b = tmp_path / "run_b"
 
@@ -23,9 +32,9 @@ def test_generator_is_deterministic_across_runs(tmp_path: Path) -> None:
     assert set(artifacts_a.keys()) == set(artifacts_b.keys())
     for key in artifacts_a:
         if key == "input_xlsx_valid":
-            # Zip timestamps inside xlsx can vary by second in openpyxl; compare exact cell contents.
             wb_a = load_workbook(out_a / artifacts_a[key]["rel_path"])
             wb_b = load_workbook(out_b / artifacts_b[key]["rel_path"])
+            assert wb_a.sheetnames == wb_b.sheetnames
             rows_a = list(wb_a.active.iter_rows(values_only=True))
             rows_b = list(wb_b.active.iter_rows(values_only=True))
             assert rows_a == rows_b
@@ -44,9 +53,7 @@ def test_generated_table_formats_and_bom(tmp_path: Path) -> None:
         semi_rows = list(csv.DictReader(f, delimiter=";"))
     assert len(semi_rows) == 6
     assert list(semi_rows[0].keys()) == REQUIRED_COLUMNS
-    # Verify non-ASCII Vietnamese preserved
     assert "Nguyễn Văn A" in semi_rows[1]["title"]
-    # Verify all URLs are .invalid
     for row in semi_rows:
         for field in ("thumbnail", "designs"):
             for part in row[field].split("|"):
@@ -85,13 +92,11 @@ def test_generated_table_formats_and_bom(tmp_path: Path) -> None:
 def test_generated_synthetic_media_properties(tmp_path: Path) -> None:
     artifacts = generate_all(tmp_path)
 
-    # Identical pixel bytes across two separate files (thumbnail vs design cache risk)
     assert (
         artifacts["media_shared_pixels_thumb"]["sha256"]
         == artifacts["media_shared_pixels_design"]["sha256"]
     )
 
-    # Valid RGB and RGBA PNGs decode cleanly via Pillow
     with Image.open(tmp_path / artifacts["media_png_rgb"]["rel_path"]) as img_rgb:
         assert img_rgb.mode == "RGB"
         assert img_rgb.size == (64, 64)
@@ -100,7 +105,6 @@ def test_generated_synthetic_media_properties(tmp_path: Path) -> None:
         assert img_rgba.mode == "RGBA"
         assert img_rgba.size == (64, 64)
 
-    # Minimal synthetic PDFs have valid header, EOF marker, and exact /Count
     pdf2 = (tmp_path / artifacts["media_pdf_2pages"]["rel_path"]).read_bytes()
     pdf7 = (tmp_path / artifacts["media_pdf_7pages"]["rel_path"]).read_bytes()
     assert pdf2.startswith(b"%PDF-1.4") and b"%%EOF" in pdf2 and b"/Count 2" in pdf2
@@ -130,3 +134,14 @@ def test_generated_checkpoint_jsonl_fixtures(tmp_path: Path) -> None:
     except json.JSONDecodeError:
         bad_parsed = False
     assert not bad_parsed, "Trailing truncated line must fail JSON parsing"
+
+    # Legacy V1 upgrade checkpoint exercises failed->classified upgrade + cache last-wins
+    cp_v1 = (tmp_path / artifacts["checkpoint_legacy_v1_upgrade"]["rel_path"]).read_text(encoding="utf-8")
+    v1_records = [json.loads(ln) for ln in cp_v1.splitlines() if ln.strip()]
+    merged_rows = merge_checkpoint_legacy_v1(v1_records)
+    assert len(merged_rows) == 1
+    assert merged_rows[0]["status"] == "classified"
+    assert merged_rows[0]["classification"] == "personalized"
+    rebuilt_cache = rebuild_image_cache_legacy_v1(v1_records)
+    assert rebuilt_cache["img_key_shared"]["label"] == "fixed"
+    assert rebuilt_cache["img_key_shared"]["reason"] == "later_cache_overwrite"
