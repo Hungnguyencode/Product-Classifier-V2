@@ -822,3 +822,176 @@ def test_a04_unknown_remote_state_and_duplicate_submission_prevention(tmp_path: 
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a04_bug1_concurrent_start_and_resume_across_instances_prevent_duplicate_push(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression test for Bug 1: concurrent start/resume across threads and separate app instances
+    must serialize atomically so only ONE remote submission occurs.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tests.parity.test_production_backend import HOST, OfflineKaggle, products, write_input
+
+    admin_cfg = AdminRemoteConfig(
+        kaggle_owner="fixture-owner",
+        written_approval="PO-RUN-APPROVED",
+        provider_permitted=True,
+        data_approval="PO-DATA-APPROVED",
+        media_hosts=(HOST,),
+        qwen_devices=(0,),
+        poll_interval_seconds=0.05,
+        auto_resume=False,
+    )
+    work_dir = tmp_path / "concurrent_work"
+    sim_dir = tmp_path / "sim_conc"
+    sim_dir.mkdir(parents=True, exist_ok=True)
+    base_cli = OfflineKaggle(sim_dir, monkeypatch)
+    base_cli.scope = "RUNNING"
+
+    def slow_push_cli(*args):
+        if args[:2] == ("kernels", "push"):
+            # Artificial delay widens the race window that previously allowed 2 pushes
+            time.sleep(0.15)
+        return base_cli(*args)
+
+    inputs_dir = tmp_path / "inputs_conc"
+    inputs_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = write_input(inputs_dir, "csv", products())
+
+    # Two SEPARATE LocalUIApp / C05ProductionEngineAdapter instances sharing the same work_dir
+    adapter_a = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=slow_push_cli)
+    adapter_b = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=slow_push_cli)
+    app_a = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter_a, engine_poll_interval=0.05)
+    app_b = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter_b, engine_poll_interval=0.05)
+
+    up_a = app_a.validate_upload("a.csv", csv_path.read_bytes())
+    up_b = app_b.validate_upload("b.csv", csv_path.read_bytes())
+
+    barrier = threading.Barrier(2)
+
+    def invoke_start(app_inst: LocalUIApp, up_id: str) -> str:
+        barrier.wait()
+        try:
+            job = app_inst.start_engine_job(up_id, max_rows=2, auto_resume=False)
+            return f"ok:{job.job_id}"
+        except RuntimeError as exc:
+            return f"blocked:{exc}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(invoke_start, app_a, up_a.job_id)
+        f2 = pool.submit(invoke_start, app_b, up_b.job_id)
+        outcomes = [f1.result(), f2.result()]
+
+    ok_outcomes = [o for o in outcomes if o.startswith("ok:")]
+    blocked_outcomes = [o for o in outcomes if o.startswith("blocked:")]
+    assert len(ok_outcomes) == 1, f"Expected exactly 1 start to succeed, got: {outcomes}"
+    assert len(blocked_outcomes) == 1 and "duplicate submission blocked" in blocked_outcomes[0].lower()
+    assert sum(1 for c in base_cli.calls if c[:2] == ("kernels", "push")) == 1
+
+    # Complete attempt 1 as PARTIAL, then fire two concurrent resumes across separate instances
+    job_id = ok_outcomes[0].split(":", 1)[1]
+    base_cli.scope = "COMPLETE"
+    for _ in range(150):
+        st = app_a.get_engine_job(job_id).to_dict() if job_id in app_a._engine_jobs else app_b.get_engine_job(job_id).to_dict()
+        if st["state"] == "INTERRUPTED":
+            break
+        time.sleep(0.02)
+
+    # Ensure both apps know the recovered PARTIAL job before racing resume
+    app_a.recover_persisted_jobs()
+    app_b.recover_persisted_jobs()
+    # Wait for background thread to release `active` flag
+    for _ in range(50):
+        if not app_a.get_engine_job(job_id).active and not app_b.get_engine_job(job_id).active:
+            break
+        time.sleep(0.02)
+
+    base_cli.scope = "RUNNING"
+    barrier2 = threading.Barrier(2)
+
+    def invoke_resume(app_inst: LocalUIApp) -> str:
+        barrier2.wait()
+        try:
+            app_inst.resume_engine_job(job_id, auto_resume=False)
+            return "ok"
+        except RuntimeError as exc:
+            return f"blocked:{exc}"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        r1 = pool.submit(invoke_resume, app_a)
+        r2 = pool.submit(invoke_resume, app_b)
+        resume_outcomes = [r1.result(), r2.result()]
+
+    assert resume_outcomes.count("ok") == 1, f"Expected exactly 1 resume to succeed, got: {resume_outcomes}"
+    assert sum(1 for c in base_cli.calls if c[:2] == ("kernels", "push")) == 2
+
+
+def test_a04_bug2_stale_partial_exports_regenerated_on_completed_recovery(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression test for Bug 2: if a crash happens after backend COMPLETED but before
+    export regeneration, old PARTIAL files in exports/ must NOT be served as completed exports.
+    """
+    from product_classifier.production import ProductionBackend
+    from tests.parity.test_production_backend import HOST, OfflineKaggle, products, write_input
+
+    admin_cfg = AdminRemoteConfig(
+        kaggle_owner="fixture-owner",
+        written_approval="PO-RUN-APPROVED",
+        provider_permitted=True,
+        data_approval="PO-DATA-APPROVED",
+        media_hosts=(HOST,),
+        qwen_devices=(0,),
+        poll_interval_seconds=0.01,
+        auto_resume=False,
+    )
+    work_dir = tmp_path / "stale_export_work"
+    sim_dir = tmp_path / "sim_stale"
+    sim_dir.mkdir(parents=True, exist_ok=True)
+    cli = OfflineKaggle(sim_dir, monkeypatch)
+    cli.scope = "COMPLETE"
+
+    inputs_dir = tmp_path / "inputs_stale"
+    inputs_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = write_input(inputs_dir, "csv", products())
+
+    # Step 1: Run attempt 1 (max_rows=2 -> PARTIAL) via UI so exports/ contains 2-row PARTIAL files
+    adapter1 = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=cli)
+    app1 = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter1, engine_poll_interval=0.01)
+    up = app1.validate_upload("stale_test.csv", csv_path.read_bytes())
+    managed = app1.start_engine_job(up.job_id, max_rows=2, auto_resume=False)
+    job_id = managed.job_id
+    for _ in range(150):
+        if app1.get_engine_job(job_id).to_dict()["state"] == "INTERRUPTED":
+            break
+        time.sleep(0.02)
+
+    job_dir = adapter1.get_job_dir(job_id)
+    partial_csv = job_dir / "exports" / "Combined.csv"
+    assert len(list(csv.DictReader(partial_csv.read_text(encoding="utf-8-sig").splitlines(), delimiter=";"))) == 2
+
+    # Step 2: Advance backend directly to COMPLETED (attempt 2, 4/4 rows) WITHOUT updating exports/
+    # (simulating crash right after backend fetch_results() completed, before UI export regeneration)
+    prod_cfg = admin_cfg.to_production_config()
+    direct_backend = ProductionBackend(job_dir, prod_cfg, cli=cli)
+    direct_backend.resume()
+    direct_backend.poll()
+    completed_snap = direct_backend.fetch_results()
+    assert completed_snap["state"] == "COMPLETED"
+    assert completed_snap["result"]["processed"] == 4
+    # Confirm exports/ still has the stale 2-row partial Combined.csv on disk before restart
+    assert len(list(csv.DictReader(partial_csv.read_text(encoding="utf-8-sig").splitlines(), delimiter=";"))) == 2
+
+    # Step 3: Restart app -> _hydrate_recovered_export MUST detect mismatch and regenerate all 4 rows
+    adapter2 = build_c05_engine_if_authorized(admin_cfg, work_dir, cli=cli)
+    app2 = LocalUIApp(work_dir, admin_config=admin_cfg, classification_engine=adapter2, engine_poll_interval=0.01)
+    recovered = app2.get_engine_job(job_id).to_dict()
+    assert recovered["state"] == "COMPLETED"
+    assert recovered["export_ready"] is True
+    assert recovered["is_partial_export"] is False
+
+    export_file = app2.get_export_file("v2_engine", job_id, "combined_csv")
+    regenerated_rows = list(csv.DictReader(export_file.read_text(encoding="utf-8-sig").splitlines(), delimiter=";"))
+    assert len(regenerated_rows) == 4, f"Stale partial export was served instead of regenerated 4 rows: {len(regenerated_rows)}"

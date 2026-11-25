@@ -10,16 +10,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import threading
 import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from .engine_v2 import _lease
 from .io import ExportSummary, export_results
 from .production import ProductionBackend, ProductionConfig
 from .remote import kaggle_cli
@@ -27,6 +31,43 @@ from .remote import kaggle_cli
 ACTIVE_OR_UNKNOWN_REMOTE_STATES = frozenset(
     {"SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN", "OUTPUT_READY"}
 )
+
+_ROOT_LOCKS_GUARD = threading.Lock()
+_ROOT_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _get_root_lock(jobs_root: Path) -> threading.Lock:
+    resolved = Path(jobs_root).resolve()
+    with _ROOT_LOCKS_GUARD:
+        lock = _ROOT_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _ROOT_LOCKS[resolved] = lock
+        return lock
+
+
+@contextmanager
+def _submission_lock(jobs_root: Path):
+    """Atomically serialize check-and-submit across threads and separate local app instances."""
+    resolved = Path(jobs_root).resolve()
+    resolved.mkdir(parents=True, exist_ok=True)
+    thread_lock = _get_root_lock(resolved)
+    if not thread_lock.acquire(blocking=False):
+        raise RuntimeError(
+            "Duplicate submission blocked: another submission or resume is already in progress."
+        )
+    lease_handle = None
+    try:
+        lease_handle = _lease(resolved / ".submit.lock")
+        if lease_handle is None:
+            raise RuntimeError(
+                "Duplicate submission blocked: another local application instance is submitting a job."
+            )
+        yield
+    finally:
+        if lease_handle is not None:
+            lease_handle.close()
+        thread_lock.release()
 
 
 class RemoteBackendProtocol(Protocol):
@@ -381,6 +422,29 @@ class C05ProductionEngineAdapter:
             elapsed_seconds=elapsed,
         )
 
+    def get_verified_artifact_fingerprint(self, job_id: str) -> dict[str, Any] | None:
+        """Return identity fingerprint of the current verified artifact for export validation."""
+        backend = self._get_backend(job_id)
+        snap = backend.status()
+        state = str(snap.get("state", ""))
+        result = snap.get("result")
+        if state not in ("PARTIAL", "COMPLETED") or not isinstance(result, dict):
+            return None
+        archive_str = result.get("archive")
+        archive_sha = ""
+        if archive_str:
+            archive_path = Path(archive_str)
+            if archive_path.is_file():
+                archive_sha = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        return {
+            "job_id": job_id,
+            "attempt": snap.get("attempt", 0),
+            "remote_state": state,
+            "processed": result.get("processed"),
+            "pending": result.get("pending"),
+            "archive_sha256": archive_sha,
+        }
+
     def start(
         self,
         rows: list[dict[str, str]],
@@ -388,27 +452,28 @@ class C05ProductionEngineAdapter:
         max_rows: int | None = None,
         filename: str = "",
     ) -> str:
-        active = self.find_active_or_unknown_job()
-        if active is not None:
-            active_id, active_state = active
-            raise RuntimeError(
-                f"Duplicate submission blocked: existing job {active_id} is still {active_state}. "
-                "Reopen and monitor the existing job before starting a new submission."
-            )
+        with _submission_lock(self.jobs_root):
+            active = self.find_active_or_unknown_job()
+            if active is not None:
+                active_id, active_state = active
+                raise RuntimeError(
+                    f"Duplicate submission blocked: existing job {active_id} is still {active_state}. "
+                    "Reopen and monitor the existing job before starting a new submission."
+                )
 
-        job_dir = self.jobs_root / f"c05_{uuid.uuid4().hex[:12]}"
-        backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)
-        prepared = backend.prepare_rows(rows)
-        job_id = str(prepared["job_id"])
-        self._backends[job_id] = backend
-        self._job_dirs[job_id] = job_dir
-        if filename:
-            self.save_ui_metadata(job_id, filename=filename)
+            job_dir = self.jobs_root / f"c05_{uuid.uuid4().hex[:12]}"
+            backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)
+            prepared = backend.prepare_rows(rows)
+            job_id = str(prepared["job_id"])
+            self._backends[job_id] = backend
+            self._job_dirs[job_id] = job_dir
+            if filename:
+                self.save_ui_metadata(job_id, filename=filename)
 
-        backend.submit(max_rows=max_rows)
-        self._started_at[job_id] = time.monotonic()
-        self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
-        return job_id
+            backend.submit(max_rows=max_rows)
+            self._started_at[job_id] = time.monotonic()
+            self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
+            return job_id
 
     def status(self, job_id: str) -> dict[str, Any]:
         backend = self._get_backend(job_id)
@@ -434,20 +499,20 @@ class C05ProductionEngineAdapter:
         return self._get_backend(job_id).results()
 
     def resume(self, job_id: str, *, max_rows: int | None = None) -> str:
-        backend = self._get_backend(job_id)
-        snap = backend.status()
-        persisted_state = str(snap.get("state", "UNKNOWN"))
-        observed_state = self._last_observed_remote_state.get(job_id, persisted_state)
-        if persisted_state in ACTIVE_OR_UNKNOWN_REMOTE_STATES or observed_state == "UNKNOWN":
-            raise RuntimeError(
-                f"Duplicate submission blocked: job {job_id} attempt is still {observed_state}. "
-                "Monitor the existing attempt until it reaches PARTIAL/FAILED/CANCELLED before resuming."
-            )
+        with _submission_lock(self.jobs_root):
+            active = self.find_active_or_unknown_job()
+            if active is not None:
+                active_id, active_state = active
+                raise RuntimeError(
+                    f"Duplicate submission blocked: job {active_id} attempt is still {active_state}. "
+                    "Monitor the existing attempt until it reaches PARTIAL/FAILED/CANCELLED before resuming."
+                )
 
-        backend.resume(max_rows=max_rows)
-        self._started_at[job_id] = time.monotonic()
-        self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
-        return job_id
+            backend = self._get_backend(job_id)
+            backend.resume(max_rows=max_rows)
+            self._started_at[job_id] = time.monotonic()
+            self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
+            return job_id
 
 
 def build_c05_engine_if_authorized(

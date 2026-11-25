@@ -413,6 +413,37 @@ class LocalUIApp:
 
     # --- Real V2 Classification Engine workflow (injectable C04 / C05 adapter + disk recovery) ---
 
+    def _current_export_fingerprint(self, job_id: str, snap: dict[str, Any]) -> dict[str, Any]:
+        engine = self._classification_engine
+        if engine is not None and hasattr(engine, "get_verified_artifact_fingerprint"):
+            fp = engine.get_verified_artifact_fingerprint(job_id)  # type: ignore[attr-defined]
+            if fp is not None:
+                return fp
+        return {
+            "job_id": job_id,
+            "attempt": snap.get("attempt", 0),
+            "remote_state": snap.get("remote_state") or snap.get("state"),
+            "processed": snap.get("processed"),
+            "pending": snap.get("pending"),
+            "archive_sha256": "",
+        }
+
+    def _write_export_manifest(self, export_dir: Path, fingerprint: dict[str, Any]) -> None:
+        manifest_path = export_dir / ".export_manifest.json"
+        tmp = export_dir / ".export_manifest.json.tmp"
+        tmp.write_text(json.dumps(fingerprint, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        tmp.replace(manifest_path)
+
+    def _export_manifest_matches(self, export_dir: Path, expected_fp: dict[str, Any]) -> bool:
+        manifest_path = export_dir / ".export_manifest.json"
+        if not manifest_path.is_file():
+            return False
+        try:
+            stored = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return stored == expected_fp
+
     def _hydrate_recovered_export(
         self,
         job_id: str,
@@ -425,10 +456,18 @@ class LocalUIApp:
             return None
         export_dir = job_dir / "exports"
         expected_files = {k: export_dir / name for k, name in EXPORT_KEY_TO_FILENAME.items()}
+        expected_fp = self._current_export_fingerprint(job_id, snap)
         processed = snap.get("processed")
         pending = snap.get("pending")
         counts = snap.get("counts") or {}
-        if all(p.is_file() for p in expected_files.values()) and isinstance(processed, int) and isinstance(pending, int):
+
+        # Reuse existing export files ONLY if manifest matches current verified artifact identity
+        if (
+            all(p.is_file() for p in expected_files.values())
+            and self._export_manifest_matches(export_dir, expected_fp)
+            and isinstance(processed, int)
+            and isinstance(pending, int)
+        ):
             return ExportSummary(
                 files=expected_files,
                 total_input=len(rows),
@@ -439,18 +478,22 @@ class LocalUIApp:
                 failed=int(counts.get("failed") or 0),
                 is_partial=(state == "INTERRUPTED"),
             )
+
+        # Otherwise regenerate exports from current verified results (never serve stale partial files)
         if self._classification_engine is None:
             return None
         try:
             res_rows = self._classification_engine.results(job_id)
             if not res_rows:
                 return None
-            return export_c04_engine_results(
+            summary = export_c04_engine_results(
                 rows,
                 res_rows,
                 export_dir,
                 allow_partial=(state == "INTERRUPTED"),
             )
+            self._write_export_manifest(export_dir, expected_fp)
+            return summary
         except Exception:
             return None
 
@@ -673,16 +716,18 @@ class LocalUIApp:
 
                 if state == "INTERRUPTED":
                     partial_rows = engine.results(managed.engine_job_id)
-                    exp = (
-                        export_c04_engine_results(
+                    exp = None
+                    if partial_rows:
+                        exp = export_c04_engine_results(
                             managed.loaded.rows,
                             partial_rows,
                             managed.job_dir / "exports",
                             allow_partial=True,
                         )
-                        if partial_rows
-                        else None
-                    )
+                        self._write_export_manifest(
+                            managed.job_dir / "exports",
+                            self._current_export_fingerprint(managed.engine_job_id, snap),
+                        )
                     with self._lock:
                         managed.status_snapshot = snap
                         if exp is not None:
@@ -700,6 +745,10 @@ class LocalUIApp:
                         final_rows,
                         managed.job_dir / "exports",
                         allow_partial=False,
+                    )
+                    self._write_export_manifest(
+                        managed.job_dir / "exports",
+                        self._current_export_fingerprint(managed.engine_job_id, snap),
                     )
                     with self._lock:
                         managed.export_summary = exp
