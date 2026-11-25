@@ -1,13 +1,16 @@
-"""Minimal Local Application UI for Product Classifier V2 (Task A03).
+"""Minimal Local Application UI for Product Classifier V2 (A03 / A03 Integration).
 
-Zero-dependency local web server (Python stdlib http.server) reusing
-`product_classifier.io` for CSV/XLSX validation and safe export, plus read-only
-local status inspection for existing C03 `KaggleBackend` job directories.
+Zero-dependency local web server (Python stdlib http.server) reusing:
+- `product_classifier.io` for CSV/XLSX validation and safe export.
+- `product_classifier.ui_backend` for one-time admin config and injectable C03
+  remote backend lifecycle (submit -> poll -> fetch -> resume -> export).
 
-Demo Mode Notice:
-Until the production classification backend is approved and connected, the
-"Start Classification (Demo Mode)" action produces deterministic SYNTHETIC
-results clearly labeled as DEMO MODE — never presented as real AI inference.
+Basic local protections:
+- Localhost-only binding (127.0.0.1 / localhost / ::1).
+- Request Host & Origin validation on state-changing POST requests.
+- Upload size cap (15 MiB raw file / 22 MiB JSON request body).
+- Safe job directory containment strictly inside `work_dir`.
+- Safe filename and job_id validation.
 
 Launch:
     python -m product_classifier.local_ui
@@ -19,6 +22,7 @@ import argparse
 import base64
 import json
 import mimetypes
+import re
 import threading
 import time
 import uuid
@@ -37,6 +41,21 @@ from .io import (
     export_results,
     read_products,
 )
+from .ui_backend import (
+    AdminRemoteConfig,
+    BackendFactoryFn,
+    PrepareSyntheticFn,
+    default_backend_factory,
+    default_prepare_synthetic,
+    export_c03_synthetic_results,
+)
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB raw file limit
+MAX_BODY_BYTES = 22 * 1024 * 1024  # ~15 MiB base64 JSON envelope limit
+SAFE_JOB_ID_RE = re.compile(r"^[a-f0-9]{10,16}$")
+ALLOWED_UPLOAD_EXTS = frozenset({".csv", ".xlsx"})
+MAX_AUTO_RESUME_ATTEMPTS = 5
 
 EXPORT_KEY_TO_FILENAME = {
     "personalized_csv": "Personalized.csv",
@@ -45,6 +64,36 @@ EXPORT_KEY_TO_FILENAME = {
     "combined_csv": "Combined.csv",
     "combined_xlsx": "Combined.xlsx",
 }
+
+
+class SecurityError(PermissionError):
+    """Raised when a local server security guard rejects a request."""
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an upload exceeds MAX_UPLOAD_BYTES or MAX_BODY_BYTES."""
+
+
+def _is_loopback_netloc(host_header: str) -> bool:
+    if not host_header:
+        return False
+    parsed = urlparse(f"http://{host_header}")
+    return (parsed.hostname or "").lower() in LOOPBACK_HOSTS
+
+
+def _is_loopback_origin(origin_header: str) -> bool:
+    parsed = urlparse(origin_header)
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in LOOPBACK_HOSTS
+
+
+def _resolve_safe_subdir(root: Path, candidate: str) -> Path:
+    """Resolve `candidate` and guarantee it stays strictly inside `root`."""
+    resolved_root = Path(root).resolve()
+    raw_path = Path(candidate)
+    resolved = (resolved_root / raw_path).resolve() if not raw_path.is_absolute() else raw_path.resolve()
+    if resolved == resolved_root or not resolved.is_relative_to(resolved_root):
+        raise SecurityError("Job directory must be located inside the local application workspace.")
+    return resolved
 
 
 @dataclass
@@ -75,22 +124,71 @@ class LocalDemoJob:
         return {"PER": per, "FIX": fix, "failed": failed}
 
     def to_dict(self) -> dict[str, Any]:
-        counts = self.counts()
         return {
             "job_id": self.job_id,
+            "mode": "demo",
             "filename": self.filename,
             "format": self.loaded.format,
             "input_sha256": self.loaded.input_sha256,
             "row_count": len(self.loaded.rows),
             "state": self.state,
-            "is_demo": self.is_demo,
+            "is_demo": True,
             "mode_notice": "DEMO MODE (Synthetic Results) — Not real AI inference.",
             "elapsed_seconds": self.elapsed_seconds(),
             "processed": self.processed,
-            "counts": counts,
+            "counts": self.counts(),
             "error_message": self.error_message,
             "preview_rows": self.loaded.rows[:5],
-            "results_preview": self.results[:10],
+            "export_ready": self.export_summary is not None,
+            "export_files": (
+                {k: EXPORT_KEY_TO_FILENAME[k] for k in self.export_summary.files}
+                if self.export_summary is not None
+                else {}
+            ),
+        }
+
+
+@dataclass
+class RemoteManagedJob:
+    """Tracks a real C03 backend job driven through `RemoteBackendProtocol`."""
+
+    job_id: str
+    job_dir: Path
+    snapshot: dict[str, Any]
+    started_at: float | None = None
+    finished_at: float | None = None
+    export_summary: ExportSummary | None = None
+    error_message: str | None = None
+    active: bool = False
+
+    def elapsed_seconds(self) -> float:
+        if self.started_at is None:
+            return 0.0
+        end = self.finished_at if self.finished_at is not None else time.monotonic()
+        return round(max(0.0, end - self.started_at), 2)
+
+    def to_dict(self) -> dict[str, Any]:
+        result = self.snapshot.get("result") or {}
+        counts = result.get("counts") if isinstance(result, dict) else None
+        processed = result.get("processed") if isinstance(result, dict) else None
+        pending = result.get("pending") if isinstance(result, dict) else None
+
+        return {
+            "job_id": self.job_id,
+            "mode": "c03_remote",
+            "is_demo": False,
+            "mode_notice": "REAL REMOTE BACKEND (C03 Contract) — Progress shown only from verified backend artifacts.",
+            "scope": self.snapshot.get("scope"),
+            "state": self.snapshot.get("state"),
+            "last_known_state": self.snapshot.get("last_known_state"),
+            "attempt": self.snapshot.get("attempt", 0),
+            "remote_ref": self.snapshot.get("remote_ref"),
+            "row_count": self.snapshot.get("row_count"),
+            "processed": processed,
+            "pending": pending,
+            "counts": counts if isinstance(counts, dict) else {"PER": None, "FIX": None, "failed": None},
+            "elapsed_seconds": self.elapsed_seconds(),
+            "error_message": self.error_message,
             "export_ready": self.export_summary is not None,
             "export_files": (
                 {k: EXPORT_KEY_TO_FILENAME[k] for k in self.export_summary.files}
@@ -145,39 +243,68 @@ def _demo_classify_row(idx: int, row: dict[str, str]) -> dict[str, Any]:
 
 
 class LocalUIApp:
-    """In-memory job manager for the minimal local UI (single local user)."""
+    """Local application controller managing Demo jobs and injectable C03 remote jobs."""
 
-    def __init__(self, work_dir: Path, *, demo_step_delay: float = 0.04) -> None:
-        self.work_dir = Path(work_dir)
+    def __init__(
+        self,
+        work_dir: Path,
+        *,
+        admin_config: AdminRemoteConfig | None = None,
+        prepare_synthetic_fn: PrepareSyntheticFn = default_prepare_synthetic,
+        backend_factory: BackendFactoryFn = default_backend_factory,
+        demo_step_delay: float = 0.04,
+    ) -> None:
+        self.work_dir = Path(work_dir).resolve()
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.remote_root = (self.work_dir / "c03_jobs").resolve()
+        self.remote_root.mkdir(parents=True, exist_ok=True)
+
+        self.admin_config = admin_config if admin_config is not None else AdminRemoteConfig()
+        self._prepare_synthetic_fn = prepare_synthetic_fn
+        self._backend_factory = backend_factory
         self.demo_step_delay = demo_step_delay
+
         self._lock = threading.Lock()
-        self._jobs: dict[str, LocalDemoJob] = {}
+        self._demo_jobs: dict[str, LocalDemoJob] = {}
+        self._remote_jobs: dict[str, RemoteManagedJob] = {}
+
+    # --- Demo Mode workflow (explicitly separated from real backend) ---
 
     def validate_upload(self, filename: str, raw_bytes: bytes) -> LocalDemoJob:
+        if len(raw_bytes) > MAX_UPLOAD_BYTES:
+            raise PayloadTooLargeError(
+                f"Uploaded file exceeds maximum allowed size of {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB."
+            )
         safe_name = Path(filename).name
-        if not safe_name:
-            raise InputValidationError("Filename is empty.")
-        job_id = uuid.uuid4().hex[:10]
-        job_dir = self.work_dir / f"job_{job_id}"
+        if not safe_name or safe_name != filename.replace("\\", "/").split("/")[-1]:
+            raise InputValidationError("Invalid filename.")
+        suffix = Path(safe_name).suffix.lower()
+        if suffix not in ALLOWED_UPLOAD_EXTS:
+            raise InputValidationError(f"Unsupported file extension {suffix!r}; expected .csv or .xlsx.")
+
+        job_id = uuid.uuid4().hex[:12]
+        job_dir = self.work_dir / f"demo_{job_id}"
         job_dir.mkdir(parents=True, exist_ok=True)
-        input_path = job_dir / safe_name
+        # Store under safe fixed filename to prevent OS special-name issues
+        input_path = job_dir / f"input{suffix}"
         input_path.write_bytes(raw_bytes)
 
         loaded = read_products(input_path)
         job = LocalDemoJob(job_id=job_id, filename=safe_name, loaded=loaded, job_dir=job_dir)
         with self._lock:
-            self._jobs[job_id] = job
+            self._demo_jobs[job_id] = job
         return job
 
-    def get_job(self, job_id: str) -> LocalDemoJob:
+    def get_demo_job(self, job_id: str) -> LocalDemoJob:
+        if not SAFE_JOB_ID_RE.fullmatch(job_id):
+            raise KeyError("Invalid job_id format.")
         with self._lock:
-            if job_id not in self._jobs:
-                raise KeyError(f"Unknown job_id: {job_id}")
-            return self._jobs[job_id]
+            if job_id not in self._demo_jobs:
+                raise KeyError(f"Unknown demo job_id: {job_id}")
+            return self._demo_jobs[job_id]
 
     def start_demo_job(self, job_id: str) -> LocalDemoJob:
-        job = self.get_job(job_id)
+        job = self.get_demo_job(job_id)
         with self._lock:
             if job.state == "RUNNING":
                 return job
@@ -189,8 +316,7 @@ class LocalUIApp:
             job.export_summary = None
             job.error_message = None
 
-        thread = threading.Thread(target=self._run_demo_worker, args=(job,), daemon=True)
-        thread.start()
+        threading.Thread(target=self._run_demo_worker, args=(job,), daemon=True).start()
         return job
 
     def _run_demo_worker(self, job: LocalDemoJob) -> None:
@@ -214,16 +340,158 @@ class LocalUIApp:
                 job.error_message = str(exc)
                 job.finished_at = time.monotonic()
 
-    @staticmethod
-    def inspect_c03_local_status(job_dir_str: str) -> dict[str, Any]:
-        """Read-only local status inspection of an existing C03 KaggleBackend directory (no network)."""
-        target = Path(job_dir_str).expanduser()
-        if not target.is_dir():
-            raise FileNotFoundError(f"C03 job directory not found: {target}")
-        from .remote import KaggleBackend
+    # --- Real C03 Remote Backend workflow (strictly per C03_CONTRACT.md) ---
 
-        backend = KaggleBackend(target)
-        return backend.status()
+    def _require_admin_auth(self) -> None:
+        if not self.admin_config.is_authorized():
+            raise PermissionError(
+                "Remote backend is not authorized. Administrator must configure kaggle_owner, "
+                "written_approval, and provider_permitted=true once before running remote jobs."
+            )
+
+    def start_c03_synthetic_job(
+        self,
+        *,
+        max_rows: int | None = None,
+        auto_resume: bool | None = None,
+    ) -> RemoteManagedJob:
+        """Prepare, submit, poll, fetch, and optionally auto-resume a C03 synthetic job."""
+        self._require_admin_auth()
+        run_id = uuid.uuid4().hex[:12]
+        job_dir = self.remote_root / f"c03_{run_id}"
+        snapshot = self._prepare_synthetic_fn(job_dir, self.admin_config.kaggle_owner)
+        job_id = str(snapshot["job_id"])
+
+        managed = RemoteManagedJob(
+            job_id=job_id,
+            job_dir=job_dir,
+            snapshot=snapshot,
+            started_at=time.monotonic(),
+            active=True,
+        )
+        with self._lock:
+            self._remote_jobs[job_id] = managed
+
+        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
+        threading.Thread(
+            target=self._run_c03_lifecycle,
+            args=(managed, max_rows, should_auto_resume),
+            daemon=True,
+        ).start()
+        return managed
+
+    def get_remote_job(self, job_id: str) -> RemoteManagedJob:
+        if not SAFE_JOB_ID_RE.fullmatch(job_id):
+            raise KeyError("Invalid remote job_id format.")
+        with self._lock:
+            if job_id not in self._remote_jobs:
+                raise KeyError(f"Unknown remote job_id: {job_id}")
+            return self._remote_jobs[job_id]
+
+    def resume_c03_job(self, job_id: str, *, max_rows: int | None = None) -> RemoteManagedJob:
+        """Manually resume a verified PARTIAL C03 synthetic job."""
+        self._require_admin_auth()
+        managed = self.get_remote_job(job_id)
+        with self._lock:
+            if managed.active:
+                return managed
+            if managed.snapshot.get("state") != "PARTIAL":
+                raise ResultValidationError(
+                    f"Only PARTIAL synthetic jobs can be resumed (current state: {managed.snapshot.get('state')})."
+                )
+            managed.active = True
+            managed.finished_at = None
+            managed.error_message = None
+
+        threading.Thread(
+            target=self._run_c03_lifecycle,
+            args=(managed, max_rows, self.admin_config.auto_resume, True),
+            daemon=True,
+        ).start()
+        return managed
+
+    def _run_c03_lifecycle(
+        self,
+        managed: RemoteManagedJob,
+        max_rows: int | None,
+        auto_resume: bool,
+        is_resume: bool = False,
+    ) -> None:
+        backend = self._backend_factory(managed.job_dir)
+        resumes_done = 0
+        try:
+            if is_resume:
+                snap = backend.resume(
+                    approval=self.admin_config.written_approval,
+                    provider_permitted=self.admin_config.provider_permitted,
+                    max_rows=max_rows,
+                    max_seconds=self.admin_config.max_seconds,
+                )
+            else:
+                snap = backend.submit(
+                    approval=self.admin_config.written_approval,
+                    provider_permitted=self.admin_config.provider_permitted,
+                    max_rows=max_rows,
+                    max_seconds=self.admin_config.max_seconds,
+                )
+            with self._lock:
+                managed.snapshot = snap
+
+            while True:
+                state = managed.snapshot.get("state")
+                if state in ("PREPARED", "SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN"):
+                    time.sleep(self.admin_config.poll_interval_seconds)
+                    snap = backend.poll()
+                    with self._lock:
+                        managed.snapshot = snap
+                    continue
+
+                if state == "OUTPUT_READY":
+                    snap = backend.fetch_results()
+                    exp = export_c03_synthetic_results(managed.job_dir, snap, managed.job_dir / "exports")
+                    with self._lock:
+                        managed.snapshot = snap
+                        managed.export_summary = exp
+                    continue
+
+                if state == "PARTIAL":
+                    if auto_resume and resumes_done < MAX_AUTO_RESUME_ATTEMPTS:
+                        resumes_done += 1
+                        snap = backend.resume(
+                            approval=self.admin_config.written_approval,
+                            provider_permitted=self.admin_config.provider_permitted,
+                            max_rows=max_rows,
+                            max_seconds=self.admin_config.max_seconds,
+                        )
+                        with self._lock:
+                            managed.snapshot = snap
+                        continue
+                    break
+
+                # Terminal: COMPLETED, FAILED, CANCELLED
+                break
+        except Exception as exc:
+            with self._lock:
+                managed.error_message = str(exc)
+        finally:
+            with self._lock:
+                managed.active = False
+                managed.finished_at = time.monotonic()
+
+    def inspect_c03_local_status(self, job_dir_str: str) -> dict[str, Any]:
+        """Read-only local status of an existing C03 job strictly inside `self.work_dir`."""
+        safe_dir = _resolve_safe_subdir(self.work_dir, job_dir_str)
+        if not safe_dir.is_dir():
+            raise FileNotFoundError(f"C03 job directory not found inside workspace: {safe_dir.name}")
+        return self._backend_factory(safe_dir).status()
+
+    def get_export_file(self, mode: str, job_id: str, file_key: str) -> Path:
+        if file_key not in EXPORT_KEY_TO_FILENAME:
+            raise KeyError(f"Invalid export file key: {file_key}")
+        job = self.get_demo_job(job_id) if mode == "demo" else self.get_remote_job(job_id)
+        if job.export_summary is None or file_key not in job.export_summary.files:
+            raise FileNotFoundError(f"Export not available: {file_key}")
+        return job.export_summary.files[file_key]
 
 
 INDEX_HTML = """<!doctype html>
@@ -231,49 +499,42 @@ INDEX_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Product Classifier V2 — Local App (Demo Mode)</title>
+  <title>Product Classifier V2 — Local App</title>
   <style>
     :root {
-      --bg: #f6f8fa;
-      --card: #ffffff;
-      --border: #d0d7de;
-      --text: #1f2328;
-      --muted: #656d76;
-      --primary: #0969da;
-      --primary-hover: #0550ae;
-      --per: #1a7f37;
-      --fix: #0969da;
-      --fail: #cf222e;
-      --warn-bg: #fff8c5;
-      --warn-border: #d4a72c;
+      --bg: #f6f8fa; --card: #ffffff; --border: #d0d7de; --text: #1f2328; --muted: #656d76;
+      --primary: #0969da; --primary-hover: #0550ae;
+      --per: #1a7f37; --fix: #0969da; --fail: #cf222e;
+      --warn-bg: #fff8c5; --warn-border: #d4a72c;
+      --info-bg: #ddf4ff; --info-border: #54aeff;
     }
     * { box-sizing: border-box; }
     body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5;
     }
-    .container { max-width: 920px; margin: 28px auto; padding: 0 20px 40px; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .container { max-width: 920px; margin: 26px auto; padding: 0 20px 40px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
     h1 { font-size: 1.45rem; margin: 0; }
     .badge {
       display: inline-block; padding: 4px 10px; border-radius: 999px;
       font-size: 0.78rem; font-weight: 600;
       background: var(--warn-bg); border: 1px solid var(--warn-border); color: #5c4300;
     }
+    .badge-real {
+      background: var(--info-bg); border: 1px solid var(--info-border); color: #0550ae;
+    }
     .notice {
       background: var(--warn-bg); border: 1px solid var(--warn-border);
-      border-radius: 8px; padding: 10px 14px; font-size: 0.9rem; margin-bottom: 18px;
+      border-radius: 8px; padding: 10px 14px; font-size: 0.9rem; margin-bottom: 16px;
     }
     .card {
       background: var(--card); border: 1px solid var(--border);
       border-radius: 10px; padding: 18px 20px; margin-bottom: 16px;
     }
-    .card h2 { font-size: 1.05rem; margin: 0 0 12px; }
+    .card h2 { font-size: 1.05rem; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
     .dropzone {
-      border: 2px dashed var(--border); border-radius: 8px; padding: 26px;
+      border: 2px dashed var(--border); border-radius: 8px; padding: 24px;
       text-align: center; cursor: pointer; background: #fafbfc; transition: border-color .15s;
     }
     .dropzone.dragover { border-color: var(--primary); background: #eef6ff; }
@@ -286,17 +547,16 @@ INDEX_HTML = """<!doctype html>
     .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
     .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-secondary { background: #fff; color: var(--text); border-color: var(--border); }
-    .btn-secondary:hover { background: #f3f4f6; }
+    .btn-secondary:hover:not(:disabled) { background: #f3f4f6; }
+    .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
     .metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
     .metric {
       border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; text-align: center;
       background: #fafbfc;
     }
     .metric .label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; }
-    .metric .val { font-size: 1.35rem; font-weight: 700; margin-top: 2px; }
-    .val.per { color: var(--per); }
-    .val.fix { color: var(--fix); }
-    .val.fail { color: var(--fail); }
+    .metric .val { font-size: 1.3rem; font-weight: 700; margin-top: 2px; }
+    .val.per { color: var(--per); } .val.fix { color: var(--fix); } .val.fail { color: var(--fail); }
     .error-box {
       background: #ffebe9; border: 1px solid #ff8182; color: #82071e;
       border-radius: 6px; padding: 10px 12px; margin-top: 10px; font-size: 0.9rem;
@@ -310,35 +570,28 @@ INDEX_HTML = """<!doctype html>
     th, td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
     th { background: #f3f4f6; }
     details { margin-top: 12px; }
-    summary { cursor: pointer; font-weight: 600; color: var(--muted); }
-    input[type="text"] {
-      width: 72%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
-      font-size: 0.9rem; margin-right: 8px;
-    }
+    summary { cursor: pointer; font-weight: 600; color: var(--text); }
     .hidden { display: none; }
-    pre {
-      background: #f6f8fa; border: 1px solid var(--border); border-radius: 6px;
-      padding: 10px; font-size: 0.8rem; overflow-x: auto;
-    }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <h1>Product Classifier V2</h1>
-      <span class="badge">DEMO MODE · Synthetic Results</span>
+      <span class="badge">DEMO MODE · Employee Workflow</span>
     </header>
 
     <div class="notice">
-      <strong>Demo Mode Notice:</strong> This local interface runs in <strong>synthetic demo mode</strong>
-      until the production classification backend is approved and connected. Results shown here are
-      simulated for workflow validation and are <strong>not real AI inference</strong>.
+      <strong>Mode Separation Notice:</strong> Employee CSV/XLSX classification runs in
+      <strong>DEMO MODE (Synthetic Results — not real AI inference)</strong> until the general production
+      backend contract is published. Real remote execution below uses the verified <strong>C03</strong>
+      contract (frozen 24-row synthetic verification) with one-time administrator authorization.
     </div>
 
     <section class="card">
-      <h2>1. Select Product File (CSV or XLSX)</h2>
+      <h2>1. Choose File (CSV or XLSX)</h2>
       <div id="dropzone" class="dropzone">
-        <p><strong>Drag &amp; drop a CSV or XLSX file here</strong></p>
+        <p><strong>Drag &amp; drop a CSV or XLSX file here</strong> (max 15 MiB)</p>
         <p>Required columns: <code>provider, title, product_type, size, thumbnail, designs</code></p>
         <button id="browseBtn" type="button" class="btn btn-secondary" style="margin-top:8px;">Choose File</button>
         <input id="fileInput" type="file" accept=".csv,.xlsx" class="hidden" />
@@ -348,12 +601,11 @@ INDEX_HTML = """<!doctype html>
     </section>
 
     <section class="card">
-      <h2>2. Run Classification (Demo Mode)</h2>
+      <h2>2. Start Classification &amp; Monitor <span class="badge">DEMO MODE</span></h2>
       <div style="display:flex; align-items:center; gap:12px;">
         <button id="startBtn" type="button" class="btn btn-primary" disabled>Start Classification (Demo)</button>
         <span id="statusText" style="color:var(--muted); font-size:0.92rem;">Waiting for valid input file.</span>
       </div>
-
       <div class="metrics">
         <div class="metric"><div class="label">Status</div><div id="mState" class="val">—</div></div>
         <div class="metric"><div class="label">Elapsed</div><div id="mElapsed" class="val">0.0s</div></div>
@@ -367,27 +619,40 @@ INDEX_HTML = """<!doctype html>
     <section class="card">
       <h2>3. Export Results</h2>
       <p id="exportHint" style="margin:0; color:var(--muted); font-size:0.9rem;">
-        Exports will appear here once classification completes (formula-injection safe).
+        Exports appear once classification completes (formula-injection safe).
       </p>
       <div id="exportLinks" class="exports"></div>
     </section>
 
-    <details class="card">
-      <summary>Inspect Existing C03 Remote Job (Local Snapshot Only — No Network)</summary>
-      <div style="margin-top:12px;">
-        <p style="font-size:0.86rem; color:var(--muted); margin-top:0;">
-          Reads local snapshot from an existing C03 <code>KaggleBackend(job_dir).status()</code> directory.
-        </p>
-        <input id="c03DirInput" type="text" placeholder="Path to local C03 job directory..." />
-        <button id="c03CheckBtn" type="button" class="btn btn-secondary">Read Local Status</button>
-        <pre id="c03Output" class="hidden"></pre>
+    <section class="card">
+      <h2>
+        Remote Backend Integration (C03 Contract)
+        <span id="adminBadge" class="badge badge-real">Checking Admin Config...</span>
+      </h2>
+      <p id="adminNote" style="margin:0 0 12px; font-size:0.88rem; color:var(--muted);"></p>
+      <div style="display:flex; align-items:center; gap:10px;">
+        <button id="c03StartBtn" type="button" class="btn btn-primary" disabled>Run C03 Synthetic Verification (24 Rows)</button>
+        <button id="c03ResumeBtn" type="button" class="btn btn-secondary hidden">Resume Partial Job</button>
+        <span id="c03StatusText" style="color:var(--muted); font-size:0.9rem;"></span>
       </div>
-    </details>
+      <div id="c03Metrics" class="metrics hidden">
+        <div class="metric"><div class="label">C03 State</div><div id="rState" class="val">—</div></div>
+        <div class="metric"><div class="label">Elapsed</div><div id="rElapsed" class="val">0.0s</div></div>
+        <div class="metric"><div class="label">PER</div><div id="rPer" class="val per">—</div></div>
+        <div class="metric"><div class="label">FIX</div><div id="rFix" class="val fix">—</div></div>
+        <div class="metric"><div class="label">Failed</div><div id="rFail" class="val fail">—</div></div>
+      </div>
+      <div id="c03ProgressNote" style="font-size:0.86rem; color:var(--muted);"></div>
+      <div id="c03ErrorBox"></div>
+      <div id="c03ExportLinks" class="exports"></div>
+    </section>
   </div>
 
   <script>
-    let currentJobId = null;
-    let pollTimer = null;
+    let currentDemoJobId = null;
+    let demoPollTimer = null;
+    let currentRemoteJobId = null;
+    let remotePollTimer = null;
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -399,15 +664,15 @@ INDEX_HTML = """<!doctype html>
     const exportLinks = document.getElementById("exportLinks");
     const exportHint = document.getElementById("exportHint");
 
+    const c03StartBtn = document.getElementById("c03StartBtn");
+    const c03ResumeBtn = document.getElementById("c03ResumeBtn");
+
     browseBtn.addEventListener("click", () => fileInput.click());
-    fileInput.addEventListener("change", () => {
-      if (fileInput.files.length > 0) handleFile(fileInput.files[0]);
-    });
+    fileInput.addEventListener("change", () => { if (fileInput.files.length > 0) handleFile(fileInput.files[0]); });
     dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
     dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
     dropzone.addEventListener("drop", (e) => {
-      e.preventDefault();
-      dropzone.classList.remove("dragover");
+      e.preventDefault(); dropzone.classList.remove("dragover");
       if (e.dataTransfer.files.length > 0) handleFile(e.dataTransfer.files[0]);
     });
 
@@ -417,17 +682,33 @@ INDEX_HTML = """<!doctype html>
       for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
       return btoa(binary);
     }
-
     function escapeHtml(s) {
       return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
     }
 
+    async function loadAdminConfig() {
+      const resp = await fetch("/api/config");
+      const cfg = await resp.json();
+      const badge = document.getElementById("adminBadge");
+      const note = document.getElementById("adminNote");
+      if (cfg.remote_configured) {
+        badge.textContent = "Admin Authorized (C03)";
+        note.textContent = "Administrator authorization configured once (no per-job approval prompt, no exposed tokens). Auto submit, poll, fetch and resume enabled.";
+        c03StartBtn.disabled = false;
+      } else {
+        badge.textContent = "Admin Setup Required";
+        note.textContent = "Administrator must configure kaggle_owner, written_approval, and provider_permitted=true once before running real C03 remote jobs.";
+        c03StartBtn.disabled = true;
+      }
+    }
+    loadAdminConfig();
+
     async function handleFile(file) {
-      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (demoPollTimer) { clearInterval(demoPollTimer); demoPollTimer = null; }
       validationFeedback.innerHTML = "";
       previewContainer.innerHTML = "";
       exportLinks.innerHTML = "";
-      exportHint.textContent = "Exports will appear here once classification completes (formula-injection safe).";
+      exportHint.textContent = "Exports appear once classification completes (formula-injection safe).";
       startBtn.disabled = true;
 
       const buf = await file.arrayBuffer();
@@ -438,17 +719,16 @@ INDEX_HTML = """<!doctype html>
       });
       const data = await resp.json();
       if (!resp.ok) {
-        currentJobId = null;
+        currentDemoJobId = null;
         validationFeedback.innerHTML = `<div class="error-box"><strong>Validation failed:</strong> ${escapeHtml(data.error)}</div>`;
         statusText.textContent = "Fix input file and try again.";
         document.getElementById("mState").textContent = "INVALID";
         return;
       }
-
-      currentJobId = data.job_id;
+      currentDemoJobId = data.job_id;
       validationFeedback.innerHTML = `<div class="ok-box"><strong>Valid input:</strong> ${escapeHtml(data.filename)} (${escapeHtml(data.format)}) — <strong>${data.row_count} products</strong> ready.</div>`;
       renderPreview(data.preview_rows);
-      updateMetrics(data);
+      updateDemoMetrics(data);
       startBtn.disabled = false;
       statusText.textContent = `Ready to run synthetic demo on ${data.row_count} products.`;
     }
@@ -463,64 +743,107 @@ INDEX_HTML = """<!doctype html>
       previewContainer.innerHTML = html;
     }
 
-    function updateMetrics(data) {
+    function updateDemoMetrics(data) {
       document.getElementById("mState").textContent = data.state;
       document.getElementById("mElapsed").textContent = `${Number(data.elapsed_seconds).toFixed(1)}s`;
       document.getElementById("mPer").textContent = data.counts.PER;
       document.getElementById("mFix").textContent = data.counts.FIX;
       document.getElementById("mFail").textContent = data.counts.failed;
-      document.getElementById("progressNote").textContent =
-        `Processed ${data.processed} / ${data.row_count} products · ${data.mode_notice}`;
-
+      document.getElementById("progressNote").textContent = `Processed ${data.processed} / ${data.row_count} products · ${data.mode_notice}`;
       if (data.export_ready) {
         exportHint.textContent = "Synthetic demo exports ready (UTF-8 BOM CSV & XLSX, formula-injection protected):";
         exportLinks.innerHTML = Object.entries(data.export_files).map(([key, name]) =>
-          `<a class="btn btn-secondary" href="/api/export/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">Download ${escapeHtml(name)}</a>`
+          `<a class="btn btn-secondary" href="/api/export/demo/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">Download ${escapeHtml(name)}</a>`
         ).join("");
       }
     }
 
     startBtn.addEventListener("click", async () => {
-      if (!currentJobId) return;
+      if (!currentDemoJobId) return;
       startBtn.disabled = true;
       statusText.textContent = "Running synthetic demo classification...";
       const resp = await fetch("/api/start-demo", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ job_id: currentJobId })
+        body: JSON.stringify({ job_id: currentDemoJobId })
       });
-      const data = await resp.json();
-      updateMetrics(data);
-      pollTimer = setInterval(pollJob, 200);
+      updateDemoMetrics(await resp.json());
+      demoPollTimer = setInterval(async () => {
+        const r = await fetch(`/api/job/${encodeURIComponent(currentDemoJobId)}`);
+        const d = await r.json();
+        updateDemoMetrics(d);
+        if (d.state === "COMPLETED" || d.state === "FAILED") {
+          clearInterval(demoPollTimer); demoPollTimer = null;
+          startBtn.disabled = false;
+          statusText.textContent = d.state === "COMPLETED"
+            ? `Completed (Demo Mode) in ${Number(d.elapsed_seconds).toFixed(2)}s.`
+            : `Failed: ${d.error_message}`;
+        }
+      }, 200);
     });
 
-    async function pollJob() {
-      if (!currentJobId) return;
-      const resp = await fetch(`/api/job/${encodeURIComponent(currentJobId)}`);
-      const data = await resp.json();
-      updateMetrics(data);
-      if (data.state === "COMPLETED" || data.state === "FAILED") {
-        clearInterval(pollTimer);
-        pollTimer = null;
-        startBtn.disabled = false;
-        statusText.textContent = data.state === "COMPLETED"
-          ? `Completed (Demo Mode) in ${Number(data.elapsed_seconds).toFixed(2)}s.`
-          : `Failed: ${data.error_message}`;
+    function updateRemoteMetrics(data) {
+      document.getElementById("c03Metrics").classList.remove("hidden");
+      document.getElementById("rState").textContent = data.state || "—";
+      document.getElementById("rElapsed").textContent = `${Number(data.elapsed_seconds).toFixed(1)}s`;
+      document.getElementById("rPer").textContent = data.counts.PER === null ? "—" : data.counts.PER;
+      document.getElementById("rFix").textContent = data.counts.FIX === null ? "—" : data.counts.FIX;
+      document.getElementById("rFail").textContent = data.counts.failed === null ? "—" : data.counts.failed;
+      const procText = data.processed === null ? "Pending verified artifact" : `${data.processed} / ${data.row_count} processed`;
+      document.getElementById("c03ProgressNote").textContent = `Attempt ${data.attempt} · ${procText} · ${data.mode_notice}`;
+      document.getElementById("c03ErrorBox").innerHTML = data.error_message
+        ? `<div class="error-box">${escapeHtml(data.error_message)}</div>` : "";
+      c03ResumeBtn.classList.toggle("hidden", data.state !== "PARTIAL");
+      if (data.export_ready) {
+        document.getElementById("c03ExportLinks").innerHTML = Object.entries(data.export_files).map(([key, name]) =>
+          `<a class="btn btn-secondary" href="/api/export/c03_remote/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">Download ${escapeHtml(name)}</a>`
+        ).join("");
       }
     }
 
-    document.getElementById("c03CheckBtn").addEventListener("click", async () => {
-      const out = document.getElementById("c03Output");
-      const jobDir = document.getElementById("c03DirInput").value.trim();
-      if (!jobDir) return;
-      const resp = await fetch("/api/c03-status", {
+    async function pollRemoteJob() {
+      if (!currentRemoteJobId) return;
+      const resp = await fetch(`/api/remote/job/${encodeURIComponent(currentRemoteJobId)}`);
+      const d = await resp.json();
+      updateRemoteMetrics(d);
+      if (["COMPLETED", "FAILED", "CANCELLED"].includes(d.state) || d.error_message) {
+        clearInterval(remotePollTimer); remotePollTimer = null;
+        c03StartBtn.disabled = false;
+        document.getElementById("c03StatusText").textContent = `Remote job ended: ${d.state}`;
+      }
+    }
+
+    c03StartBtn.addEventListener("click", async () => {
+      c03StartBtn.disabled = true;
+      document.getElementById("c03StatusText").textContent = "Submitting C03 job...";
+      const resp = await fetch("/api/remote/start-synthetic", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ job_dir: jobDir })
+        body: JSON.stringify({})
       });
       const data = await resp.json();
-      out.classList.remove("hidden");
-      out.textContent = JSON.stringify(data, null, 2);
+      if (!resp.ok) {
+        document.getElementById("c03ErrorBox").innerHTML = `<div class="error-box">${escapeHtml(data.error)}</div>`;
+        c03StartBtn.disabled = false;
+        return;
+      }
+      currentRemoteJobId = data.job_id;
+      updateRemoteMetrics(data);
+      remotePollTimer = setInterval(pollRemoteJob, 1000);
+    });
+
+    c03ResumeBtn.addEventListener("click", async () => {
+      if (!currentRemoteJobId) return;
+      c03ResumeBtn.classList.add("hidden");
+      const resp = await fetch(`/api/remote/resume/${encodeURIComponent(currentRemoteJobId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      });
+      if (resp.ok) {
+        updateRemoteMetrics(await resp.json());
+        if (!remotePollTimer) remotePollTimer = setInterval(pollRemoteJob, 1000);
+      }
     });
   </script>
 </body>
@@ -533,7 +856,11 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8501,
 ) -> ThreadingHTTPServer:
-    """Create a ThreadingHTTPServer bound to `host:port` serving `app`."""
+    """Create a localhost-only ThreadingHTTPServer bound to `host:port`."""
+    if host.lower() not in LOOPBACK_HOSTS:
+        raise SecurityError(
+            f"Refusing to bind local UI to non-loopback host {host!r}; use 127.0.0.1 or localhost."
+        )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -544,58 +871,98 @@ def create_server(
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
 
+        def _validate_local_request(self) -> bool:
+            host_hdr = self.headers.get("Host", "")
+            if host_hdr and not _is_loopback_netloc(host_hdr):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden Host header."})
+                return False
+            origin_hdr = self.headers.get("Origin")
+            if origin_hdr is not None and not _is_loopback_origin(origin_hdr):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cross-origin requests are forbidden."})
+                return False
+            return True
+
         def _read_json_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
+            raw_len = self.headers.get("Content-Length", "0")
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header.") from exc
+            if length < 0 or length > MAX_BODY_BYTES:
+                raise PayloadTooLargeError(
+                    f"Request body exceeds limit ({MAX_BODY_BYTES // (1024 * 1024)} MiB)."
+                )
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return json.loads(raw.decode("utf-8"))
 
         def do_GET(self) -> None:
-            parsed = urlparse(self.path)
-            path = parsed.path
+            if not self._validate_local_request():
+                return
+            path = urlparse(self.path).path
 
             if path == "/":
                 body = INDEX_HTML.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(body)
+                return
+
+            if path == "/api/config":
+                self._send_json(HTTPStatus.OK, app.admin_config.public_summary())
                 return
 
             if path.startswith("/api/job/"):
                 job_id = path.removeprefix("/api/job/")
                 try:
-                    job = app.get_job(job_id)
-                except KeyError:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Job not found: {job_id}"})
+                    job = app.get_demo_job(job_id)
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, job.to_dict())
+                return
+
+            if path.startswith("/api/remote/job/"):
+                job_id = path.removeprefix("/api/remote/job/")
+                try:
+                    job = app.get_remote_job(job_id)
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, job.to_dict())
                 return
 
             if path.startswith("/api/export/"):
                 parts = path.removeprefix("/api/export/").split("/")
-                if len(parts) != 2:
+                # Support both /api/export/<mode>/<job_id>/<file_key> and legacy /api/export/<job_id>/<file_key>
+                if len(parts) == 3:
+                    mode, job_id, file_key = parts
+                elif len(parts) == 2:
+                    mode, job_id, file_key = "demo", parts[0], parts[1]
+                else:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid export path."})
                     return
-                job_id, file_key = parts
+                if mode not in ("demo", "c03_remote"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid export mode."})
+                    return
                 try:
-                    job = app.get_job(job_id)
-                except KeyError:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Job not found: {job_id}"})
+                    file_path = app.get_export_file(mode, job_id, file_key)
+                except (KeyError, FileNotFoundError) as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
-                if job.export_summary is None or file_key not in job.export_summary.files:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Export not available: {file_key}"})
-                    return
-                file_path = job.export_summary.files[file_key]
                 data = file_path.read_bytes()
                 ctype = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Disposition", f'attachment; filename="{file_path.name}"')
                 self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(data)
                 return
@@ -603,14 +970,19 @@ def create_server(
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
         def do_POST(self) -> None:
+            if not self._validate_local_request():
+                return
             path = urlparse(self.path).path
 
             if path == "/api/validate":
                 try:
                     body = self._read_json_body()
                     filename = str(body.get("filename", ""))
-                    raw = base64.b64decode(body.get("content_b64", ""))
+                    raw = base64.b64decode(body.get("content_b64", ""), validate=True)
                     job = app.validate_upload(filename, raw)
+                except PayloadTooLargeError as exc:
+                    self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": str(exc)})
+                    return
                 except (InputValidationError, ValueError, KeyError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -621,16 +993,48 @@ def create_server(
                 try:
                     body = self._read_json_body()
                     job = app.start_demo_job(str(body.get("job_id", "")))
-                except (KeyError, ResultValidationError) as exc:
+                except (KeyError, ResultValidationError, ValueError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, job.to_dict())
+                return
+
+            if path == "/api/remote/start-synthetic":
+                try:
+                    body = self._read_json_body()
+                    max_rows = body.get("max_rows")
+                    auto_resume = body.get("auto_resume")
+                    managed = app.start_c03_synthetic_job(max_rows=max_rows, auto_resume=auto_resume)
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, managed.to_dict())
+                return
+
+            if path.startswith("/api/remote/resume/"):
+                job_id = path.removeprefix("/api/remote/resume/")
+                try:
+                    body = self._read_json_body()
+                    managed = app.resume_c03_job(job_id, max_rows=body.get("max_rows"))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, managed.to_dict())
                 return
 
             if path == "/api/c03-status":
                 try:
                     body = self._read_json_body()
                     snapshot = app.inspect_c03_local_status(str(body.get("job_dir", "")))
+                except SecurityError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -643,20 +1047,27 @@ def create_server(
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Product Classifier V2 — Minimal Local UI (Demo Mode)")
-    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser = argparse.ArgumentParser(description="Product Classifier V2 — Minimal Local UI")
+    parser.add_argument("--host", default="127.0.0.1", help="Loopback host only (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8501, help="Bind port (default: 8501)")
     parser.add_argument(
         "--work-dir",
         type=Path,
         default=Path("runtime/local_ui"),
-        help="Local workspace directory for uploaded inputs and exports",
+        help="Local workspace directory for uploaded inputs, C03 jobs, and exports",
+    )
+    parser.add_argument(
+        "--admin-config",
+        type=Path,
+        default=Path("runtime/local_ui/admin_config.json"),
+        help="Optional one-time administrator remote authorization JSON file",
     )
     args = parser.parse_args(argv)
 
-    app = LocalUIApp(args.work_dir)
+    admin_cfg = AdminRemoteConfig.load(args.admin_config)
+    app = LocalUIApp(args.work_dir, admin_config=admin_cfg)
     server = create_server(app, host=args.host, port=args.port)
-    print(f"Product Classifier V2 Local UI (DEMO MODE) running at http://{args.host}:{args.port}")
+    print(f"Product Classifier V2 Local UI running at http://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
