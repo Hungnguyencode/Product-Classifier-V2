@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Mock backend progress and lifecycle scenarios for future A03/C03/C05 contract verification. No backend or UI is implemented in A01.",
+  "allowed_job_states": [
+    "CREATED",
+    "VALIDATED",
+    "QUEUED",
+    "RUNNING",
+    "INTERRUPTED",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED"
+  ],
+  "scenarios": [
+    {
+      "id": "PROG-HAPPY-COMPLETE",
+      "purpose": "Normal end-to-end job progress from creation to completion with exact row conservation.",
+      "total_rows": 6,
+      "events": [
+        {"seq": 1, "state": "CREATED", "completed": 0, "per": 0, "fix": 0, "failed": 0, "remote_status": "idle", "export_mode": "none"},
+        {"seq": 2, "state": "VALIDATED", "completed": 0, "per": 0, "fix": 0, "failed": 0, "remote_status": "ready", "export_mode": "none"},
+        {"seq": 3, "state": "QUEUED", "completed": 0, "per": 0, "fix": 0, "failed": 0, "remote_status": "queued", "export_mode": "none"},
+        {"seq": 4, "state": "RUNNING", "completed": 3, "per": 2, "fix": 1, "failed": 0, "remote_status": "running", "export_mode": "partial"},
+        {"seq": 5, "state": "COMPLETED", "completed": 6, "per": 3, "fix": 2, "failed": 1, "remote_status": "succeeded", "export_mode": "completed"}
+      ],
+      "invariants": [
+        "completed == per + fix + failed at every event",
+        "completed is monotonically non-decreasing",
+        "export_mode is completed only when state == COMPLETED and completed == total_rows"
+      ]
+    },
+    {
+      "id": "PROG-INTERRUPT-RESUME",
+      "purpose": "Remote worker interrupts mid-job; partial outputs marked partial; resume completes remaining rows without duplicate counts.",
+      "total_rows": 6,
+      "events": [
+        {"seq": 1, "state": "RUNNING", "completed": 2, "per": 2, "fix": 0, "failed": 0, "remote_status": "running", "export_mode": "partial"},
+        {"seq": 2, "state": "INTERRUPTED", "completed": 2, "per": 2, "fix": 0, "failed": 0, "remote_status": "terminated_early", "export_mode": "partial"},
+        {"seq": 3, "state": "RUNNING", "completed": 4, "per": 2, "fix": 2, "failed": 0, "remote_status": "resumed_running", "export_mode": "partial"},
+        {"seq": 4, "state": "COMPLETED", "completed": 6, "per": 3, "fix": 2, "failed": 1, "remote_status": "succeeded", "export_mode": "completed"}
+      ],
+      "invariants": [
+        "interrupted event reports processed + pending == total_rows",
+        "partial export clearly distinguished from completed export",
+        "resumed counts never double-count rows 0..1"
+      ]
+    },
+    {
+      "id": "PROG-STALE-POLL-DISCONNECT",
+      "purpose": "Connection drops or remote poll becomes stale; UI/job manager must report honest degraded/failed state, never fake success.",
+      "total_rows": 6,
+      "events": [
+        {"seq": 1, "state": "RUNNING", "completed": 2, "per": 1, "fix": 1, "failed": 0, "remote_status": "running", "export_mode": "partial"},
+        {"seq": 2, "state": "RUNNING", "completed": 2, "per": 1, "fix": 1, "failed": 0, "remote_status": "poll_stale_timeout", "export_mode": "partial"},
+        {"seq": 3, "state": "FAILED", "completed": 2, "per": 1, "fix": 1, "failed": 0, "remote_status": "connection_lost", "export_mode": "partial"}
+      ],
+      "invariants": [
+        "never transitions to COMPLETED when completed < total_rows",
+        "remote_status honestly exposes poll_stale_timeout / connection_lost",
+        "only valid completed rows (2) may be exported as partial"
+      ]
+    },
+    {
+      "id": "PROG-CANCELLED",
+      "purpose": "User cancels running job; remaining rows stay pending and state ends CANCELLED.",
+      "total_rows": 6,
+      "events": [
+        {"seq": 1, "state": "RUNNING", "completed": 1, "per": 1, "fix": 0, "failed": 0, "remote_status": "running", "export_mode": "partial"},
+        {"seq": 2, "state": "CANCELLED", "completed": 1, "per": 1, "fix": 0, "failed": 0, "remote_status": "cancelled", "export_mode": "partial"}
+      ],
+      "invariants": [
+        "cancelled job never masquerades as COMPLETED",
+        "processed + pending == total_rows"
+      ]
+    }
+  ]
+}
