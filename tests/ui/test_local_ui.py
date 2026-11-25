@@ -20,7 +20,10 @@ from product_classifier.local_ui import (
     SecurityError,
     create_server,
 )
-from product_classifier.ui_backend import AdminRemoteConfig
+from product_classifier.ui_backend import (
+    AdminRemoteConfig,
+    build_c05_engine_if_authorized,
+)
 from tests.fixtures.synthetic.generator import SYNTHETIC_VALID_ROWS, generate_all
 
 
@@ -449,6 +452,137 @@ def test_c04_engine_adapter_fail_closed_and_full_resume_export(tmp_path: Path) -
         with urllib.request.urlopen(f"{base_url}/api/export/v2_engine/{ejob_id}/combined_csv", timeout=5) as resp:
             comb_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
         assert len(comb_rows) == 6
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_real_c05_production_backend_end_to_end_offline(tmp_path: Path, monkeypatch) -> None:
+    """End-to-end offline UI test against the ACTUAL C05 ProductionBackend with mocked cloud transport.
+
+    Verifies:
+    - Admin config with dual GPU [0, 1], provider_permitted=True, written_approval, data_approval, media_hosts.
+    - Unauthorized admin config stays fail-closed (build_c05_engine_if_authorized returns None).
+    - Employee workflow: CSV upload -> Validate -> Start (C05 max_rows=2 -> PARTIAL) -> Auto-Resume -> COMPLETED -> Export.
+    - Unapproved media host in CSV rejected by C05 prepare_rows (HTTP 400).
+    """
+    from tests.parity.test_production_backend import HOST, OfflineKaggle, products, write_input
+
+    # 1. Incomplete admin config (missing data_approval) must stay fail-closed
+    unauth_cfg = AdminRemoteConfig(
+        kaggle_owner="fixture-owner",
+        written_approval="PO-APPROVED",
+        provider_permitted=True,
+        data_approval="",
+        media_hosts=(HOST,),
+        qwen_devices=(0, 1),
+    )
+    assert build_c05_engine_if_authorized(unauth_cfg, tmp_path / "unauth_work") is None
+
+    # 2. Authorized admin config with dual GPU [0, 1] loaded from JSON file
+    admin_json = tmp_path / "admin_config.json"
+    admin_json.write_text(
+        json.dumps(
+            {
+                "kaggle_owner": "fixture-owner",
+                "written_approval": "PO-RUN-APPROVED",
+                "provider_permitted": True,
+                "data_approval": "PO-DATA-APPROVED",
+                "media_hosts": [HOST],
+                "qwen_devices": [0, 1],
+                "max_seconds": 1800,
+                "poll_interval_seconds": 0.01,
+                "auto_resume": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    admin_cfg = AdminRemoteConfig.load(admin_json)
+    sim_dir = tmp_path / "kaggle_sim"
+    sim_dir.mkdir(parents=True, exist_ok=True)
+    cli = OfflineKaggle(sim_dir, monkeypatch)
+    cli.scope = "COMPLETE"
+
+    c05_adapter = build_c05_engine_if_authorized(admin_cfg, tmp_path / "work", cli=cli)
+    assert c05_adapter is not None
+
+    app = LocalUIApp(
+        tmp_path / "work",
+        admin_config=admin_cfg,
+        classification_engine=c05_adapter,
+        engine_poll_interval=0.01,
+    )
+    server = create_server(app, host="127.0.0.1", port=0)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    try:
+        # Config exposes non-secret readiness and dual GPU mode without leaking approvals
+        _, cfg = _get_json(f"{base_url}/api/config")
+        assert cfg["engine_available"] is True
+        assert cfg["production_authorized"] is True
+        assert cfg["gpu_mode"] == "dual"
+        assert "written_approval" not in cfg and "data_approval" not in cfg
+
+        # Upload 4-row synthetic CSV matching approved media host
+        inputs_dir = tmp_path / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = write_input(inputs_dir, "csv", products())
+        status, upload = _post_json(
+            f"{base_url}/api/validate",
+            {"filename": "products.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
+        )
+        assert status == 200 and upload["row_count"] == 4
+
+        # Start real C05 job with max_rows=2 to exercise PARTIAL -> automatic resume -> COMPLETED
+        status, started = _post_json(
+            f"{base_url}/api/engine/start",
+            {"upload_job_id": upload["job_id"], "max_rows": 2},
+        )
+        assert status == 200
+        assert started["mode"] == "v2_engine"
+        assert started["is_demo"] is False
+        ejob_id = started["job_id"]
+
+        final = started
+        for _ in range(200):
+            _, final = _get_json(f"{base_url}/api/engine/job/{ejob_id}")
+            if final["state"] in ("COMPLETED", "FAILED"):
+                break
+            time.sleep(0.02)
+
+        assert final["state"] == "COMPLETED"
+        assert final["attempt"] == 2
+        assert final["processed"] == 4
+        assert final["pending"] == 0
+        assert final["counts"] == {"PER": 1, "FIX": 2, "failed": 1}
+        assert final["devices"] == [0, 1]
+        assert cli.model_configs == [(0, 1), (0, 1)]
+        assert final["export_ready"] is True
+        assert final["is_partial_export"] is False
+
+        # Verify exported CSVs (Personalized, Fixed, Failed, Combined)
+        with urllib.request.urlopen(f"{base_url}/api/export/v2_engine/{ejob_id}/failed_csv", timeout=5) as resp:
+            fail_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
+        assert len(fail_rows) == 1
+        assert fail_rows[0]["classification"] == ""
+
+        with urllib.request.urlopen(f"{base_url}/api/export/v2_engine/{ejob_id}/combined_csv", timeout=5) as resp:
+            comb_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
+        assert len(comb_rows) == 4
+
+        # Unapproved media host in uploaded CSV must be rejected by C05 (HTTP 400)
+        bad_rows = [dict(products()[0], designs="https://unapproved.example.invalid/x.png")]
+        bad_dir = tmp_path / "inputs_bad"
+        bad_dir.mkdir(parents=True, exist_ok=True)
+        bad_csv = write_input(bad_dir, "csv", bad_rows)
+        _, bad_upload = _post_json(
+            f"{base_url}/api/validate",
+            {"filename": "bad_host.csv", "content_b64": base64.b64encode(bad_csv.read_bytes()).decode("ascii")},
+        )
+        status, host_err = _post_json(f"{base_url}/api/engine/start", {"upload_job_id": bad_upload["job_id"]})
+        assert status == 400
+        assert "unapproved media url" in host_err["error"].lower()
     finally:
         server.shutdown()
         server.server_close()

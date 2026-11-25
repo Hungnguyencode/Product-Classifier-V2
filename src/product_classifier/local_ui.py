@@ -46,6 +46,7 @@ from .ui_backend import (
     BackendFactoryFn,
     ClassificationEngineProtocol,
     PrepareSyntheticFn,
+    build_c05_engine_if_authorized,
     default_backend_factory,
     default_prepare_synthetic,
     export_c03_synthetic_results,
@@ -281,10 +282,12 @@ class EngineManagedJob:
             "engine_job_id": self.engine_job_id,
             "mode": "v2_engine",
             "is_demo": False,
-            "mode_notice": "REAL ENGINE (C04 V2 Schema) — Counts reflect committed checkpoints only.",
+            "mode_notice": "REAL ENGINE (C04/C05 V2) — Counts reflect verified committed checkpoints only.",
             "filename": self.filename,
             "row_count": self.status_snapshot.get("row_count", len(self.loaded.rows)),
             "state": self.status_snapshot.get("state", "STARTING"),
+            "remote_state": self.status_snapshot.get("remote_state"),
+            "attempt": self.status_snapshot.get("attempt"),
             "processed": self.status_snapshot.get("processed"),
             "pending": self.status_snapshot.get("pending"),
             "counts": safe_counts,
@@ -816,7 +819,8 @@ INDEX_HTML = """<!doctype html>
     <section class="card">
       <h2>2. Start Classification &amp; Monitor <span id="activeModeBadge" class="badge">DEMO MODE</span></h2>
       <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
-        <button id="startEngineBtn" type="button" class="btn btn-primary hidden" disabled>Start Classification (Real Engine)</button>
+        <button id="startEngineBtn" type="button" class="btn btn-primary hidden" disabled>Start Classification</button>
+        <button id="resumeEngineBtn" type="button" class="btn btn-secondary hidden">Resume Job</button>
         <button id="startBtn" type="button" class="btn btn-secondary" disabled>Start Classification (Demo)</button>
         <span id="statusText" style="color:var(--muted); font-size:0.92rem;">Waiting for valid input file.</span>
       </div>
@@ -878,6 +882,7 @@ INDEX_HTML = """<!doctype html>
     const previewContainer = document.getElementById("previewContainer");
     const startBtn = document.getElementById("startBtn");
     const startEngineBtn = document.getElementById("startEngineBtn");
+    const resumeEngineBtn = document.getElementById("resumeEngineBtn");
     const activeModeBadge = document.getElementById("activeModeBadge");
     const statusText = document.getElementById("statusText");
     const exportLinks = document.getElementById("exportLinks");
@@ -1016,15 +1021,46 @@ INDEX_HTML = """<!doctype html>
         const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
         const d = await r.json();
         updateDemoMetrics(d);
-        if (["COMPLETED", "FAILED"].includes(d.state)) {
+        resumeEngineBtn.classList.toggle("hidden", d.state !== "INTERRUPTED");
+        if (["COMPLETED", "FAILED", "INTERRUPTED"].includes(d.state)) {
           clearInterval(enginePollTimer); enginePollTimer = null;
           startEngineBtn.disabled = false;
           startBtn.disabled = false;
           statusText.textContent = d.state === "COMPLETED"
             ? `Completed (Real Engine) in ${Number(d.elapsed_seconds).toFixed(2)}s.`
-            : `Failed: ${d.error_message || "Engine error"}`;
+            : d.state === "INTERRUPTED"
+              ? `Paused with verified partial results (${d.processed}/${d.row_count}). Click Resume Job to continue.`
+              : `Failed: ${d.error_message || "Engine error"}`;
         }
       }, 500);
+    });
+
+    resumeEngineBtn.addEventListener("click", async () => {
+      if (!currentEngineJobId) return;
+      resumeEngineBtn.classList.add("hidden");
+      startEngineBtn.disabled = true;
+      statusText.textContent = "Resuming classification from verified checkpoint...";
+      const resp = await fetch(`/api/engine/resume/${encodeURIComponent(currentEngineJobId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      });
+      if (resp.ok) {
+        updateDemoMetrics(await resp.json());
+        if (!enginePollTimer) {
+          enginePollTimer = setInterval(async () => {
+            const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
+            const d = await r.json();
+            updateDemoMetrics(d);
+            resumeEngineBtn.classList.toggle("hidden", d.state !== "INTERRUPTED");
+            if (["COMPLETED", "FAILED", "INTERRUPTED"].includes(d.state)) {
+              clearInterval(enginePollTimer); enginePollTimer = null;
+              startEngineBtn.disabled = false;
+              startBtn.disabled = false;
+            }
+          }, 500);
+        }
+      }
     });
 
     startBtn.addEventListener("click", async () => {
@@ -1378,9 +1414,16 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     admin_cfg = AdminRemoteConfig.load(args.admin_config)
-    app = LocalUIApp(args.work_dir, admin_config=admin_cfg)
+    c05_engine = build_c05_engine_if_authorized(admin_cfg, args.work_dir)
+    app = LocalUIApp(
+        args.work_dir,
+        admin_config=admin_cfg,
+        classification_engine=c05_engine,
+        engine_poll_interval=admin_cfg.poll_interval_seconds,
+    )
     server = create_server(app, host=args.host, port=args.port)
-    print(f"Product Classifier V2 Local UI running at http://{args.host}:{args.port}")
+    mode_label = "C05 Production Ready + Demo" if c05_engine is not None else "Demo Mode (Admin C05 config required for real runs)"
+    print(f"Product Classifier V2 Local UI [{mode_label}] running at http://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
