@@ -35,13 +35,15 @@ def _save(path, value):
     pending.replace(path)
 
 
-def _prepare(job_dir, owner, scope, row_count, input_hash, *, snapshot=b"", **details):
-    from verification.c03.bundle import source_bundle
-
-    if not re.fullmatch(SLUG, owner):
+def _prepare(job_dir, owner, scope, row_count, input_hash, *, snapshot=b"", files=None, **details):
+    if not isinstance(owner, str) or not re.fullmatch(SLUG, owner):
         raise ValueError("Invalid Kaggle owner slug")
+    if files is None:
+        from verification.c03.bundle import source_bundle
+
+        files = source_bundle()
     job_dir = Path(job_dir)
-    bundle = json_bytes(source_bundle())
+    bundle = json_bytes(files)
     job_dir.mkdir(parents=True, exist_ok=True)
     if any(job_dir.iterdir()):
         raise RemoteError("Choose an empty job directory")
@@ -96,10 +98,14 @@ def kaggle_cli(*args):
     return response.stdout
 
 
-def _script_source(files, job, input_data, checkpoint):
+def _script_source(files, job, input_data, checkpoint, *, sqlite_checkpoint=False):
     payload = json_bytes({
-        "files": files, "job": job, "input": input_data.decode("utf-8"), "checkpoint": checkpoint.decode("utf-8"),
+        "files": files, "job": job, "input": input_data.decode("utf-8"),
+        "checkpoint": base64.b64encode(checkpoint).decode("ascii") if sqlite_checkpoint else checkpoint.decode("utf-8"),
     })
+    seed = ('(work / "resume.sqlite3").write_bytes(base64.b64decode(payload["checkpoint"], validate=True))'
+            if sqlite_checkpoint else '(work / "resume.jsonl").write_bytes(payload["checkpoint"].encode("utf-8"))')
+    entry = "c05_worker.py" if sqlite_checkpoint else "c03_worker.py"
     packed = base64.b64encode(zlib.compress(payload)).decode("ascii")
     return f"""import base64
 import json
@@ -118,8 +124,8 @@ with tempfile.TemporaryDirectory(prefix="pc-c03-") as folder:
         path.write_bytes(text.encode("utf-8"))
     (work / "job.json").write_text(json.dumps(payload["job"]), encoding="utf-8")
     (work / "input.json").write_bytes(payload["input"].encode("utf-8"))
-    (work / "resume.jsonl").write_bytes(payload["checkpoint"].encode("utf-8"))
-    subprocess.run([sys.executable, "c03_worker.py"], cwd=work, check=True)
+    {seed}
+    subprocess.run([sys.executable, {entry!r}], cwd=work, check=True)
 """
 
 
@@ -134,6 +140,9 @@ class KaggleBackend:
     def _save(self, job):
         _save(self.root / "job.json", job)
         return job
+
+    def _script(self, files, job, data, checkpoint):
+        return _script_source(files, job, data, checkpoint)
 
     def _input(self, job):
         data = (self.root / "input.json").read_bytes()
@@ -165,7 +174,7 @@ class KaggleBackend:
         if not approval or not approval.strip() or provider_permitted is not True:
             raise RemoteError("Submission requires written approval and confirmed provider permission")
         if (max_rows is not None and (type(max_rows) is not int or not 1 <= max_rows <= job["row_count"]
-                                      or job["scope"] != "synthetic")
+                                      or job["scope"] not in ("synthetic", "classification_v2"))
                 or type(max_seconds) is not int or not 1 <= max_seconds <= 3600):
             raise ValueError("Invalid attempt budget")
         bundle = (self.root / "bundle.json").read_bytes()
@@ -188,7 +197,7 @@ class KaggleBackend:
         with tempfile.TemporaryDirectory(prefix="c03-push-", dir=self.root) as folder:
             folder = Path(folder)
             (folder / "kernel-metadata.json").write_bytes(json_bytes(metadata))
-            (folder / "run.py").write_text(_script_source(json.loads(bundle), specs, data, checkpoint), encoding="utf-8")
+            (folder / "run.py").write_text(self._script(json.loads(bundle), specs, data, checkpoint), encoding="utf-8")
             # Persist the unique ref before crossing the network. Never retry a push implicitly.
             self._save(job)
             response = self.cli("kernels", "push", "-p", str(folder), "--accelerator", "NvidiaTeslaT4",

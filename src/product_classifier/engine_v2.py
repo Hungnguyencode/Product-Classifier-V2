@@ -91,17 +91,24 @@ def _load_media(load_row, index, row):
     return fetched, time.perf_counter() - tick
 
 
-def _dispatch(rows, indices, load_row, runtime, classifier, config):
+def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=None):
     """Keep at most max_in_flight rows across CPU, ready and GPU stages."""
     pending = iter(indices)
     exhausted = False
     ready = deque()
     free = deque(runtime.workers)
     futures = {}
+    draining = False
     with ThreadPoolExecutor(max_workers=config.cpu_workers) as cpu, ThreadPoolExecutor(
         max_workers=len(runtime.workers),
     ) as gpu:
         while not exhausted or futures or ready:
+            if not draining and deadline is not None and time.monotonic() >= deadline:
+                draining = exhausted = True
+                ready.clear()
+                for future, (_, worker, _) in list(futures.items()):
+                    if worker is None and future.cancel():
+                        del futures[future]
             while ready and free:
                 worker = free.popleft()
                 index, fetched, media_time = ready.popleft()
@@ -116,12 +123,14 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config):
                     futures[future] = (index, None, None)
             if not futures:
                 continue
-            done, _ = wait(futures, return_when=FIRST_COMPLETED)
+            timeout = None if draining or deadline is None else max(0.0, deadline - time.monotonic())
+            done, _ = wait(futures, timeout=timeout, return_when=FIRST_COMPLETED)
             for future in done:
                 index, worker, media_time = futures.pop(future)
                 if worker is None:
                     fetched, duration = future.result()
-                    ready.append((index, fetched, duration))
+                    if not draining:
+                        ready.append((index, fetched, duration))
                 else:
                     free.append(worker)
                     result, metrics = future.result()
@@ -150,12 +159,14 @@ class ClassificationEngine:
         return folder
 
     @staticmethod
-    def _budget(max_rows):
+    def _budget(max_rows, max_seconds):
         if max_rows is not None and (type(max_rows) is not int or max_rows < 1):
             raise ValueError("max_rows must be a positive integer")
+        if max_seconds is not None and (type(max_seconds) is not int or max_seconds < 1):
+            raise ValueError("max_seconds must be a positive integer")
 
-    def start(self, rows, *, max_rows=None):
-        self._budget(max_rows)
+    def start(self, rows, *, max_rows=None, max_seconds=None):
+        self._budget(max_rows, max_seconds)
         copies = []
         for row in rows:
             if not isinstance(row, dict) or any(not isinstance(row.get(k), str) for k in SOURCE_FIELDS):
@@ -183,10 +194,10 @@ class ClassificationEngine:
                 );
             """)
             db.execute("INSERT INTO job VALUES (?, ?)", (stored, _encode(meta)))
-        return self.resume(job_id, max_rows=max_rows)
+        return self.resume(job_id, max_rows=max_rows, max_seconds=max_seconds)
 
-    def resume(self, job_id, *, max_rows=None):
-        self._budget(max_rows)
+    def resume(self, job_id, *, max_rows=None, max_seconds=None):
+        self._budget(max_rows, max_seconds)
         folder = self._folder(job_id)
         claim = _lease(folder / "writer.lock")
         if claim is None:
@@ -203,13 +214,14 @@ class ClassificationEngine:
                     return job_id
                 meta.update(state="STARTING", devices=[], fallback=None, last_error=None, _updated_at=time.time())
                 _save_metadata(db, meta)
-            Thread(target=self._run, args=(folder, claim, max_rows), name=f"v2-{job_id[:8]}", daemon=True).start()
+            Thread(target=self._run, args=(folder, claim, max_rows, max_seconds),
+                   name=f"v2-{job_id[:8]}", daemon=True).start()
         except BaseException:
             claim.close()
             raise
         return job_id
 
-    def _run(self, folder, claim, max_rows):
+    def _run(self, folder, claim, max_rows, max_seconds):
         with claim, closing(_connection(folder)) as db:
             meta = _metadata(db)
             previous = meta["elapsed_seconds"]
@@ -230,7 +242,9 @@ class ClassificationEngine:
                 meta.update(state="RUNNING", devices=list(runtime.devices), fallback=runtime.fallback,
                             setup_seconds=meta["setup_seconds"] + time.perf_counter() - start)
                 self._publish(db, meta, previous, start)
-                for result, metrics in _dispatch(rows, pending[:max_rows], self.load_row, runtime, classifier, self.config):
+                deadline = None if max_seconds is None else time.monotonic() + max_seconds
+                for result, metrics in _dispatch(rows, pending[:max_rows], self.load_row, runtime, classifier,
+                                                 self.config, deadline):
                     with db:
                         db.execute("INSERT INTO results VALUES (?, ?, ?, ?, ?, ?)", (
                             result["row_index"], result["classification"], _encode(result),

@@ -1,0 +1,259 @@
+"""General remote classification API using the C03 lifecycle and C04 engine."""
+
+import argparse
+import json
+import re
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+from .config import SOURCE_FIELDS
+from .engine_v2 import _lease
+from .io import export_results, read_products
+from .production_artifacts import ARTIFACT_LIMIT, SCOPE, SQLITE, read_artifact
+from .production_media import approved_target
+from .remote import SLUG, KaggleBackend, RemoteError, _prepare, _script_source, kaggle_cli
+from .remote_artifacts import json_bytes, sha256
+from .runtime_v2 import RuntimeConfig
+
+INPUT_LIMIT = 8 * 1024 * 1024
+WORKER_MODULES = (
+    "__init__", "config", "dataset", "engine", "checkpoint", "classifier", "evidence", "media",
+    "captions", "prompt", "qwen", "classifier_v2", "policy_v2", "engine_v2", "runtime_v2",
+    "remote_artifacts", "production_artifacts", "production_media",
+)
+HOST = r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]"
+
+
+@dataclass(frozen=True)
+class ProductionConfig:
+    kaggle_owner: str
+    written_approval: str = ""
+    provider_permitted: bool = False
+    data_approval: str = ""
+    media_hosts: tuple[str, ...] = ()
+    qwen_devices: tuple[int, ...] = (0,)
+    max_seconds: int = 1800
+
+    def __post_init__(self):
+        if not isinstance(self.kaggle_owner, str) or not re.fullmatch(SLUG, self.kaggle_owner):
+            raise ValueError("Invalid Kaggle owner")
+        if not all(isinstance(value, str) for value in (self.written_approval, self.data_approval)):
+            raise ValueError("Approval references must be strings")
+        if type(self.provider_permitted) is not bool or type(self.max_seconds) is not int or not 1 <= self.max_seconds <= 3600:
+            raise ValueError("Invalid provider permission or attempt budget")
+        if not isinstance(self.media_hosts, (list, tuple)) or any(
+            not isinstance(host, str) or not re.fullmatch(HOST, host) for host in self.media_hosts
+        ):
+            raise ValueError("Use exact, lowercase HTTPS hostnames")
+        if not isinstance(self.qwen_devices, (tuple, list)):
+            raise ValueError("GPU devices must be an array")
+        devices = tuple(self.qwen_devices)
+        RuntimeConfig(qwen_devices=devices)
+        object.__setattr__(self, "media_hosts", tuple(sorted(set(self.media_hosts))))
+        object.__setattr__(self, "qwen_devices", devices)
+
+    @classmethod
+    def load(cls, path):
+        data = json.loads(Path(path).read_bytes())
+        try:
+            return cls(**data)
+        except TypeError:
+            raise ValueError("Unknown or missing production admin configuration fields") from None
+
+    def is_authorized(self):
+        return bool(self.written_approval.strip() and self.data_approval.strip()
+                    and self.provider_permitted is True and self.media_hosts)
+
+
+def _worker_files():
+    source = Path(__file__).parent
+    files = {f"product_classifier/{name}.py": (source / f"{name}.py").read_text(encoding="utf-8")
+             for name in WORKER_MODULES}
+    files["c05_worker.py"] = (source / "production_worker.py").read_text(encoding="utf-8")
+    return files
+
+
+class ProductionBackend(KaggleBackend):
+    def __init__(self, job_dir, admin, *, cli=kaggle_cli):
+        super().__init__(job_dir, cli=cli)
+        self.admin = admin
+
+    def prepare_rows(self, rows):
+        if not isinstance(rows, (list, tuple)) or not rows:
+            raise ValueError("At least one validated product row is required")
+        prepared = []
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or any(not isinstance(row.get(field), str) for field in SOURCE_FIELDS):
+                raise ValueError(f"Row {index} must provide six validated string fields")
+            product = {field: row[field] for field in SOURCE_FIELDS}
+            urls = product["designs"].split("|") + [product["thumbnail"]]
+            for url in (item.strip() for item in urls if item.strip()):
+                try:
+                    approved_target(url, self.admin.media_hosts)
+                except ValueError:
+                    raise ValueError(f"Row {index} contains an invalid or unapproved media URL") from None
+            prepared.append(product)
+        snapshot = json_bytes({"rows": prepared})
+        if len(snapshot) > INPUT_LIMIT:
+            raise ValueError("Input exceeds the private-script transport limit")
+        return _prepare(self.root, self.admin.kaggle_owner, SCOPE, len(prepared), sha256(snapshot),
+                        snapshot=snapshot, files=_worker_files(), media_hosts=list(self.admin.media_hosts),
+                        qwen_devices=list(self.admin.qwen_devices))
+
+    def prepare_file(self, path):
+        return self.prepare_rows(read_products(Path(path)).rows)
+
+    def status(self):
+        job = super().status()
+        if job["scope"] != SCOPE:
+            raise RemoteError("Job does not belong to the production V2 backend")
+        return job
+
+    def _authorize(self):
+        if not self.admin.is_authorized():
+            raise PermissionError("Administrator must confirm provider and data authorization")
+        job = self.status()
+        if (job["owner"] != self.admin.kaggle_owner or job["media_hosts"] != list(self.admin.media_hosts)
+                or job["qwen_devices"] != list(self.admin.qwen_devices)):
+            raise PermissionError("Job scope does not match current administrator configuration")
+        return job
+
+    @contextmanager
+    def _writer(self):
+        handle = _lease(self.root / "client.lock")
+        if handle is None:
+            raise RemoteError("Another client operation is active for this job")
+        with handle:
+            yield
+
+    def _input(self, job):
+        data = (self.root / "input.json").read_bytes()
+        if sha256(data) != job["input_sha256"]:
+            raise RemoteError("Frozen production input has changed")
+        return data
+
+    def _script(self, files, job, data, checkpoint):
+        return _script_source(files, job, data, checkpoint, sqlite_checkpoint=True)
+
+    def submit(self, *, max_rows=None):
+        with self._writer():
+            self._authorize()
+            return super().submit(approval=self.admin.written_approval, provider_permitted=self.admin.provider_permitted,
+                                  max_rows=max_rows, max_seconds=self.admin.max_seconds)
+
+    def poll(self):
+        with self._writer():
+            self._authorize()
+            return super().poll()
+
+    def fetch_results(self):
+        with self._writer():
+            job = self._authorize()
+            if job["result"] is not None and job["state"] in ("PARTIAL", "COMPLETED"):
+                self._read(self._verified_path(job), job)
+            return super().fetch_results()
+
+    def _parent_archive(self, parent):
+        path = self.root / f"result-a{parent['attempt']}.zip"
+        if path.stat().st_size > ARTIFACT_LIMIT or sha256(path.read_bytes()) != parent["archive_sha256"]:
+            raise ValueError("Prior verified artifact has changed")
+        return path
+
+    def _validated(self, path, job):
+        try:
+            original = json.loads(self._input(job))["rows"]
+            summary, checkpoint, rows = read_artifact(path, job, original)
+            parent = job.get("resume_from")
+            if parent and checkpoint is not None:
+                with ZipFile(self._parent_archive(parent)) as archive:
+                    prior_rows = json.loads(archive.read("rows.json"))
+                current = {row["row_index"]: row for row in rows}
+                if any(current.get(row["row_index"]) != row for row in prior_rows):
+                    raise ValueError("Resumed checkpoint changed already committed rows")
+                if summary["runtime"] != parent["runtime"]:
+                    raise ValueError("Resumed artifact used a different runtime")
+            return summary, checkpoint, rows
+        except (OSError, BadZipFile, sqlite3.Error, ValueError, KeyError, AttributeError, TypeError):
+            raise RemoteError("Artifact is missing or inconsistent with the production job") from None
+
+    def _read(self, path, job):
+        summary, checkpoint, _ = self._validated(path, job)
+        return summary, checkpoint
+
+    def _verified_path(self, job):
+        if job["state"] not in ("PARTIAL", "COMPLETED") or job["result"] is None:
+            raise RemoteError("No verified results for the current attempt")
+        return self.root / f"result-a{job['attempt']}.zip"
+
+    def resume(self, *, max_rows=None):
+        with self._writer():
+            job = self._authorize()
+            if job["state"] == "PARTIAL":
+                previous = self._verified_path(job)
+                summary, seed = self._read(previous, job)
+                if summary["outcome"] != "PARTIAL" or seed is None:
+                    raise RemoteError("Resume requires a verified partial artifact")
+                parent = {
+                    "attempt": job["attempt"], "archive_sha256": sha256(previous.read_bytes()),
+                    "checkpoint_sha256": summary["checkpoint_sha256"], "engine_job_id": summary["engine_job_id"],
+                    "runtime": summary["runtime"],
+                }
+            elif job["state"] in ("FAILED", "CANCELLED") and job.get("resume_from"):
+                # Recover the last accepted checkpoint, even if the latest attempt published nothing.
+                parent = job["resume_from"]
+                try:
+                    with ZipFile(self._parent_archive(parent)) as archive:
+                        seed = archive.read(SQLITE)
+                    if sha256(seed) != parent["checkpoint_sha256"]:
+                        raise ValueError("Checkpoint changed")
+                except (OSError, BadZipFile, ValueError, KeyError):
+                    raise RemoteError("Last verified checkpoint is unavailable") from None
+            else:
+                raise RemoteError("Resume requires a verified partial checkpoint")
+            job["resume_from"] = parent
+            return self._start(job, self.admin.written_approval, self.admin.provider_permitted,
+                               max_rows, self.admin.max_seconds, seed, resume_runtime=parent["runtime"])
+
+    def results(self):
+        job = self.status()
+        _, _, rows = self._validated(self._verified_path(job), job)
+        return rows
+
+    def export(self, output_dir, *, allow_partial=False):
+        data = json.loads(self._input(self.status()))
+        return export_results(data["rows"], self.results(), output_dir, allow_partial=allow_partial)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--admin", required=True, type=Path)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in ("prepare", "submit", "status", "poll", "fetch", "resume", "results", "export"):
+        command = commands.add_parser(action)
+        command.add_argument("job_dir", type=Path)
+        if action == "prepare":
+            command.add_argument("path", type=Path)
+        if action in ("submit", "resume"):
+            command.add_argument("--max-rows", type=int)
+        if action == "export":
+            command.add_argument("output_dir", type=Path)
+            command.add_argument("--allow-partial", action="store_true")
+    args = vars(parser.parse_args())
+    action = args.pop("action")
+    try:
+        backend = ProductionBackend(args.pop("job_dir"), ProductionConfig.load(args.pop("admin")))
+        method = {"prepare": "prepare_file", "fetch": "fetch_results"}.get(action, action)
+        result = getattr(backend, method)(**args)
+        if action == "export":
+            result = {"processed": result.processed, "pending": result.pending,
+                      "files": {name: str(path) for name, path in result.files.items()}}
+    except (RemoteError, ValueError, OSError) as exc:
+        parser.exit(1, f"C05: {exc}\n")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

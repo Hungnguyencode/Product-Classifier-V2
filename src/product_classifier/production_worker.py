@@ -1,0 +1,137 @@
+"""Worker source packaged with C04 for an authorized private Kaggle attempt."""
+
+import json
+import platform
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+from product_classifier.config import CLIP_ID, MODEL_ID, V1Config
+from product_classifier.engine_v2 import ACTIVE, ClassificationEngine
+from product_classifier.media import MediaLoader
+from product_classifier.production_artifacts import SCOPE, SQLITE, engine_config, inspect_checkpoint, publish
+from product_classifier.production_media import ApprovedMedia
+from product_classifier.remote_artifacts import RESULT_FILE, sha256
+from product_classifier.runtime_v2 import CLIP_REV, OCR_FILES, QWEN_REV, YUNET_FILE, YUNET_SHA, checked_file
+
+# Same direct package pins used in the reviewed G1b runtime.
+PACKAGES = {
+    "transformers": "5.20.2", "huggingface-hub": "1.33.0", "accelerate": "1.12.0",
+    "bitsandbytes": "0.49.2", "rapidocr": "3.7.0", "onnxruntime": "1.23.2",
+    "opencv-python": "4.12.0.88", "numpy": "2.2.6", "Pillow": "12.3.0",
+    "PyMuPDF": "1.26.5", "requests": "2.32.5",
+}
+YUNET_REV = "d4938dfc9d4ec5d098bfa33e98b3f3345a236586"
+OCR_BASE = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/onnx/PP-OCRv4/"
+
+
+def prepare_runtime(work, job):
+    torch_version = version("torch")
+    try:
+        already_pinned = all(version(name) == pin for name, pin in PACKAGES.items())
+    except PackageNotFoundError:
+        already_pinned = False
+    if not already_pinned:
+        constraints = work / "constraints.txt"
+        constraints.write_text(f"torch=={torch_version}\n", encoding="utf-8")
+        subprocess.run([sys.executable, "-m", "pip", "--isolated", "install", "-q", "--disable-pip-version-check",
+                        "--constraint", str(constraints), *[f"{name}=={pin}" for name, pin in PACKAGES.items()]], check=True)
+    import cv2
+    import requests
+    import torch
+    from huggingface_hub import hf_hub_download, snapshot_download
+    from packaging.version import Version
+
+    actual = {name: version(name) for name in PACKAGES}
+    if (actual != PACKAGES or not cv2.__version__.startswith("4.12.0") or version("torch") != torch_version
+            or not torch.cuda.is_available() or Version(torch.__version__) < Version("2.6")):
+        raise RuntimeError("Worker runtime does not match the reviewed package and CUDA profile")
+    runtime = {"packages": actual, "python": platform.python_version(), "torch": torch.__version__,
+               "cuda": torch.version.cuda}
+    if job.get("resume_runtime") is not None and runtime != job["resume_runtime"]:
+        raise RuntimeError("Resume requires the same runtime versions")
+    from product_classifier.runtime_v2 import select_devices
+
+    config = engine_config(job, work / "models")
+    select_devices(config.runtime, torch.cuda.device_count())
+    root = Path(config.runtime.model_dir)
+    root.mkdir()
+    snapshot_download(MODEL_ID, revision=QWEN_REV, allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
+    snapshot_download(CLIP_ID, revision=CLIP_REV, allow_patterns=["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"])
+    face = Path(hf_hub_download("opencv/opencv_zoo", f"models/face_detection_yunet/{YUNET_FILE}", revision=YUNET_REV))
+    checked_file(face, YUNET_SHA)
+    (root / YUNET_FILE).write_bytes(face.read_bytes())
+    for stage, (name, expected) in OCR_FILES.items():
+        response = requests.get(OCR_BASE + stage.lower() + "/" + name, timeout=(10, 60))
+        response.raise_for_status()
+        if sha256(response.content) != expected:
+            raise ValueError("RapidOCR model checksum mismatch")
+        (root / name).write_bytes(response.content)
+    return runtime
+
+
+def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None):
+    if job["scope"] != SCOPE or sha256(data) != job["input_sha256"]:
+        raise ValueError("Input snapshot does not match job")
+    rows = json.loads(data)["rows"]
+    if len(rows) != job["row_count"]:
+        raise ValueError("Input row count does not match job")
+    parent = job.get("resume_from")
+    root = work / "engine"
+    if parent:
+        if not seed or sha256(seed) != parent["checkpoint_sha256"]:
+            raise ValueError("Resume database checksum mismatch")
+        # Never use a claimed job ID as a filesystem path before validating the database.
+        staged = work / SQLITE
+        staged.write_bytes(seed)
+        engine_id, _ = inspect_checkpoint(staged, job, rows, "PARTIAL")
+        if engine_id != parent["engine_job_id"]:
+            raise ValueError("Resume database refers to another engine job")
+        folder = root / engine_id
+        folder.mkdir(parents=True)
+        staged.replace(folder / "job.sqlite3")
+    elif seed:
+        raise ValueError("Unexpected resume database")
+
+    configuration = engine_config(job, work / "models")
+    runtime = prepare_runtime(work, job)
+    if load_row is None:
+        config = V1Config()
+        media = MediaLoader(config)
+        media.fetch_bytes = ApprovedMedia(job["media_hosts"], config.max_download_bytes).fetch
+        load_row = media.load_row
+    engine = ClassificationEngine(root, load_row=load_row, config=configuration,
+                                  **({"runtime_factory": runtime_factory} if runtime_factory else {}))
+    budget = dict(max_rows=job["max_rows"], max_seconds=job["max_seconds"])
+    job_id = engine.resume(engine_id, **budget) if parent else engine.start(rows, **budget)
+    while (status := engine.status(job_id))["state"] in ACTIVE:
+        time.sleep(0.2)
+    if status["state"] not in ("COMPLETED", "INTERRUPTED"):
+        raise RuntimeError("Classification worker ended without a clean checkpoint")
+    outcome = "COMPLETED" if status["state"] == "COMPLETED" else "PARTIAL"
+    target = work / SQLITE
+    with closing(sqlite3.connect(root / job_id / "job.sqlite3")) as original, closing(sqlite3.connect(target)) as copy:
+        original.backup(copy)
+    engine_id, results = inspect_checkpoint(target, job, rows, outcome)
+    publish(output, job, checkpoint=target.read_bytes(), records=results, outcome=outcome,
+            engine_job_id=engine_id, runtime=runtime, devices=status["devices"], fallback=status["fallback"],
+            elapsed_seconds=status["elapsed_seconds"], setup_seconds=status["setup_seconds"])
+
+
+def main():
+    work = Path.cwd()
+    output = Path("/kaggle/working") / RESULT_FILE
+    job = json.loads((work / "job.json").read_bytes())
+    try:
+        run(work, output, job, (work / "input.json").read_bytes(), (work / "resume.sqlite3").read_bytes())
+    except Exception as exc:
+        publish(output, job, error_type=type(exc).__name__)
+    print(f"C05 attempt {job['attempt']} published {RESULT_FILE}.")
+
+
+if __name__ == "__main__":
+    main()
