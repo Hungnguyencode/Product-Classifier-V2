@@ -995,3 +995,30 @@ def test_a04_bug2_stale_partial_exports_regenerated_on_completed_recovery(
     export_file = app2.get_export_file("v2_engine", job_id, "combined_csv")
     regenerated_rows = list(csv.DictReader(export_file.read_text(encoding="utf-8-sig").splitlines(), delimiter=";"))
     assert len(regenerated_rows) == 4, f"Stale partial export was served instead of regenerated 4 rows: {len(regenerated_rows)}"
+
+
+def test_a05_vietnamese_ui_localization_and_c03_collapsed(tmp_path: Path) -> None:
+    """Verify Vietnamese UI labels, PER/FIX/FAILED display, removed outdated notice, and collapsed admin section."""
+    app = LocalUIApp(tmp_path / "work_vi")
+    server = create_server(app, host="127.0.0.1", port=0)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"{base_url}/", timeout=5) as resp:
+            assert resp.status == 200
+            assert "utf-8" in resp.headers.get("Content-Type", "").lower()
+            html = resp.read().decode("utf-8")
+
+        assert '<html lang="vi">' in html
+        assert "Phân loại Sản phẩm V2" in html
+        assert "Chế độ thử nghiệm" in html
+        assert "Phân loại bằng AI thật" in html
+        assert "Cá nhân hóa (PER)" in html
+        assert "Cố định (FIX)" in html
+        assert "Lỗi xử lý (FAILED)" in html
+        assert '<details class="card">' in html
+        assert "Khu vực Quản trị viên" in html
+        assert "until the general production" not in html.lower()
+    finally:
+        server.shutdown()
+        server.server_close()

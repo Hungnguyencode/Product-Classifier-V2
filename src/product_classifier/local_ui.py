@@ -136,7 +136,7 @@ class LocalDemoJob:
             "row_count": len(self.loaded.rows),
             "state": self.state,
             "is_demo": True,
-            "mode_notice": "DEMO MODE (Synthetic Results) — Not real AI inference.",
+            "mode_notice": "Chế độ thử nghiệm (kết quả giả lập — không phải suy luận AI thật).",
             "elapsed_seconds": self.elapsed_seconds(),
             "processed": self.processed,
             "counts": self.counts(),
@@ -282,7 +282,7 @@ class EngineManagedJob:
             "engine_job_id": self.engine_job_id,
             "mode": "v2_engine",
             "is_demo": False,
-            "mode_notice": "REAL ENGINE (C04/C05 V2) — Counts reflect verified committed checkpoints only.",
+            "mode_notice": "Phân loại bằng AI thật (C04/C05) — Số liệu chỉ phản ánh checkpoint đã xác minh.",
             "filename": self.filename,
             "row_count": self.status_snapshot.get("row_count", len(self.loaded.rows)),
             "state": self.status_snapshot.get("state", "STARTING"),
@@ -927,11 +927,11 @@ class LocalUIApp:
 
 
 INDEX_HTML = """<!doctype html>
-<html lang="en">
+<html lang="vi">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Product Classifier V2 — Local App</title>
+  <title>Phân loại Sản phẩm V2 — Ứng dụng Nội bộ</title>
   <style>
     :root {
       --bg: #f6f8fa; --card: #ffffff; --border: #d0d7de; --text: #1f2328; --muted: #656d76;
@@ -945,8 +945,8 @@ INDEX_HTML = """<!doctype html>
       margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg); color: var(--text); line-height: 1.5;
     }
-    .container { max-width: 920px; margin: 26px auto; padding: 0 20px 40px; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+    .container { max-width: 940px; margin: 26px auto; padding: 0 20px 40px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 12px; }
     h1 { font-size: 1.45rem; margin: 0; }
     .badge {
       display: inline-block; padding: 4px 10px; border-radius: 999px;
@@ -960,11 +960,14 @@ INDEX_HTML = """<!doctype html>
       background: var(--warn-bg); border: 1px solid var(--warn-border);
       border-radius: 8px; padding: 10px 14px; font-size: 0.9rem; margin-bottom: 16px;
     }
+    .notice-real {
+      background: var(--info-bg); border: 1px solid var(--info-border); color: #0a3069;
+    }
     .card {
       background: var(--card); border: 1px solid var(--border);
       border-radius: 10px; padding: 18px 20px; margin-bottom: 16px;
     }
-    .card h2 { font-size: 1.05rem; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; }
+    .card h2 { font-size: 1.05rem; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .dropzone {
       border: 2px dashed var(--border); border-radius: 8px; padding: 24px;
       text-align: center; cursor: pointer; background: #fafbfc; transition: border-color .15s;
@@ -983,11 +986,11 @@ INDEX_HTML = """<!doctype html>
     .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
     .metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
     .metric {
-      border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; text-align: center;
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px 10px; text-align: center;
       background: #fafbfc;
     }
-    .metric .label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; }
-    .metric .val { font-size: 1.3rem; font-weight: 700; margin-top: 2px; }
+    .metric .label { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
+    .metric .val { font-size: 1.15rem; font-weight: 700; margin-top: 3px; word-break: break-word; }
     .val.per { color: var(--per); } .val.fix { color: var(--fix); } .val.fail { color: var(--fail); }
     .error-box {
       background: #ffebe9; border: 1px solid #ff8182; color: #82071e;
@@ -1001,31 +1004,30 @@ INDEX_HTML = """<!doctype html>
     table { width: 100%; border-collapse: collapse; font-size: 0.84rem; margin-top: 10px; }
     th, td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; }
     th { background: #f3f4f6; }
-    details { margin-top: 12px; }
-    summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    details.card { padding: 14px 20px; }
+    details summary { cursor: pointer; font-weight: 600; color: var(--muted); font-size: 0.94rem; }
     .hidden { display: none; }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
-      <h1>Product Classifier V2</h1>
-      <span class="badge">DEMO MODE · Employee Workflow</span>
+      <h1>Phân loại Sản phẩm V2</h1>
+      <span id="headerModeBadge" class="badge">Chế độ thử nghiệm</span>
     </header>
 
-    <div class="notice">
-      <strong>Mode Separation Notice:</strong> Employee CSV/XLSX classification runs in
-      <strong>DEMO MODE (Synthetic Results — not real AI inference)</strong> until the general production
-      backend contract is published. Real remote execution below uses the verified <strong>C03</strong>
-      contract (frozen 24-row synthetic verification) with one-time administrator authorization.
+    <div id="modeNoticeBanner" class="notice">
+      <strong>Lưu ý chế độ chạy:</strong> Ứng dụng tách biệt rõ giữa <strong>Chế độ thử nghiệm</strong>
+      (kết quả giả lập để kiểm tra quy trình — không phải suy luận AI thật) và
+      <strong>Phân loại bằng AI thật</strong> (sử dụng backend C05 khi quản trị viên đã cấu hình phê duyệt).
     </div>
 
     <section class="card">
-      <h2>1. Choose File (CSV or XLSX)</h2>
+      <h2>1. Chọn tệp sản phẩm (CSV hoặc XLSX)</h2>
       <div id="dropzone" class="dropzone">
-        <p><strong>Drag &amp; drop a CSV or XLSX file here</strong> (max 15 MiB)</p>
-        <p>Required columns: <code>provider, title, product_type, size, thumbnail, designs</code></p>
-        <button id="browseBtn" type="button" class="btn btn-secondary" style="margin-top:8px;">Choose File</button>
+        <p><strong>Kéo và thả tệp CSV hoặc XLSX vào đây</strong> (tối đa 15 MiB)</p>
+        <p>Các cột bắt buộc: <code>provider, title, product_type, size, thumbnail, designs</code></p>
+        <button id="browseBtn" type="button" class="btn btn-secondary" style="margin-top:8px;">Chọn tệp</button>
         <input id="fileInput" type="file" accept=".csv,.xlsx" class="hidden" />
       </div>
       <div id="validationFeedback"></div>
@@ -1033,57 +1035,63 @@ INDEX_HTML = """<!doctype html>
     </section>
 
     <section class="card">
-      <h2>2. Start Classification &amp; Monitor <span id="activeModeBadge" class="badge">DEMO MODE</span></h2>
+      <h2>2. Bắt đầu phân loại &amp; Theo dõi <span id="activeModeBadge" class="badge">Chế độ thử nghiệm</span></h2>
       <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
-        <button id="startEngineBtn" type="button" class="btn btn-primary hidden" disabled>Start Classification</button>
-        <button id="resumeEngineBtn" type="button" class="btn btn-secondary hidden">Resume Job</button>
-        <button id="startBtn" type="button" class="btn btn-secondary" disabled>Start Classification (Demo)</button>
-        <span id="statusText" style="color:var(--muted); font-size:0.92rem;">Waiting for valid input file.</span>
+        <button id="startEngineBtn" type="button" class="btn btn-primary hidden" disabled>Phân loại bằng AI thật</button>
+        <button id="resumeEngineBtn" type="button" class="btn btn-secondary hidden">Tiếp tục phiên</button>
+        <button id="startBtn" type="button" class="btn btn-secondary" disabled>Chạy thử nghiệm (Giả lập)</button>
+        <span id="statusText" style="color:var(--muted); font-size:0.92rem;">Đang chờ tệp đầu vào hợp lệ.</span>
       </div>
       <div class="metrics">
-        <div class="metric"><div class="label">Status</div><div id="mState" class="val">—</div></div>
-        <div class="metric"><div class="label">Elapsed</div><div id="mElapsed" class="val">0.0s</div></div>
-        <div class="metric"><div class="label">PER</div><div id="mPer" class="val per">0</div></div>
-        <div class="metric"><div class="label">FIX</div><div id="mFix" class="val fix">0</div></div>
-        <div class="metric"><div class="label">Failed</div><div id="mFail" class="val fail">0</div></div>
+        <div class="metric"><div class="label">Trạng thái</div><div id="mState" class="val">—</div></div>
+        <div class="metric"><div class="label">Thời gian chạy</div><div id="mElapsed" class="val">0.0s</div></div>
+        <div class="metric"><div class="label">Cá nhân hóa (PER)</div><div id="mPer" class="val per">0</div></div>
+        <div class="metric"><div class="label">Cố định (FIX)</div><div id="mFix" class="val fix">0</div></div>
+        <div class="metric"><div class="label">Lỗi xử lý (FAILED)</div><div id="mFail" class="val fail">0</div></div>
       </div>
       <div id="progressNote" style="font-size:0.86rem; color:var(--muted);"></div>
       <div id="recoveredJobsBox" class="hidden" style="margin-top:14px; border-top:1px solid var(--border); padding-top:12px;">
-        <div style="font-size:0.86rem; font-weight:600; margin-bottom:6px;">Saved / Recovered Local Jobs</div>
+        <div style="font-size:0.88rem; font-weight:600; margin-bottom:4px;">Các phiên phân loại đã lưu / khôi phục trên máy</div>
+        <div style="font-size:0.82rem; color:var(--muted); margin-bottom:6px;">
+          Khi mở lại ứng dụng, bạn có thể theo dõi tiếp phiên đang chạy, tiếp tục phiên tạm dừng hoặc tải lại kết quả đã hoàn tất.
+        </div>
         <div id="recoveredJobsList"></div>
       </div>
     </section>
 
     <section class="card">
-      <h2>3. Export Results</h2>
+      <h2>3. Xuất kết quả</h2>
       <p id="exportHint" style="margin:0; color:var(--muted); font-size:0.9rem;">
-        Exports appear once classification completes (formula-injection safe).
+        Các tệp kết quả sẽ hiển thị tại đây sau khi phân loại hoàn tất (đã bảo vệ chống công thức độc hại trong bảng tính).
       </p>
       <div id="exportLinks" class="exports"></div>
     </section>
 
-    <section class="card">
-      <h2>
-        Remote Backend Integration (C03 Contract)
-        <span id="adminBadge" class="badge badge-real">Checking Admin Config...</span>
-      </h2>
-      <p id="adminNote" style="margin:0 0 12px; font-size:0.88rem; color:var(--muted);"></p>
-      <div style="display:flex; align-items:center; gap:10px;">
-        <button id="c03StartBtn" type="button" class="btn btn-primary" disabled>Run C03 Synthetic Verification (24 Rows)</button>
-        <button id="c03ResumeBtn" type="button" class="btn btn-secondary hidden">Resume Partial Job</button>
-        <span id="c03StatusText" style="color:var(--muted); font-size:0.9rem;"></span>
+    <details class="card">
+      <summary>Khu vực Quản trị viên &amp; Kiểm thử kỹ thuật (C03 / C05)</summary>
+      <div style="margin-top:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <strong style="font-size:0.94rem;">Trạng thái cấu hình hệ thống &amp; Kiểm thử C03</strong>
+          <span id="adminBadge" class="badge badge-real">Đang kiểm tra cấu hình...</span>
+        </div>
+        <p id="adminNote" style="margin:0 0 12px; font-size:0.88rem; color:var(--muted);"></p>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
+          <button id="c03StartBtn" type="button" class="btn btn-primary" disabled>Chạy kiểm thử kỹ thuật C03 (24 dòng tổng hợp)</button>
+          <button id="c03ResumeBtn" type="button" class="btn btn-secondary hidden">Tiếp tục phiên C03</button>
+          <span id="c03StatusText" style="color:var(--muted); font-size:0.9rem;"></span>
+        </div>
+        <div id="c03Metrics" class="metrics hidden">
+          <div class="metric"><div class="label">Trạng thái C03</div><div id="rState" class="val">—</div></div>
+          <div class="metric"><div class="label">Thời gian chạy</div><div id="rElapsed" class="val">0.0s</div></div>
+          <div class="metric"><div class="label">Cá nhân hóa (PER)</div><div id="rPer" class="val per">—</div></div>
+          <div class="metric"><div class="label">Cố định (FIX)</div><div id="rFix" class="val fix">—</div></div>
+          <div class="metric"><div class="label">Lỗi xử lý (FAILED)</div><div id="rFail" class="val fail">—</div></div>
+        </div>
+        <div id="c03ProgressNote" style="font-size:0.86rem; color:var(--muted);"></div>
+        <div id="c03ErrorBox"></div>
+        <div id="c03ExportLinks" class="exports"></div>
       </div>
-      <div id="c03Metrics" class="metrics hidden">
-        <div class="metric"><div class="label">C03 State</div><div id="rState" class="val">—</div></div>
-        <div class="metric"><div class="label">Elapsed</div><div id="rElapsed" class="val">0.0s</div></div>
-        <div class="metric"><div class="label">PER</div><div id="rPer" class="val per">—</div></div>
-        <div class="metric"><div class="label">FIX</div><div id="rFix" class="val fix">—</div></div>
-        <div class="metric"><div class="label">Failed</div><div id="rFail" class="val fail">—</div></div>
-      </div>
-      <div id="c03ProgressNote" style="font-size:0.86rem; color:var(--muted);"></div>
-      <div id="c03ErrorBox"></div>
-      <div id="c03ExportLinks" class="exports"></div>
-    </section>
+    </details>
   </div>
 
   <script>
@@ -1103,6 +1111,8 @@ INDEX_HTML = """<!doctype html>
     const startBtn = document.getElementById("startBtn");
     const startEngineBtn = document.getElementById("startEngineBtn");
     const resumeEngineBtn = document.getElementById("resumeEngineBtn");
+    const headerModeBadge = document.getElementById("headerModeBadge");
+    const modeNoticeBanner = document.getElementById("modeNoticeBanner");
     const activeModeBadge = document.getElementById("activeModeBadge");
     const statusText = document.getElementById("statusText");
     const exportLinks = document.getElementById("exportLinks");
@@ -1110,6 +1120,38 @@ INDEX_HTML = """<!doctype html>
 
     const c03StartBtn = document.getElementById("c03StartBtn");
     const c03ResumeBtn = document.getElementById("c03ResumeBtn");
+
+    const STATE_LABELS_VI = {
+      "VALIDATED": "Hợp lệ",
+      "PREPARED": "Đã chuẩn bị",
+      "STARTING": "Đang khởi tạo",
+      "SUBMITTING": "Đang gửi phiên",
+      "QUEUED": "Đang chờ hàng đợi",
+      "RUNNING": "Đang chạy",
+      "OUTPUT_READY": "Đã có kết quả",
+      "PARTIAL": "Hoàn tất một phần",
+      "INTERRUPTED": "Tạm dừng",
+      "COMPLETED": "Hoàn tất",
+      "FAILED": "Lỗi xử lý",
+      "CANCELLED": "Đã hủy",
+      "UNKNOWN": "Không xác định",
+      "INVALID": "Tệp không hợp lệ"
+    };
+
+    const EXPORT_LABELS_VI = {
+      "personalized_csv": "Tải Personalized.csv (Cá nhân hóa)",
+      "fixed_csv": "Tải Fixed.csv (Cố định)",
+      "failed_csv": "Tải Failed.csv (Lỗi xử lý)",
+      "combined_csv": "Tải Combined.csv (Tổng hợp CSV)",
+      "combined_xlsx": "Tải Combined.xlsx (Tổng hợp Excel)"
+    };
+
+    function formatStateVi(state, remoteState) {
+      if (!state) return "—";
+      const vi = STATE_LABELS_VI[state] || state;
+      const code = remoteState && remoteState !== state ? `${state} / ${remoteState}` : state;
+      return `${vi} (${code})`;
+    }
 
     browseBtn.addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("change", () => { if (fileInput.files.length > 0) handleFile(fileInput.files[0]); });
@@ -1135,19 +1177,36 @@ INDEX_HTML = """<!doctype html>
       const cfg = await resp.json();
       engineAvailable = Boolean(cfg.engine_available);
       startEngineBtn.classList.toggle("hidden", !engineAvailable);
+      const gpuLabel = cfg.gpu_mode === "dual" ? "Đa GPU (2× T4)" : "Đơn GPU (mặc định)";
+
       if (engineAvailable) {
-        activeModeBadge.textContent = "REAL ENGINE AVAILABLE · DEMO SEPARATE";
+        headerModeBadge.textContent = "Phân loại bằng AI thật · Có chế độ thử nghiệm";
+        headerModeBadge.classList.add("badge-real");
+        activeModeBadge.textContent = "Phân loại bằng AI thật (Sẵn sàng)";
         activeModeBadge.classList.add("badge-real");
+        modeNoticeBanner.classList.add("notice-real");
+        modeNoticeBanner.innerHTML =
+          `<strong>Phân loại bằng AI thật đã sẵn sàng:</strong> Nhấn <strong>Phân loại bằng AI thật</strong> để chạy xử lý thật qua hệ thống C05 (${escapeHtml(gpuLabel)}). Nút <strong>Chạy thử nghiệm (Giả lập)</strong> được tách riêng để kiểm thử quy trình mà không gọi AI thật.`;
+      } else {
+        headerModeBadge.textContent = "Chế độ thử nghiệm";
+        activeModeBadge.textContent = "Chế độ thử nghiệm";
+        modeNoticeBanner.innerHTML =
+          `<strong>Đang ở Chế độ thử nghiệm:</strong> Kết quả chạy thử là dữ liệu giả lập, <strong>không phải suy luận AI thật</strong>. Để bật <strong>Phân loại bằng AI thật</strong>, quản trị viên cần hoàn tất cấu hình phê duyệt một lần (mục Quản trị viên bên dưới).`;
       }
+
       const badge = document.getElementById("adminBadge");
       const note = document.getElementById("adminNote");
-      if (cfg.remote_configured) {
-        badge.textContent = "Admin Authorized (C03)";
-        note.textContent = "Administrator authorization configured once (no per-job approval prompt, no exposed tokens). Auto submit, poll, fetch and resume enabled.";
+      if (cfg.production_authorized) {
+        badge.textContent = `Đã cấp quyền AI thật (C05 · ${gpuLabel})`;
+        note.textContent = `Quản trị viên đã cấu hình phê duyệt nhà cung cấp, dữ liệu và danh sách tên miền media (${cfg.media_hosts_count} host). Nhân viên không cần nhập mã phê duyệt hay token khi chạy.`;
+        c03StartBtn.disabled = false;
+      } else if (cfg.remote_configured) {
+        badge.textContent = "Đã cấp quyền kiểm thử C03";
+        note.textContent = "Đã cấu hình quyền kiểm thử kỹ thuật C03 (24 dòng tổng hợp). Để bật Phân loại bằng AI thật (C05), quản trị viên cần bổ sung data_approval và media_hosts trong admin_config.json.";
         c03StartBtn.disabled = false;
       } else {
-        badge.textContent = "Admin Setup Required";
-        note.textContent = "Administrator must configure kaggle_owner, written_approval, and provider_permitted=true once before running real C03 remote jobs.";
+        badge.textContent = "Cần quản trị viên cấu hình";
+        note.textContent = "Quản trị viên cần cấu hình một lần tệp runtime/local_ui/admin_config.json (kaggle_owner, written_approval, provider_permitted=true, data_approval, media_hosts) trước khi chạy thật.";
         c03StartBtn.disabled = true;
       }
     }
@@ -1163,19 +1222,19 @@ INDEX_HTML = """<!doctype html>
       const list = document.getElementById("recoveredJobsList");
       if (!jobs.length) { box.classList.add("hidden"); return; }
       box.classList.remove("hidden");
-      let html = "<table><thead><tr><th>File</th><th>Job ID</th><th>State</th><th>Progress</th><th>Action</th></tr></thead><tbody>";
+      let html = "<table><thead><tr><th>Tệp</th><th>Mã phiên</th><th>Trạng thái</th><th>Tiến độ</th><th>Thao tác</th></tr></thead><tbody>";
       jobs.forEach((j) => {
-        const prog = j.processed === null ? `0 / ${j.row_count || "?"}` : `${j.processed} / ${j.row_count}`;
+        const prog = j.processed === null ? `Chờ xác minh / ${j.row_count || "?"}` : `${j.processed} / ${j.row_count}`;
         const canMonitor = ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state);
         const canResume = j.state === "INTERRUPTED";
         html += `<tr>
           <td>${escapeHtml(j.filename)}</td>
           <td><code>${escapeHtml(j.job_id)}</code></td>
-          <td>${escapeHtml(j.state)}${j.remote_state ? " (" + escapeHtml(j.remote_state) + ")" : ""}</td>
+          <td>${escapeHtml(formatStateVi(j.state, j.remote_state))}</td>
           <td>${escapeHtml(prog)}</td>
           <td>
-            <button type="button" class="btn btn-secondary" style="padding:4px 8px;font-size:0.8rem;" onclick="reopenRecoveredJob('${escapeHtml(j.job_id)}', ${canMonitor})">${canMonitor ? "Monitor" : "Open"}</button>
-            ${canResume ? `<button type="button" class="btn btn-primary" style="padding:4px 8px;font-size:0.8rem;" onclick="resumeRecoveredJob('${escapeHtml(j.job_id)}')">Resume</button>` : ""}
+            <button type="button" class="btn btn-secondary" style="padding:4px 8px;font-size:0.8rem;" onclick="reopenRecoveredJob('${escapeHtml(j.job_id)}', ${canMonitor})">${canMonitor ? "Theo dõi" : "Mở lại"}</button>
+            ${canResume ? `<button type="button" class="btn btn-primary" style="padding:4px 8px;font-size:0.8rem;" onclick="resumeRecoveredJob('${escapeHtml(j.job_id)}')">Tiếp tục</button>` : ""}
           </td>
         </tr>`;
       });
@@ -1185,7 +1244,7 @@ INDEX_HTML = """<!doctype html>
 
     window.reopenRecoveredJob = async function(jobId, startMonitor) {
       currentEngineJobId = jobId;
-      activeModeBadge.textContent = "REAL ENGINE · V2 (C04/C05)";
+      activeModeBadge.textContent = "Phân loại bằng AI thật";
       activeModeBadge.classList.add("badge-real");
       const url = startMonitor ? `/api/engine/monitor/${encodeURIComponent(jobId)}` : `/api/engine/job/${encodeURIComponent(jobId)}`;
       const resp = await fetch(url, startMonitor ? { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" } : {});
@@ -1194,6 +1253,7 @@ INDEX_HTML = """<!doctype html>
       updateDemoMetrics(d);
       resumeEngineBtn.classList.toggle("hidden", d.state !== "INTERRUPTED");
       if (startMonitor && !enginePollTimer) {
+        statusText.textContent = "Đang tiếp tục theo dõi phiên đã lưu...";
         enginePollTimer = setInterval(async () => {
           const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
           const st = await r.json();
@@ -1218,7 +1278,7 @@ INDEX_HTML = """<!doctype html>
       validationFeedback.innerHTML = "";
       previewContainer.innerHTML = "";
       exportLinks.innerHTML = "";
-      exportHint.textContent = "Exports appear once classification completes (formula-injection safe).";
+      exportHint.textContent = "Các tệp kết quả sẽ hiển thị tại đây sau khi phân loại hoàn tất (đã bảo vệ chống công thức độc hại trong bảng tính).";
       startBtn.disabled = true;
       startEngineBtn.disabled = true;
 
@@ -1231,25 +1291,25 @@ INDEX_HTML = """<!doctype html>
       const data = await resp.json();
       if (!resp.ok) {
         currentDemoJobId = null;
-        validationFeedback.innerHTML = `<div class="error-box"><strong>Validation failed:</strong> ${escapeHtml(data.error)}</div>`;
-        statusText.textContent = "Fix input file and try again.";
-        document.getElementById("mState").textContent = "INVALID";
+        validationFeedback.innerHTML = `<div class="error-box"><strong>Tệp không hợp lệ:</strong> ${escapeHtml(data.error)}</div>`;
+        statusText.textContent = "Vui lòng kiểm tra lại tệp đầu vào và thử lại.";
+        document.getElementById("mState").textContent = formatStateVi("INVALID");
         return;
       }
       currentDemoJobId = data.job_id;
-      validationFeedback.innerHTML = `<div class="ok-box"><strong>Valid input:</strong> ${escapeHtml(data.filename)} (${escapeHtml(data.format)}) — <strong>${data.row_count} products</strong> ready.</div>`;
+      validationFeedback.innerHTML = `<div class="ok-box"><strong>Tệp hợp lệ:</strong> ${escapeHtml(data.filename)} (${escapeHtml(data.format)}) — Đã sẵn sàng <strong>${data.row_count} sản phẩm</strong>.</div>`;
       renderPreview(data.preview_rows);
       updateDemoMetrics(data);
       startBtn.disabled = false;
       if (engineAvailable) startEngineBtn.disabled = false;
       statusText.textContent = engineAvailable
-        ? `Ready for Real Engine or Demo Mode on ${data.row_count} products.`
-        : `Ready to run synthetic demo on ${data.row_count} products.`;
+        ? `Sẵn sàng Phân loại bằng AI thật hoặc Chạy thử nghiệm trên ${data.row_count} sản phẩm.`
+        : `Sẵn sàng Chạy thử nghiệm (giả lập) trên ${data.row_count} sản phẩm.`;
     }
 
     function renderPreview(rows) {
       if (!rows || !rows.length) return;
-      let html = "<table><thead><tr><th>#</th><th>provider</th><th>title</th><th>product_type</th><th>size</th></tr></thead><tbody>";
+      let html = "<table><thead><tr><th>#</th><th>Nhà cung cấp (provider)</th><th>Tiêu đề (title)</th><th>Loại SP (product_type)</th><th>Kích thước (size)</th></tr></thead><tbody>";
       rows.forEach((r, i) => {
         html += `<tr><td>${i}</td><td>${escapeHtml(r.provider)}</td><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.product_type)}</td><td>${escapeHtml(r.size)}</td></tr>`;
       });
@@ -1259,19 +1319,19 @@ INDEX_HTML = """<!doctype html>
 
     function updateDemoMetrics(data) {
       const mode = data.mode || "demo";
-      document.getElementById("mState").textContent = data.state;
+      document.getElementById("mState").textContent = formatStateVi(data.state, data.remote_state);
       document.getElementById("mElapsed").textContent = `${Number(data.elapsed_seconds).toFixed(1)}s`;
       document.getElementById("mPer").textContent = data.counts.PER === null ? "—" : data.counts.PER;
       document.getElementById("mFix").textContent = data.counts.FIX === null ? "—" : data.counts.FIX;
       document.getElementById("mFail").textContent = data.counts.failed === null ? "—" : data.counts.failed;
-      const proc = data.processed === null ? "Pending" : `${data.processed} / ${data.row_count}`;
-      document.getElementById("progressNote").textContent = `Processed ${proc} products · ${data.mode_notice}`;
+      const proc = data.processed === null ? "Đang chờ xác minh" : `${data.processed} / ${data.row_count} sản phẩm`;
+      document.getElementById("progressNote").textContent = `Tiến độ: ${proc} · ${data.mode_notice}`;
       if (data.export_ready) {
         exportHint.textContent = mode === "v2_engine"
-          ? "Verified V2 engine exports ready (UTF-8 BOM CSV & XLSX, formula-injection protected):"
-          : "Synthetic demo exports ready (UTF-8 BOM CSV & XLSX, formula-injection protected):";
+          ? "Kết quả phân loại bằng AI thật đã sẵn sàng (CSV UTF-8 BOM & XLSX, đã bảo vệ chống công thức độc hại):"
+          : "Kết quả Chế độ thử nghiệm đã sẵn sàng (dữ liệu giả lập — không phải AI thật):";
         exportLinks.innerHTML = Object.entries(data.export_files).map(([key, name]) =>
-          `<a class="btn btn-secondary" href="/api/export/${encodeURIComponent(mode)}/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">Download ${escapeHtml(name)}</a>`
+          `<a class="btn btn-secondary" href="/api/export/${encodeURIComponent(mode)}/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">${escapeHtml(EXPORT_LABELS_VI[key] || ("Tải " + name))}</a>`
         ).join("");
       }
     }
@@ -1280,9 +1340,9 @@ INDEX_HTML = """<!doctype html>
       if (!currentDemoJobId) return;
       startEngineBtn.disabled = true;
       startBtn.disabled = true;
-      activeModeBadge.textContent = "REAL ENGINE · V2 (C04)";
+      activeModeBadge.textContent = "Phân loại bằng AI thật";
       activeModeBadge.classList.add("badge-real");
-      statusText.textContent = "Starting real V2 classification...";
+      statusText.textContent = "Đang khởi chạy Phân loại bằng AI thật...";
       const resp = await fetch("/api/engine/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1290,26 +1350,31 @@ INDEX_HTML = """<!doctype html>
       });
       const data = await resp.json();
       if (!resp.ok) {
-        statusText.textContent = data.error || "Engine unavailable.";
+        statusText.textContent = data.error || "Chưa thể khởi chạy hệ thống AI thật.";
         startBtn.disabled = false;
+        if (engineAvailable) startEngineBtn.disabled = false;
         return;
       }
       currentEngineJobId = data.job_id;
       updateDemoMetrics(data);
+      loadRecoveredJobs();
       enginePollTimer = setInterval(async () => {
         const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
         const d = await r.json();
         updateDemoMetrics(d);
         resumeEngineBtn.classList.toggle("hidden", d.state !== "INTERRUPTED");
-        if (["COMPLETED", "FAILED", "INTERRUPTED"].includes(d.state)) {
+        if (["COMPLETED", "FAILED", "INTERRUPTED", "UNKNOWN"].includes(d.state)) {
           clearInterval(enginePollTimer); enginePollTimer = null;
           startEngineBtn.disabled = false;
           startBtn.disabled = false;
+          loadRecoveredJobs();
           statusText.textContent = d.state === "COMPLETED"
-            ? `Completed (Real Engine) in ${Number(d.elapsed_seconds).toFixed(2)}s.`
+            ? `Hoàn tất Phân loại bằng AI thật trong ${Number(d.elapsed_seconds).toFixed(2)}s.`
             : d.state === "INTERRUPTED"
-              ? `Paused with verified partial results (${d.processed}/${d.row_count}). Click Resume Job to continue.`
-              : `Failed: ${d.error_message || "Engine error"}`;
+              ? `Phiên tạm dừng với kết quả một phần đã xác minh (${d.processed}/${d.row_count}). Nhấn Tiếp tục phiên để chạy phần còn lại.`
+              : d.state === "UNKNOWN"
+                ? `Trạng thái không xác định (UNKNOWN). Không gửi lại phiên mới; hãy nhấn Theo dõi để kiểm tra phiên cũ.`
+                : `Lỗi xử lý: ${d.error_message || "Lỗi hệ thống"}`;
         }
       }, 500);
     });
@@ -1318,34 +1383,41 @@ INDEX_HTML = """<!doctype html>
       if (!currentEngineJobId) return;
       resumeEngineBtn.classList.add("hidden");
       startEngineBtn.disabled = true;
-      statusText.textContent = "Resuming classification from verified checkpoint...";
+      statusText.textContent = "Đang tiếp tục phân loại từ checkpoint đã xác minh...";
       const resp = await fetch(`/api/engine/resume/${encodeURIComponent(currentEngineJobId)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({})
       });
-      if (resp.ok) {
-        updateDemoMetrics(await resp.json());
-        if (!enginePollTimer) {
-          enginePollTimer = setInterval(async () => {
-            const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
-            const d = await r.json();
-            updateDemoMetrics(d);
-            resumeEngineBtn.classList.toggle("hidden", d.state !== "INTERRUPTED");
-            if (["COMPLETED", "FAILED", "INTERRUPTED"].includes(d.state)) {
-              clearInterval(enginePollTimer); enginePollTimer = null;
-              startEngineBtn.disabled = false;
-              startBtn.disabled = false;
-            }
-          }, 500);
-        }
+      if (!resp.ok) {
+        const err = await resp.json();
+        statusText.textContent = err.error || "Không thể tiếp tục phiên.";
+        if (engineAvailable) startEngineBtn.disabled = false;
+        return;
+      }
+      updateDemoMetrics(await resp.json());
+      if (!enginePollTimer) {
+        enginePollTimer = setInterval(async () => {
+          const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
+          const d = await r.json();
+          updateDemoMetrics(d);
+          resumeEngineBtn.classList.toggle("hidden", d.state !== "INTERRUPTED");
+          if (["COMPLETED", "FAILED", "INTERRUPTED", "UNKNOWN"].includes(d.state)) {
+            clearInterval(enginePollTimer); enginePollTimer = null;
+            startEngineBtn.disabled = false;
+            startBtn.disabled = false;
+            loadRecoveredJobs();
+          }
+        }, 500);
       }
     });
 
     startBtn.addEventListener("click", async () => {
       if (!currentDemoJobId) return;
       startBtn.disabled = true;
-      statusText.textContent = "Running synthetic demo classification...";
+      activeModeBadge.textContent = "Chế độ thử nghiệm";
+      activeModeBadge.classList.remove("badge-real");
+      statusText.textContent = "Đang chạy thử nghiệm (dữ liệu giả lập)...";
       const resp = await fetch("/api/start-demo", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1360,27 +1432,27 @@ INDEX_HTML = """<!doctype html>
           clearInterval(demoPollTimer); demoPollTimer = null;
           startBtn.disabled = false;
           statusText.textContent = d.state === "COMPLETED"
-            ? `Completed (Demo Mode) in ${Number(d.elapsed_seconds).toFixed(2)}s.`
-            : `Failed: ${d.error_message}`;
+            ? `Hoàn tất Chế độ thử nghiệm trong ${Number(d.elapsed_seconds).toFixed(2)}s (kết quả giả lập).`
+            : `Lỗi xử lý: ${d.error_message}`;
         }
       }, 200);
     });
 
     function updateRemoteMetrics(data) {
       document.getElementById("c03Metrics").classList.remove("hidden");
-      document.getElementById("rState").textContent = data.state || "—";
+      document.getElementById("rState").textContent = formatStateVi(data.state);
       document.getElementById("rElapsed").textContent = `${Number(data.elapsed_seconds).toFixed(1)}s`;
       document.getElementById("rPer").textContent = data.counts.PER === null ? "—" : data.counts.PER;
       document.getElementById("rFix").textContent = data.counts.FIX === null ? "—" : data.counts.FIX;
       document.getElementById("rFail").textContent = data.counts.failed === null ? "—" : data.counts.failed;
-      const procText = data.processed === null ? "Pending verified artifact" : `${data.processed} / ${data.row_count} processed`;
-      document.getElementById("c03ProgressNote").textContent = `Attempt ${data.attempt} · ${procText} · ${data.mode_notice}`;
+      const procText = data.processed === null ? "Đang chờ artifact xác minh" : `Đã xử lý ${data.processed} / ${data.row_count}`;
+      document.getElementById("c03ProgressNote").textContent = `Lượt ${data.attempt} · ${procText}`;
       document.getElementById("c03ErrorBox").innerHTML = data.error_message
         ? `<div class="error-box">${escapeHtml(data.error_message)}</div>` : "";
       c03ResumeBtn.classList.toggle("hidden", data.state !== "PARTIAL");
       if (data.export_ready) {
         document.getElementById("c03ExportLinks").innerHTML = Object.entries(data.export_files).map(([key, name]) =>
-          `<a class="btn btn-secondary" href="/api/export/c03_remote/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">Download ${escapeHtml(name)}</a>`
+          `<a class="btn btn-secondary" href="/api/export/c03_remote/${encodeURIComponent(data.job_id)}/${encodeURIComponent(key)}" download="${escapeHtml(name)}">${escapeHtml(EXPORT_LABELS_VI[key] || ("Tải " + name))}</a>`
         ).join("");
       }
     }
@@ -1393,13 +1465,13 @@ INDEX_HTML = """<!doctype html>
       if (["COMPLETED", "FAILED", "CANCELLED"].includes(d.state) || d.error_message) {
         clearInterval(remotePollTimer); remotePollTimer = null;
         c03StartBtn.disabled = false;
-        document.getElementById("c03StatusText").textContent = `Remote job ended: ${d.state}`;
+        document.getElementById("c03StatusText").textContent = `Phiên C03 kết thúc: ${formatStateVi(d.state)}`;
       }
     }
 
     c03StartBtn.addEventListener("click", async () => {
       c03StartBtn.disabled = true;
-      document.getElementById("c03StatusText").textContent = "Submitting C03 job...";
+      document.getElementById("c03StatusText").textContent = "Đang gửi phiên kiểm thử C03...";
       const resp = await fetch("/api/remote/start-synthetic", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
