@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Mock HTTP/download outcomes using RFC 2606 .invalid URLs. Never make live network requests.",
+  "scenarios": [
+    {
+      "id": "DL-OK-RGB",
+      "url": "https://cdn.example.invalid/design/row0_family_no_face.png",
+      "http_status": 200,
+      "content_type": "image/png",
+      "artifact_key": "media_png_rgb",
+      "expected_outcome": "decoded_ok"
+    },
+    {
+      "id": "DL-OK-RGBA",
+      "url": "https://cdn.example.invalid/design/alpha_cutout.png",
+      "http_status": 200,
+      "content_type": "image/png",
+      "artifact_key": "media_png_rgba_alpha",
+      "expected_outcome": "decoded_rgb_white_bg",
+      "notes": "V1 Media cell 13/15 composites RGBA onto white RGB background."
+    },
+    {
+      "id": "DL-OK-PDF-2P",
+      "url": "https://cdn.example.invalid/design/doc_2p.pdf",
+      "http_status": 200,
+      "content_type": "application/pdf",
+      "artifact_key": "media_pdf_2pages",
+      "expected_outcome": "decoded_2_pages"
+    },
+    {
+      "id": "DL-OK-PDF-7P-CAP",
+      "url": "https://cdn.example.invalid/design/row4_multipage_7p.pdf",
+      "http_status": 200,
+      "content_type": "application/pdf",
+      "artifact_key": "media_pdf_7pages",
+      "expected_outcome": "decoded_truncated_5_pages",
+      "notes": "V1 Media cell 13/15 caps PDF rendering at first 5 pages."
+    },
+    {
+      "id": "DL-ERR-401",
+      "url": "https://cdn.example.invalid/design/auth_required.png",
+      "http_status": 401,
+      "error_code": "HTTP_401",
+      "expected_outcome": "download_failed"
+    },
+    {
+      "id": "DL-ERR-403",
+      "url": "https://cdn.example.invalid/design/row5_403.png",
+      "http_status": 403,
+      "error_code": "HTTP_403",
+      "expected_outcome": "download_failed"
+    },
+    {
+      "id": "DL-ERR-404",
+      "url": "https://cdn.example.invalid/thumb/row5_404.png",
+      "http_status": 404,
+      "error_code": "HTTP_404",
+      "expected_outcome": "download_failed"
+    },
+    {
+      "id": "DL-ERR-TIMEOUT",
+      "url": "https://cdn.example.invalid/design/row5_timeout.png",
+      "http_status": null,
+      "error_code": "CONNECT_TIMEOUT",
+      "expected_outcome": "download_failed",
+      "notes": "Simulates 3 retries exhausted under 10s/35s timeouts (V1 cell 13/15)."
+    },
+    {
+      "id": "DL-ERR-TOO-LARGE-30MIB",
+      "url": "https://cdn.example.invalid/design/huge_35mib.png",
+      "http_status": 200,
+      "declared_content_length_bytes": 36700160,
+      "error_code": "SIZE_LIMIT_EXCEEDED",
+      "expected_outcome": "download_failed",
+      "notes": "Exceeds V1 30 MiB cap (cell 13/15); also mirrors historical >140MB failure group."
+    },
+    {
+      "id": "DL-ERR-NON-HTTP",
+      "url": "ftp://cdn.example.invalid/design/non_http.png",
+      "http_status": null,
+      "error_code": "NON_HTTP_SCHEME",
+      "expected_outcome": "download_failed"
+    },
+    {
+      "id": "DL-ERR-CORRUPT",
+      "url": "https://cdn.example.invalid/design/corrupt.png",
+      "http_status": 200,
+      "content_type": "image/png",
+      "artifact_key": "media_corrupt_png",
+      "error_code": "DECODE_ERROR",
+      "expected_outcome": "decode_failed"
+    },
+    {
+      "id": "DL-ERR-NOT-MEDIA",
+      "url": "https://cdn.example.invalid/design/html_error.png",
+      "http_status": 200,
+      "content_type": "text/html",
+      "artifact_key": "media_not_media",
+      "error_code": "NOT_MEDIA",
+      "expected_outcome": "decode_failed"
+    },
+    {
+      "id": "DL-ERR-PIXEL-LIMIT",
+      "url": "https://cdn.example.invalid/design/decompression_bomb.png",
+      "http_status": 200,
+      "content_type": "image/png",
+      "simulated_dimensions": [30000, 30000],
+      "error_code": "PIXEL_LIMIT_EXCEEDED",
+      "expected_outcome": "decode_failed",
+      "notes": "Mirrors historical non-JPEG pixel limit failure group."
+    }
+  ]
+}
