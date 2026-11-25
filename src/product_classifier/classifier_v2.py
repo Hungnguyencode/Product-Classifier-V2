@@ -1,0 +1,137 @@
+"""Two independent caches and V2 classification with technical error isolation."""
+
+import time
+from collections import OrderedDict
+from concurrent.futures import Future
+from threading import Lock
+
+from .classifier import image_key
+from .policy_v2 import context, parse_assessment
+
+
+class BoundedCache:
+    """Bound stored entries and coalesce simultaneous work for the same key."""
+
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self._values = OrderedDict()
+        self._pending = {}
+        self._lock = Lock()
+
+    def resolve(self, key, compute, cache_if):
+        if self.capacity == 0:
+            return compute()
+        with self._lock:
+            if key in self._values:
+                self._values.move_to_end(key)
+                return self._values[key]
+            current = self._pending.get(key)
+            if current is None:
+                current = self._pending[key] = Future()
+                own = True
+            else:
+                own = False
+        if not own:
+            value = current.result()
+            return value if cache_if(value) else compute()
+        try:
+            value = compute()
+            with self._lock:
+                if cache_if(value):
+                    self._values[key] = value
+                    if len(self._values) > self.capacity:
+                        self._values.popitem(last=False)
+            current.set_result(value)
+            return value
+        except BaseException as exc:
+            current.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                del self._pending[key]
+
+
+class ClassifierV2:
+    def __init__(self, helpers, *, feature_cache_size=256, classification_cache_size=256):
+        self.ocr, self.face, self.clip = helpers
+        self.features = BoundedCache(feature_cache_size)
+        self.classifications = BoundedCache(classification_cache_size)
+        self._helper_lock = Lock()
+
+    def _image_features(self, image):
+        # A shared YuNet mutates its input size. Keep shared helper sessions serialized.
+        with self._helper_lock:
+            ocr = self.ocr.read(image)
+            faces = self.face.count(image)
+            _, clip, margin = self.clip.score(image)
+        errors = []
+        if ocr.startswith("[OCR_ERROR]"):
+            errors.append("OCR_ERROR")
+            ocr = ""
+        if faces == -1:
+            errors.append("FACE_ERROR")
+        if clip.startswith("error:") or clip == "unavailable":
+            errors.append("CLIP_ERROR")
+            clip = "unavailable"
+        return ocr, faces, clip, margin, tuple(errors)
+
+    @staticmethod
+    def _infer(qwen, image, model_context):
+        try:
+            raw = qwen.generate(image, model_context, image_limit=768)
+        except qwen.oom_error:
+            qwen.empty_cache()
+            try:
+                raw = qwen.generate(image, model_context, image_limit=512)
+            except Exception:
+                return None, ("QWEN_RETRY_ERROR",)
+            # A recovered OOM used a different image resolution. Do not memoize it.
+            parsed = parse_assessment(raw)
+            return parsed, ("QWEN_OOM_RECOVERED",) if parsed else ("QWEN_OOM", "QWEN_INVALID_OUTPUT")
+        except Exception:
+            return None, ("QWEN_ERROR",)
+        parsed = parse_assessment(raw)
+        return parsed, () if parsed else ("QWEN_INVALID_OUTPUT",)
+
+    def classify(self, index, row, loaded, qwen):
+        errors = ["MEDIA_ERROR"] if loaded["errors"] else []
+        chosen = None
+        chosen_source = "none"
+        review = False
+        metrics = {"features_seconds": 0.0, "inference_seconds": 0.0}
+        for artwork in loaded["artworks"]:
+            image, source = artwork["image"], artwork["source"]
+            key = image_key(image)
+            tick = time.perf_counter()
+            ocr, faces, clip, margin, helper_errors = self.features.resolve(
+                key, lambda: self._image_features(image), lambda entry: not entry[-1],
+            )
+            metrics["features_seconds"] += time.perf_counter() - tick
+            errors.extend(helper_errors)
+            model_context = context(row, source, ocr, faces, clip, margin)
+            tick = time.perf_counter()
+            # This cache is scoped to the immutable policy and model config of a single run.
+            candidate, model_errors = self.classifications.resolve(
+                (key, model_context), lambda: self._infer(qwen, image, model_context),
+                lambda entry: not helper_errors and not entry[1],
+            )
+            metrics["inference_seconds"] += time.perf_counter() - tick
+            errors.extend(model_errors)
+            if candidate is None:
+                continue
+            review = review or candidate.needs_review
+            if chosen is None or candidate.classification == "PER":
+                chosen, chosen_source = candidate, source
+            if candidate.classification == "PER":
+                break
+        if chosen is None:
+            errors.append("NO_VALID_INFERENCE" if loaded["artworks"] else "NO_DECODABLE_MEDIA")
+        result = {
+            "row_index": index, "status": "completed" if chosen else "failed",
+            "classification": chosen.classification if chosen else None,
+            "confidence": chosen.confidence if chosen else None,
+            "needs_review": chosen is None or review or bool(errors),
+            "reason": ", ".join(chosen.evidence) if chosen and chosen.evidence else "",
+            "source_used": chosen_source, "errors": list(dict.fromkeys(errors)),
+        }
+        return result, metrics
