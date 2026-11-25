@@ -1022,3 +1022,46 @@ def test_a05_vietnamese_ui_localization_and_c03_collapsed(tmp_path: Path) -> Non
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a06_vietnamese_error_guidance_and_responsive_status_ui(tmp_path: Path) -> None:
+    """Verify A06 Vietnamese error guidance (auth, quota, admin setup, media host),
+    responsive narrow-screen status CSS, and collapsed admin diagnostics.
+    """
+    from product_classifier.ui_backend import humanize_error_vi
+
+    assert "xác thực kaggle" in humanize_error_vi("Kaggle CLI request failed (401 unauthorized)").lower()
+    assert "hạn mức gpu" in humanize_error_vi("GPU quota limit exceeded (429)").lower()
+    assert "cấu hình quản trị viên" in humanize_error_vi("Production classification backend (C05) is not connected").lower()
+    assert "tên miền https" in humanize_error_vi("Row 0 contains an invalid or unapproved media URL").lower()
+    assert "gửi trùng" in humanize_error_vi("Duplicate submission blocked: existing job active").lower()
+    assert "unknown" in humanize_error_vi("Remote status is UNKNOWN. Do not resubmit.").lower()
+
+    app = LocalUIApp(tmp_path / "work_a06")
+    server = create_server(app, host="127.0.0.1", port=0)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"{base_url}/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+
+        # Responsive narrow-screen status wrapping fix + collapsed technical diagnostics
+        assert "repeat(auto-fit, minmax(145px, 1fr))" in html
+        assert "@media (max-width: 680px)" in html
+        assert "metric-status" in html
+        assert "adminDiagLog" in html
+        assert "Chưa có số dòng xác minh" in html
+
+        # 503 error includes understandable Vietnamese guidance alongside raw error
+        artifacts = generate_all(tmp_path / "fx")
+        csv_path = tmp_path / "fx" / artifacts["input_csv_semicolon_bom"]["rel_path"]
+        _, upload = _post_json(
+            f"{base_url}/api/validate",
+            {"filename": "valid.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
+        )
+        status, err = _post_json(f"{base_url}/api/engine/start", {"upload_job_id": upload["job_id"]})
+        assert status == 503
+        assert "cấu hình quản trị viên" in err.get("user_message_vi", "").lower()
+    finally:
+        server.shutdown()
+        server.server_close()

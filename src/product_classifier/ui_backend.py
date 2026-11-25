@@ -32,6 +32,44 @@ ACTIVE_OR_UNKNOWN_REMOTE_STATES = frozenset(
     {"SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN", "OUTPUT_READY"}
 )
 
+
+def humanize_error_vi(error_text: str | None) -> str:
+    """Translate technical backend/auth/quota errors into clear Vietnamese guidance for employees."""
+    if not error_text:
+        return ""
+    low = error_text.lower()
+    if any(tok in low for tok in ("401", "403", "unauthorized", "account access", "kaggle cli", "credential", "token", "auth")):
+        return (
+            "Xác thực Kaggle đã hết hạn hoặc chưa được cấu hình. "
+            "Vui lòng liên hệ quản trị viên kiểm tra tệp kaggle.json và trạng thái tài khoản Kaggle."
+        )
+    if any(tok in low for tok in ("quota", "gpu", "rate limit", "429", "limit exceeded", "accelerator")):
+        return (
+            "Hạn mức GPU Kaggle hiện không khả dụng hoặc đã hết quota tuần. "
+            "Vui lòng thử lại sau hoặc báo quản trị viên kiểm tra hạn mức tài khoản."
+        )
+    if any(tok in low for tok in ("not authorized", "not connected", "provider_permitted", "data_approval", "provider and data authorization")):
+        return (
+            "Hệ thống AI thật chưa hoàn tất cấu hình quản trị viên (chủ sở hữu Kaggle, phê duyệt nhà cung cấp, "
+            "phê duyệt dữ liệu hoặc danh sách tên miền ảnh). Vui lòng liên hệ quản trị viên."
+        )
+    if "unapproved media url" in low:
+        return (
+            "Tệp sản phẩm chứa đường dẫn ảnh không thuộc danh sách tên miền HTTPS đã được phê duyệt. "
+            "Vui lòng kiểm tra lại cột designs/thumbnail hoặc liên hệ quản trị viên."
+        )
+    if "duplicate submission blocked" in low:
+        return (
+            "Đang có một phiên phân loại chưa kết thúc hoặc chưa rõ trạng thái. "
+            "Vui lòng theo dõi phiên hiện có thay vì gửi trùng."
+        )
+    if "unknown" in low and "do not resubmit" in low:
+        return (
+            "Tạm mất kết nối khi kiểm tra trạng thái từ xa (UNKNOWN). "
+            "Không gửi lại phiên mới; vui lòng nhấn Theo dõi để kiểm tra lại phiên cũ."
+        )
+    return "Đã xảy ra lỗi kỹ thuật khi xử lý phiên. Vui lòng mở mục Quản trị viên để xem chi tiết chẩn đoán."
+
 _ROOT_LOCKS_GUARD = threading.Lock()
 _ROOT_LOCKS: dict[Path, threading.Lock] = {}
 

@@ -51,6 +51,7 @@ from .ui_backend import (
     default_prepare_synthetic,
     export_c03_synthetic_results,
     export_c04_engine_results,
+    humanize_error_vi,
 )
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -277,6 +278,7 @@ class EngineManagedJob:
             if isinstance(counts, dict)
             else {"PER": None, "FIX": None, "failed": None}
         )
+        raw_error = self.error_message or self.status_snapshot.get("error")
         return {
             "job_id": self.job_id,
             "engine_job_id": self.engine_job_id,
@@ -288,13 +290,15 @@ class EngineManagedJob:
             "state": self.status_snapshot.get("state", "STARTING"),
             "remote_state": self.status_snapshot.get("remote_state"),
             "attempt": self.status_snapshot.get("attempt"),
+            "remote_ref": self.status_snapshot.get("remote_ref"),
             "processed": self.status_snapshot.get("processed"),
             "pending": self.status_snapshot.get("pending"),
             "counts": safe_counts,
             "devices": self.status_snapshot.get("devices"),
             "setup_seconds": self.status_snapshot.get("setup_seconds"),
             "elapsed_seconds": self.elapsed_seconds(),
-            "error_message": self.error_message or self.status_snapshot.get("error"),
+            "error_message": raw_error,
+            "user_message_vi": humanize_error_vi(raw_error),
             "export_ready": self.export_summary is not None,
             "is_partial_export": (
                 self.export_summary.is_partial if self.export_summary is not None else False
@@ -984,13 +988,19 @@ INDEX_HTML = """<!doctype html>
     .btn-secondary { background: #fff; color: var(--text); border-color: var(--border); }
     .btn-secondary:hover:not(:disabled) { background: #f3f4f6; }
     .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
-    .metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 14px 0; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; margin: 14px 0; }
     .metric {
       border: 1px solid var(--border); border-radius: 8px; padding: 10px 10px; text-align: center;
-      background: #fafbfc;
+      background: #fafbfc; min-width: 0;
     }
     .metric .label { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
-    .metric .val { font-size: 1.15rem; font-weight: 700; margin-top: 3px; word-break: break-word; }
+    .metric .val { font-size: 1.15rem; font-weight: 700; margin-top: 3px; overflow-wrap: anywhere; line-height: 1.3; }
+    .state-code { display: block; font-size: 0.72rem; font-weight: 600; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 2px; }
+    @media (max-width: 680px) {
+      header { flex-direction: column; align-items: flex-start; }
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+      .metric-status { grid-column: 1 / -1; }
+    }
     .val.per { color: var(--per); } .val.fix { color: var(--fix); } .val.fail { color: var(--fail); }
     .error-box {
       background: #ffebe9; border: 1px solid #ff8182; color: #82071e;
@@ -1043,13 +1053,14 @@ INDEX_HTML = """<!doctype html>
         <span id="statusText" style="color:var(--muted); font-size:0.92rem;">Đang chờ tệp đầu vào hợp lệ.</span>
       </div>
       <div class="metrics">
-        <div class="metric"><div class="label">Trạng thái</div><div id="mState" class="val">—</div></div>
+        <div class="metric metric-status"><div class="label">Trạng thái</div><div id="mState" class="val">—</div></div>
         <div class="metric"><div class="label">Thời gian chạy</div><div id="mElapsed" class="val">0.0s</div></div>
         <div class="metric"><div class="label">Cá nhân hóa (PER)</div><div id="mPer" class="val per">0</div></div>
         <div class="metric"><div class="label">Cố định (FIX)</div><div id="mFix" class="val fix">0</div></div>
         <div class="metric"><div class="label">Lỗi xử lý (FAILED)</div><div id="mFail" class="val fail">0</div></div>
       </div>
       <div id="progressNote" style="font-size:0.86rem; color:var(--muted);"></div>
+      <div id="engineErrorBox"></div>
       <div id="recoveredJobsBox" class="hidden" style="margin-top:14px; border-top:1px solid var(--border); padding-top:12px;">
         <div style="font-size:0.88rem; font-weight:600; margin-bottom:4px;">Các phiên phân loại đã lưu / khôi phục trên máy</div>
         <div style="font-size:0.82rem; color:var(--muted); margin-bottom:6px;">
@@ -1090,6 +1101,10 @@ INDEX_HTML = """<!doctype html>
         <div id="c03ProgressNote" style="font-size:0.86rem; color:var(--muted);"></div>
         <div id="c03ErrorBox"></div>
         <div id="c03ExportLinks" class="exports"></div>
+        <div style="margin-top:14px; border-top:1px solid var(--border); padding-top:10px;">
+          <strong style="font-size:0.84rem; color:var(--muted);">Chẩn đoán kỹ thuật (chỉ dành cho Quản trị viên)</strong>
+          <pre id="adminDiagLog" style="background:#f6f8fa;border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:0.78rem;overflow-x:auto;margin:6px 0 0;">Chưa có thông tin chẩn đoán.</pre>
+        </div>
       </div>
     </details>
   </div>
@@ -1146,11 +1161,16 @@ INDEX_HTML = """<!doctype html>
       "combined_xlsx": "Tải Combined.xlsx (Tổng hợp Excel)"
     };
 
-    function formatStateVi(state, remoteState) {
+    function formatStateHtml(state, remoteState) {
       if (!state) return "—";
       const vi = STATE_LABELS_VI[state] || state;
       const code = remoteState && remoteState !== state ? `${state} / ${remoteState}` : state;
-      return `${vi} (${code})`;
+      return `${escapeHtml(vi)}<span class="state-code">${escapeHtml(code)}</span>`;
+    }
+
+    function updateAdminDiag(info) {
+      const el = document.getElementById("adminDiagLog");
+      if (el) el.textContent = JSON.stringify(info, null, 2);
     }
 
     browseBtn.addEventListener("click", () => fileInput.click());
@@ -1317,15 +1337,42 @@ INDEX_HTML = """<!doctype html>
       previewContainer.innerHTML = html;
     }
 
+    function formatStateVi(state, remoteState) {
+      if (!state) return "—";
+      const vi = STATE_LABELS_VI[state] || state;
+      const code = remoteState && remoteState !== state ? `${state} / ${remoteState}` : state;
+      return `${vi} (${code})`;
+    }
+
     function updateDemoMetrics(data) {
       const mode = data.mode || "demo";
-      document.getElementById("mState").textContent = formatStateVi(data.state, data.remote_state);
+      document.getElementById("mState").innerHTML = formatStateHtml(data.state, data.remote_state);
       document.getElementById("mElapsed").textContent = `${Number(data.elapsed_seconds).toFixed(1)}s`;
       document.getElementById("mPer").textContent = data.counts.PER === null ? "—" : data.counts.PER;
       document.getElementById("mFix").textContent = data.counts.FIX === null ? "—" : data.counts.FIX;
       document.getElementById("mFail").textContent = data.counts.failed === null ? "—" : data.counts.failed;
-      const proc = data.processed === null ? "Đang chờ xác minh" : `${data.processed} / ${data.row_count} sản phẩm`;
+      const proc = data.processed === null
+        ? "Chưa có số dòng xác minh (chờ kết quả từ hệ thống từ xa)"
+        : `${data.processed} / ${data.row_count} sản phẩm đã xác minh`;
       document.getElementById("progressNote").textContent = `Tiến độ: ${proc} · ${data.mode_notice}`;
+      const errBox = document.getElementById("engineErrorBox");
+      if (errBox) {
+        const msg = data.user_message_vi || data.error_message || "";
+        errBox.innerHTML = msg ? `<div class="error-box">${escapeHtml(msg)}</div>` : "";
+      }
+      if (mode === "v2_engine") {
+        updateAdminDiag({
+          job_id: data.job_id,
+          state: data.state,
+          remote_state: data.remote_state,
+          attempt: data.attempt,
+          remote_ref: data.remote_ref,
+          devices: data.devices,
+          processed: data.processed,
+          row_count: data.row_count,
+          raw_error: data.error_message || null
+        });
+      }
       if (data.export_ready) {
         exportHint.textContent = mode === "v2_engine"
           ? "Kết quả phân loại bằng AI thật đã sẵn sàng (CSV UTF-8 BOM & XLSX, đã bảo vệ chống công thức độc hại):"
@@ -1687,10 +1734,11 @@ def create_server(
                         if "duplicate submission blocked" in msg.lower()
                         else HTTPStatus.SERVICE_UNAVAILABLE
                     )
-                    self._send_json(code, {"error": msg})
+                    self._send_json(code, {"error": msg, "user_message_vi": humanize_error_vi(msg)})
                     return
                 except (KeyError, ResultValidationError, ValueError) as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    msg = str(exc)
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": msg, "user_message_vi": humanize_error_vi(msg)})
                     return
                 self._send_json(HTTPStatus.OK, managed.to_dict())
                 return
@@ -1725,10 +1773,11 @@ def create_server(
                         if "duplicate submission blocked" in msg.lower()
                         else HTTPStatus.SERVICE_UNAVAILABLE
                     )
-                    self._send_json(code, {"error": msg})
+                    self._send_json(code, {"error": msg, "user_message_vi": humanize_error_vi(msg)})
                     return
                 except (KeyError, ResultValidationError, ValueError) as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    msg = str(exc)
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": msg, "user_message_vi": humanize_error_vi(msg)})
                     return
                 self._send_json(HTTPStatus.OK, managed.to_dict())
                 return
