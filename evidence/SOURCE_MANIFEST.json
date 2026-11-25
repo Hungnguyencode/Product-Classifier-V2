@@ -1,0 +1,47 @@
+[
+  {
+    "filename": "download",
+    "bytes": 643027,
+    "sha256": "6d3c4b5879f19c8e663ea04057ba2724890ebcd580af4f6dc97369e839bb4660"
+  },
+  {
+    "filename": "final_failed.csv",
+    "bytes": 276683,
+    "sha256": "9dfb3672372526f66220b11563edceb9157d1cb88a22b0ec09f92747391a78ab"
+  },
+  {
+    "filename": "final_fixed.csv",
+    "bytes": 2111807,
+    "sha256": "7cdcfbcc10ddabe72c0544970509844c53560ca9a1ee8c261d773ae2c0617ad0"
+  },
+  {
+    "filename": "final_personalized.csv",
+    "bytes": 260707,
+    "sha256": "4670ad35fd8182fa2c5188a3159ac53334f7bc7ea69ff6657cf7c99ef2a0d9e8"
+  },
+  {
+    "filename": "FN_78_AI_FIX_Human_PER_review (1).xlsx",
+    "bytes": 17389,
+    "sha256": "6847374972febe0e4241b61c6f0558f3e91d6202381ad93b2917f8230d9d8d16"
+  },
+  {
+    "filename": "merged_designs_02-11-26.csv",
+    "bytes": 1361771,
+    "sha256": "60c7de98789413a5ac69a20ecfe78ba0c22682fa31a36bc723ad45865309f4fe"
+  },
+  {
+    "filename": "Product_Classifier_Benchmark_600_Design_Sat_Human_Label.xlsx",
+    "bytes": 149330,
+    "sha256": "ad727444b045a4f5173ad2309bfb9f5b758bf0ea52c4efc9e987451cfc84bf93"
+  },
+  {
+    "filename": "Product_Classifier_Kaggle_Qwen35_Multivision_FIXED.ipynb",
+    "bytes": 488779,
+    "sha256": "50608c830222302744e91206a0eeb13f8ea8cfa748cac29c923b99f32f5108dd"
+  },
+  {
+    "filename": "Product_Classifier_Kaggle_RESUME_4015_DETAILED_LOG.ipynb",
+    "bytes": 1770651,
+    "sha256": "19da24af95eee22be030aa95e48d818a3520b424bdcd009faf84b7be347b01b0"
+  }
+]
