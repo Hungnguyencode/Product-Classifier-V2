@@ -337,6 +337,7 @@ class LocalUIApp:
         self._demo_jobs: dict[str, LocalDemoJob] = {}
         self._engine_jobs: dict[str, EngineManagedJob] = {}
         self._remote_jobs: dict[str, RemoteManagedJob] = {}
+        self.recover_persisted_jobs()
 
     # --- Demo Mode workflow (explicitly separated from real backend) ---
 
@@ -410,7 +411,142 @@ class LocalUIApp:
                 job.error_message = str(exc)
                 job.finished_at = time.monotonic()
 
-    # --- Real V2 Classification Engine workflow (injectable C04 / future C05 adapter) ---
+    # --- Real V2 Classification Engine workflow (injectable C04 / C05 adapter + disk recovery) ---
+
+    def _current_export_fingerprint(self, job_id: str, snap: dict[str, Any]) -> dict[str, Any]:
+        engine = self._classification_engine
+        if engine is not None and hasattr(engine, "get_verified_artifact_fingerprint"):
+            fp = engine.get_verified_artifact_fingerprint(job_id)  # type: ignore[attr-defined]
+            if fp is not None:
+                return fp
+        return {
+            "job_id": job_id,
+            "attempt": snap.get("attempt", 0),
+            "remote_state": snap.get("remote_state") or snap.get("state"),
+            "processed": snap.get("processed"),
+            "pending": snap.get("pending"),
+            "archive_sha256": "",
+        }
+
+    def _write_export_manifest(self, export_dir: Path, fingerprint: dict[str, Any]) -> None:
+        manifest_path = export_dir / ".export_manifest.json"
+        tmp = export_dir / ".export_manifest.json.tmp"
+        tmp.write_text(json.dumps(fingerprint, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        tmp.replace(manifest_path)
+
+    def _export_manifest_matches(self, export_dir: Path, expected_fp: dict[str, Any]) -> bool:
+        manifest_path = export_dir / ".export_manifest.json"
+        if not manifest_path.is_file():
+            return False
+        try:
+            stored = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return stored == expected_fp
+
+    def _hydrate_recovered_export(
+        self,
+        job_id: str,
+        job_dir: Path,
+        rows: list[dict[str, str]],
+        snap: dict[str, Any],
+    ) -> ExportSummary | None:
+        state = snap.get("state")
+        if state not in ("COMPLETED", "INTERRUPTED"):
+            return None
+        export_dir = job_dir / "exports"
+        expected_files = {k: export_dir / name for k, name in EXPORT_KEY_TO_FILENAME.items()}
+        expected_fp = self._current_export_fingerprint(job_id, snap)
+        processed = snap.get("processed")
+        pending = snap.get("pending")
+        counts = snap.get("counts") or {}
+
+        # Reuse existing export files ONLY if manifest matches current verified artifact identity
+        if (
+            all(p.is_file() for p in expected_files.values())
+            and self._export_manifest_matches(export_dir, expected_fp)
+            and isinstance(processed, int)
+            and isinstance(pending, int)
+        ):
+            return ExportSummary(
+                files=expected_files,
+                total_input=len(rows),
+                processed=processed,
+                pending=pending,
+                personalized=int(counts.get("PER") or 0),
+                fixed=int(counts.get("FIX") or 0),
+                failed=int(counts.get("failed") or 0),
+                is_partial=(state == "INTERRUPTED"),
+            )
+
+        # Otherwise regenerate exports from current verified results (never serve stale partial files)
+        if self._classification_engine is None:
+            return None
+        try:
+            res_rows = self._classification_engine.results(job_id)
+            if not res_rows:
+                return None
+            summary = export_c04_engine_results(
+                rows,
+                res_rows,
+                export_dir,
+                allow_partial=(state == "INTERRUPTED"),
+            )
+            self._write_export_manifest(export_dir, expected_fp)
+            return summary
+        except Exception:
+            return None
+
+    def recover_persisted_jobs(self) -> list[dict[str, Any]]:
+        """Discover and re-hydrate persisted C05 jobs from disk (zero network)."""
+        engine = self._classification_engine
+        if engine is None or not hasattr(engine, "discover_jobs"):
+            return []
+        recovered_list: list[dict[str, Any]] = []
+        for entry in engine.discover_jobs():
+            jid = str(entry["job_id"])
+            with self._lock:
+                existing = self._engine_jobs.get(jid)
+            if existing is not None:
+                recovered_list.append(existing.to_dict())
+                continue
+
+            job_dir = Path(entry["job_dir"])
+            snap = dict(entry["status"])
+            filename = str(entry.get("filename") or job_dir.name)
+            try:
+                rows = engine.load_input_rows(jid)
+            except Exception:
+                rows = []
+
+            loaded = LoadedInput(
+                source_path=job_dir / "input.json",
+                input_sha256="",
+                format="c05_persisted",
+                rows=rows,
+            )
+            exp = self._hydrate_recovered_export(jid, job_dir, rows, snap) if rows else None
+            managed = EngineManagedJob(
+                job_id=jid,
+                engine_job_id=jid,
+                filename=filename,
+                loaded=loaded,
+                job_dir=job_dir,
+                status_snapshot=snap,
+                export_summary=exp,
+                active=False,
+            )
+            with self._lock:
+                self._engine_jobs[jid] = managed
+            recovered_list.append(managed.to_dict())
+        return recovered_list
+
+    def list_engine_jobs(self) -> list[dict[str, Any]]:
+        self.recover_persisted_jobs()
+        with self._lock:
+            jobs = list(self._engine_jobs.values())
+        jobs.sort(key=lambda j: str(j.status_snapshot.get("created_at") or ""), reverse=True)
+        return [j.to_dict() for j in jobs]
 
     def start_engine_job(
         self,
@@ -419,18 +555,34 @@ class LocalUIApp:
         max_rows: int | None = None,
         auto_resume: bool | None = None,
     ) -> EngineManagedJob:
-        """Run real classification on a validated CSV/XLSX upload via injected C04 engine."""
+        """Run real classification on a validated CSV/XLSX upload via injected C04/C05 engine."""
         if self._classification_engine is None:
             raise RuntimeError(
                 "Production classification backend (C05) is not connected yet. "
                 "Use Demo Mode or configure an approved C04/C05 classification backend."
             )
         upload = self.get_demo_job(upload_job_id)
-        engine_job_id = self._classification_engine.start(upload.loaded.rows, max_rows=max_rows)
-        initial_snap = self._classification_engine.status(engine_job_id)
-        managed_id = uuid.uuid4().hex[:12]
-        managed_dir = self.work_dir / f"engine_{managed_id}"
-        managed_dir.mkdir(parents=True, exist_ok=True)
+
+        # Pass filename if adapter supports persisting UI metadata alongside C05 job_dir
+        try:
+            engine_job_id = self._classification_engine.start(
+                upload.loaded.rows, max_rows=max_rows, filename=upload.filename
+            )  # type: ignore[call-arg]
+        except TypeError:
+            engine_job_id = self._classification_engine.start(upload.loaded.rows, max_rows=max_rows)
+
+        if hasattr(self._classification_engine, "local_status"):
+            initial_snap = self._classification_engine.local_status(engine_job_id)  # type: ignore[attr-defined]
+        else:
+            initial_snap = self._classification_engine.status(engine_job_id)
+
+        if hasattr(self._classification_engine, "get_job_dir"):
+            managed_id = engine_job_id
+            managed_dir = Path(self._classification_engine.get_job_dir(engine_job_id))  # type: ignore[attr-defined]
+        else:
+            managed_id = uuid.uuid4().hex[:12]
+            managed_dir = self.work_dir / f"engine_{managed_id}"
+            managed_dir.mkdir(parents=True, exist_ok=True)
 
         managed = EngineManagedJob(
             job_id=managed_id,
@@ -457,29 +609,81 @@ class LocalUIApp:
         if not SAFE_JOB_ID_RE.fullmatch(job_id):
             raise KeyError("Invalid engine job_id format.")
         with self._lock:
+            if job_id in self._engine_jobs:
+                return self._engine_jobs[job_id]
+        self.recover_persisted_jobs()
+        with self._lock:
             if job_id not in self._engine_jobs:
                 raise KeyError(f"Unknown engine job_id: {job_id}")
             return self._engine_jobs[job_id]
 
-    def resume_engine_job(self, job_id: str, *, max_rows: int | None = None) -> EngineManagedJob:
+    def monitor_engine_job(
+        self,
+        job_id: str,
+        *,
+        auto_resume: bool | None = None,
+    ) -> EngineManagedJob:
+        """Continue monitoring an existing/recovered job without submitting a duplicate attempt."""
         if self._classification_engine is None:
             raise RuntimeError("Classification backend is not connected.")
         managed = self.get_engine_job(job_id)
         with self._lock:
             if managed.active:
                 return managed
-            if managed.status_snapshot.get("state") != "INTERRUPTED":
+            cur_state = managed.status_snapshot.get("state")
+            if cur_state in ("COMPLETED", "FAILED"):
+                return managed
+            managed.active = True
+            managed.finished_at = None
+            managed.error_message = None
+
+        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
+        threading.Thread(
+            target=self._run_engine_lifecycle,
+            args=(managed, None, should_auto_resume),
+            daemon=True,
+        ).start()
+        return managed
+
+    def resume_engine_job(
+        self,
+        job_id: str,
+        *,
+        max_rows: int | None = None,
+        auto_resume: bool | None = None,
+    ) -> EngineManagedJob:
+        if self._classification_engine is None:
+            raise RuntimeError("Classification backend is not connected.")
+        managed = self.get_engine_job(job_id)
+        with self._lock:
+            if managed.active:
+                raise RuntimeError(
+                    f"Duplicate submission blocked: job {job_id} is currently active. Monitor it instead."
+                )
+            cur_state = managed.status_snapshot.get("state")
+            if cur_state in ("STARTING", "RUNNING", "UNKNOWN"):
+                raise RuntimeError(
+                    f"Duplicate submission blocked: job {job_id} is {cur_state}. Monitor existing attempt first."
+                )
+            if cur_state != "INTERRUPTED":
                 raise ResultValidationError(
-                    f"Only INTERRUPTED jobs can be resumed (current state: {managed.status_snapshot.get('state')})."
+                    f"Only INTERRUPTED/PARTIAL jobs can be resumed (current state: {cur_state})."
                 )
             managed.active = True
             managed.finished_at = None
             managed.error_message = None
 
-        self._classification_engine.resume(managed.engine_job_id, max_rows=max_rows)
+        try:
+            self._classification_engine.resume(managed.engine_job_id, max_rows=max_rows)
+        except Exception:
+            with self._lock:
+                managed.active = False
+            raise
+
+        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
         threading.Thread(
             target=self._run_engine_lifecycle,
-            args=(managed, max_rows, self.admin_config.auto_resume),
+            args=(managed, max_rows, should_auto_resume),
             daemon=True,
         ).start()
         return managed
@@ -504,18 +708,26 @@ class LocalUIApp:
                     time.sleep(self.engine_poll_interval)
                     continue
 
+                if state == "UNKNOWN":
+                    # Stop honestly without fabricating progress or auto-resubmitting
+                    with self._lock:
+                        managed.status_snapshot = snap
+                    break
+
                 if state == "INTERRUPTED":
                     partial_rows = engine.results(managed.engine_job_id)
-                    exp = (
-                        export_c04_engine_results(
+                    exp = None
+                    if partial_rows:
+                        exp = export_c04_engine_results(
                             managed.loaded.rows,
                             partial_rows,
                             managed.job_dir / "exports",
                             allow_partial=True,
                         )
-                        if partial_rows
-                        else None
-                    )
+                        self._write_export_manifest(
+                            managed.job_dir / "exports",
+                            self._current_export_fingerprint(managed.engine_job_id, snap),
+                        )
                     with self._lock:
                         managed.status_snapshot = snap
                         if exp is not None:
@@ -533,6 +745,10 @@ class LocalUIApp:
                         final_rows,
                         managed.job_dir / "exports",
                         allow_partial=False,
+                    )
+                    self._write_export_manifest(
+                        managed.job_dir / "exports",
+                        self._current_export_fingerprint(managed.engine_job_id, snap),
                     )
                     with self._lock:
                         managed.export_summary = exp
@@ -832,6 +1048,10 @@ INDEX_HTML = """<!doctype html>
         <div class="metric"><div class="label">Failed</div><div id="mFail" class="val fail">0</div></div>
       </div>
       <div id="progressNote" style="font-size:0.86rem; color:var(--muted);"></div>
+      <div id="recoveredJobsBox" class="hidden" style="margin-top:14px; border-top:1px solid var(--border); padding-top:12px;">
+        <div style="font-size:0.86rem; font-weight:600; margin-bottom:6px;">Saved / Recovered Local Jobs</div>
+        <div id="recoveredJobsList"></div>
+      </div>
     </section>
 
     <section class="card">
@@ -932,6 +1152,65 @@ INDEX_HTML = """<!doctype html>
       }
     }
     loadAdminConfig();
+    loadRecoveredJobs();
+
+    async function loadRecoveredJobs() {
+      const resp = await fetch("/api/engine/jobs");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const jobs = data.jobs || [];
+      const box = document.getElementById("recoveredJobsBox");
+      const list = document.getElementById("recoveredJobsList");
+      if (!jobs.length) { box.classList.add("hidden"); return; }
+      box.classList.remove("hidden");
+      let html = "<table><thead><tr><th>File</th><th>Job ID</th><th>State</th><th>Progress</th><th>Action</th></tr></thead><tbody>";
+      jobs.forEach((j) => {
+        const prog = j.processed === null ? `0 / ${j.row_count || "?"}` : `${j.processed} / ${j.row_count}`;
+        const canMonitor = ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state);
+        const canResume = j.state === "INTERRUPTED";
+        html += `<tr>
+          <td>${escapeHtml(j.filename)}</td>
+          <td><code>${escapeHtml(j.job_id)}</code></td>
+          <td>${escapeHtml(j.state)}${j.remote_state ? " (" + escapeHtml(j.remote_state) + ")" : ""}</td>
+          <td>${escapeHtml(prog)}</td>
+          <td>
+            <button type="button" class="btn btn-secondary" style="padding:4px 8px;font-size:0.8rem;" onclick="reopenRecoveredJob('${escapeHtml(j.job_id)}', ${canMonitor})">${canMonitor ? "Monitor" : "Open"}</button>
+            ${canResume ? `<button type="button" class="btn btn-primary" style="padding:4px 8px;font-size:0.8rem;" onclick="resumeRecoveredJob('${escapeHtml(j.job_id)}')">Resume</button>` : ""}
+          </td>
+        </tr>`;
+      });
+      html += "</tbody></table>";
+      list.innerHTML = html;
+    }
+
+    window.reopenRecoveredJob = async function(jobId, startMonitor) {
+      currentEngineJobId = jobId;
+      activeModeBadge.textContent = "REAL ENGINE · V2 (C04/C05)";
+      activeModeBadge.classList.add("badge-real");
+      const url = startMonitor ? `/api/engine/monitor/${encodeURIComponent(jobId)}` : `/api/engine/job/${encodeURIComponent(jobId)}`;
+      const resp = await fetch(url, startMonitor ? { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" } : {});
+      if (!resp.ok) return;
+      const d = await resp.json();
+      updateDemoMetrics(d);
+      resumeEngineBtn.classList.toggle("hidden", d.state !== "INTERRUPTED");
+      if (startMonitor && !enginePollTimer) {
+        enginePollTimer = setInterval(async () => {
+          const r = await fetch(`/api/engine/job/${encodeURIComponent(currentEngineJobId)}`);
+          const st = await r.json();
+          updateDemoMetrics(st);
+          resumeEngineBtn.classList.toggle("hidden", st.state !== "INTERRUPTED");
+          if (["COMPLETED", "FAILED", "INTERRUPTED", "UNKNOWN"].includes(st.state)) {
+            clearInterval(enginePollTimer); enginePollTimer = null;
+            loadRecoveredJobs();
+          }
+        }, 500);
+      }
+    };
+
+    window.resumeRecoveredJob = async function(jobId) {
+      currentEngineJobId = jobId;
+      resumeEngineBtn.click();
+    };
 
     async function handleFile(file) {
       if (demoPollTimer) { clearInterval(demoPollTimer); demoPollTimer = null; }
@@ -1226,6 +1505,10 @@ def create_server(
                 )
                 return
 
+            if path == "/api/engine/jobs":
+                self._send_json(HTTPStatus.OK, {"jobs": app.list_engine_jobs()})
+                return
+
             if path.startswith("/api/engine/job/"):
                 job_id = path.removeprefix("/api/engine/job/")
                 try:
@@ -1326,9 +1609,29 @@ def create_server(
                         auto_resume=body.get("auto_resume"),
                     )
                 except RuntimeError as exc:
-                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+                    msg = str(exc)
+                    code = (
+                        HTTPStatus.CONFLICT
+                        if "duplicate submission blocked" in msg.lower()
+                        else HTTPStatus.SERVICE_UNAVAILABLE
+                    )
+                    self._send_json(code, {"error": msg})
                     return
                 except (KeyError, ResultValidationError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, managed.to_dict())
+                return
+
+            if path.startswith("/api/engine/monitor/"):
+                job_id = path.removeprefix("/api/engine/monitor/")
+                try:
+                    body = self._read_json_body()
+                    managed = app.monitor_engine_job(job_id, auto_resume=body.get("auto_resume"))
+                except RuntimeError as exc:
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+                    return
+                except (KeyError, ValueError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, managed.to_dict())
@@ -1338,9 +1641,19 @@ def create_server(
                 job_id = path.removeprefix("/api/engine/resume/")
                 try:
                     body = self._read_json_body()
-                    managed = app.resume_engine_job(job_id, max_rows=body.get("max_rows"))
+                    managed = app.resume_engine_job(
+                        job_id,
+                        max_rows=body.get("max_rows"),
+                        auto_resume=body.get("auto_resume"),
+                    )
                 except RuntimeError as exc:
-                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+                    msg = str(exc)
+                    code = (
+                        HTTPStatus.CONFLICT
+                        if "duplicate submission blocked" in msg.lower()
+                        else HTTPStatus.SERVICE_UNAVAILABLE
+                    )
+                    self._send_json(code, {"error": msg})
                     return
                 except (KeyError, ResultValidationError, ValueError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
