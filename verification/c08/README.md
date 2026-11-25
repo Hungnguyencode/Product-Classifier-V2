@@ -1,5 +1,7 @@
 # C08 · Benchmark chất lượng 600 dòng trên Windows
 
+Để chạy inference trên Kaggle sau khi được duyệt, dùng [runbook kit GPU C08](GPU_RUNBOOK.md). Các lệnh dưới đây vẫn hỗ trợ máy CUDA nội bộ.
+
 Chạy từ repo root bằng PowerShell. Cần Python có `openpyxl`. Bước chuẩn bị và tính lại baseline đọc file local, không cần GPU. Giữ input, file adjudication, snapshot và kết quả trong vùng nội bộ có kiểm soát. `cohort.json` chứa toàn bộ trường nguồn, kể cả URL.
 
 ## 1. Chuẩn bị cohort và tính baseline PO
@@ -48,7 +50,7 @@ $scope = "C:/private/c08-media-scope.json"
 python -X utf8 -m verification.c08.benchmark freeze-media --cohort "$c08/cohort.json" --scope $scope --media-dir $media --out "$c08/media-frozen.json"
 ```
 
-Giữ cùng byte cohort, manifest và media cho cả hai lượt. Manifest lưu SHA-256 phạm vi, hash và kích thước từng file, cùng một trạng thái cho mọi tham chiếu. Mỗi lượt kiểm lại snapshot trước khi nạp model và khi đọc. Dòng thiếu media vẫn được xử lý theo thứ tự design/thumbnail và tính trong mẫu số.
+Giữ cùng byte cohort, manifest và media cho cả hai lượt. Manifest lưu SHA-256 phạm vi, hash và kích thước từng file, cùng một trạng thái cho mọi tham chiếu. Mỗi lượt kiểm lại snapshot trước khi nạp model và khi đọc. Dòng thiếu media vẫn được xử lý theo thứ tự design/thumbnail và tính trong mẫu số. Để bổ sung file cache còn thiếu từ các nguồn HTTPS có quyền, xem tham số `--fetch-missing` trong [runbook GPU](GPU_RUNBOOK.md).
 
 ## 3. Chạy V1 rồi V2 Single trên cùng một máy nội bộ
 

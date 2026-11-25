@@ -1,5 +1,7 @@
 import csv
 import io
+import json
+import subprocess
 import sys
 from copy import deepcopy
 from types import SimpleNamespace
@@ -10,11 +12,11 @@ from openpyxl import Workbook
 from PIL import Image
 
 from product_classifier.config import SOURCE_FIELDS
-from product_classifier.remote_artifacts import sha256
+from product_classifier.remote_artifacts import json_bytes, sha256
 from product_classifier.runtime_v2 import Runtime
 from tests.parity.test_engine_v2 import helpers, model, verdict
 from verification.c08 import cohort as preparation
-from verification.c08 import local_run, media_snapshot
+from verification.c08 import gpu_bundle, gpu_worker, local_run, media_snapshot
 from verification.c08.media_snapshot import SnapshotMedia, freeze, reference_report
 from verification.c08.scoring import evaluate, historical_report, labels_for
 
@@ -257,3 +259,102 @@ def test_local_run_reuses_real_engine_code_with_fixture_adapters(tmp_path, monke
         assert result["rows"][2]["errors"] == ["NO_DECODABLE_MEDIA"]
         assert result["timing"]["processing_seconds"] > 0
     assert report["label_sets"]["original"]["paired_classified"]["v1"]["raw"]["total"] == 2
+
+
+def test_authorized_download_reuses_deduplicated_cache_and_keeps_offline_default(tmp_path, monkeypatch, cohort):
+    cohort["entries"][2]["source"]["designs"] = cohort["entries"][0]["source"]["designs"]
+    create_media(tmp_path, cohort)
+    transport = Mock()
+    transport.fetch.return_value = ((tmp_path / "m00002.png").read_bytes(), "image/png")
+    factory = Mock(return_value=transport)
+    monkeypatch.setattr(media_snapshot, "ApprovedMedia", factory)
+    approved = dict(scope(), fetch_approval_ref="fixture approval", fetch_hosts=["test.invalid"])
+    freeze(cohort, "cohort", approved, tmp_path)
+    factory.assert_not_called()
+    with pytest.raises(ValueError, match="source approval"):
+        freeze(cohort, "cohort", scope(), tmp_path, fetch_missing=True)
+    result = freeze(cohort, "cohort", approved, tmp_path, fetch_missing=True)
+    assert result["entries"]["m00001"]["status"] == "available"
+    transport.fetch.assert_called_once_with("https://test.invalid/missing")
+    transport.fetch.reset_mock()
+    assert freeze(cohort, "cohort", approved, tmp_path, fetch_missing=True) == result
+    transport.fetch.assert_not_called()
+    (tmp_path / "m00001.asset").unlink()
+    result = freeze(cohort, "cohort", dict(approved, fetch_hosts=["other.invalid"]), tmp_path, fetch_missing=True)
+    assert result["entries"]["m00001"]["reason"] == "not_authorized"
+    transport.fetch.assert_not_called()
+    transport.fetch.return_value = (b"not an image", "image/png")
+    result = freeze(cohort, "cohort", approved, tmp_path, fetch_missing=True)
+    assert result["entries"]["m00001"]["reason"] == "corrupt" and not (tmp_path / "m00001.asset").exists()
+
+
+def test_gpu_kit_verified_label_free_pack_native_resume_and_local_evaluation(tmp_path, monkeypatch, cohort):
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    frozen = create_media(media_dir, cohort)
+    media_hash = sha256(json_bytes(frozen))
+    approval = dict(version=1, provider="kaggle", provider_permitted=True, run_approval_ref="fixture run",
+                    data_approval_ref="fixture data", cohort_sha256="cohort", media_sha256=media_hash,
+                    transfer=["rows", "media", "checkpoints", "predictions"])
+    root = tmp_path / "bundle"
+    with pytest.raises(ValueError, match="Explicit Kaggle"):
+        gpu_bundle.pack(cohort, "cohort", frozen, media_hash, media_dir, dict(approval, provider_permitted=False), root)
+    assert not root.exists()
+    bundle = gpu_bundle.pack(cohort, "cohort", frozen, media_hash, media_dir, approval, root)
+    digest = bundle["bundle_sha256"]
+    assert bundle["media_files"] == 2
+    data = (root / "input.json").read_text()
+    assert all(word not in data for word in ("weight", "original_human", "historical_v1", "test.invalid/"))
+    assert len(json.loads(data)["entries"]) == 3
+    assert "gpu_worker" not in data and not (root / "verification/c08/scoring.py").exists()
+    command = subprocess.run([sys.executable, "-E", "run.py", "--help"], cwd=root, check=True, capture_output=True)
+    assert b"--resume-sha256" in command.stdout
+    with pytest.raises(ValueError, match="bundle SHA-256"):
+        gpu_worker.load_bundle(root, "bad")
+    blob = next((root / "blobs").iterdir())
+    intact = blob.read_bytes()
+    blob.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="frozen SHA-256"):
+        gpu_worker.load_bundle(root, digest)
+    blob.write_bytes(intact)
+
+    torch = SimpleNamespace(cuda=SimpleNamespace(synchronize=Mock()))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
+    monkeypatch.setattr(gpu_worker, "prepare_runtime", lambda *_: {"fixture": True})
+    monkeypatch.setattr(gpu_worker, "environment", lambda *_, **__: {"gpu": 0})
+    calls = []
+
+    def runtime(config, legacy):
+        def infer(*_args, **_kwargs):
+            calls.append(legacy)
+            return ({"label": "fixed", "confidence": 0.9}, "") if legacy else verdict()
+        qwen = SimpleNamespace(oom_error=MemoryError, infer=infer) if legacy else model(infer)
+        return Runtime((qwen,), helpers(), (0,))
+
+    monkeypatch.setattr(gpu_worker, "load_runtime", runtime)
+    finals = []
+    for arm in ("v1", "v2"):
+        first = tmp_path / (arm + "-1")
+        last = tmp_path / (arm + "-2")
+        summary = gpu_worker.attempt(root, digest, arm, first, 1)
+        assert summary["status"] == "PARTIAL" and summary["processed"] == 1
+        assert not (first / "predictions.json").exists()
+        with pytest.raises(ValueError, match="Resume attempt SHA-256"):
+            gpu_worker.attempt(root, digest, arm, last, 2, resume=first, resume_sha256="invalid")
+        checkpoint = next(first.glob("checkpoint.*"))
+        data = checkpoint.read_bytes()
+        checkpoint.write_bytes(data + b"changed")
+        with pytest.raises(ValueError, match="matching partial checkpoint"):
+            gpu_worker.attempt(root, digest, arm, last, 2, resume=first, resume_sha256=summary["attempt_sha256"])
+        checkpoint.write_bytes(data)
+        summary2 = gpu_worker.attempt(root, digest, arm, last, 2, resume=first,
+                                      resume_sha256=summary["attempt_sha256"])
+        assert summary2["status"] == "COMPLETED" and summary2["new_rows"] == 2
+        finals.append(json.loads((last / "predictions.json").read_bytes()))
+    assert calls == [True, True, False, False]
+    result = evaluate(cohort, "cohort", *finals, po_manifest(cohort))
+    assert result["label_sets"]["po_confirmed"]["v2"]["raw"]["failed"] == 1
+    assert result["historical_v1_vs_v2"]["po_confirmed"]["v1"]["raw"]["coverage"] == 1
+    assert result["runs"]["v2"]["timing"]["inference_seconds"] > 0

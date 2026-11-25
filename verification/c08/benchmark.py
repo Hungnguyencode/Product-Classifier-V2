@@ -37,6 +37,7 @@ def main():
             action.add_argument("--media-dir", type=Path, required=True)
         if command == "freeze-media":
             action.add_argument("--scope", type=Path, required=True)
+            action.add_argument("--fetch-missing", action="store_true")
         if command in ("baseline", "evaluate"):
             action.add_argument("--po-labels", type=Path, required=True)
         if command == "run":
@@ -64,7 +65,8 @@ def main():
         elif args.action == "media-inventory":
             report = reference_report(cohort, digest)
         elif args.action == "freeze-media":
-            report = freeze(cohort, digest, read_document(args.scope)[0], args.media_dir)
+            report = freeze(cohort, digest, read_document(args.scope)[0], args.media_dir,
+                            fetch_missing=args.fetch_missing)
         elif args.action == "run":
             from verification.c08.local_run import run_arm
 

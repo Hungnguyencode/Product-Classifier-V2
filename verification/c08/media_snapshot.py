@@ -9,6 +9,7 @@ from threading import Lock
 
 from product_classifier.config import V1Config
 from product_classifier.media import MediaLoader, split_urls
+from product_classifier.production_media import ApprovedMedia, approved_target
 from product_classifier.remote_artifacts import json_bytes, sha256
 
 MAX_BYTES = V1Config().max_download_bytes
@@ -133,17 +134,9 @@ def content_type(payload, loader):
     return mime
 
 
-def inspect_media(root, relative, loader):
+def validate_payload(payload, relative, loader):
     from PIL import Image
 
-    try:
-        payload = file_bytes(root, relative)
-    except InvalidMedia as exc:
-        return {"status": "unavailable", "reason": exc.reason}
-    except FileNotFoundError:
-        return {"status": "unavailable", "reason": "not_found"}
-    except OSError:
-        return {"status": "unavailable", "reason": "access_denied"}
     try:
         mime = content_type(payload, loader)
     except ImportError:
@@ -154,9 +147,52 @@ def inspect_media(root, relative, loader):
             "sha256": sha256(payload), "bytes": len(payload)}
 
 
-def freeze(cohort, cohort_hash, scope, root):
-    _, refs = inventory(cohort)
+def inspect_media(root, relative, loader):
+    try:
+        payload = file_bytes(root, relative)
+    except InvalidMedia as exc:
+        return {"status": "unavailable", "reason": exc.reason}
+    except FileNotFoundError:
+        return {"status": "unavailable", "reason": "not_found"}
+    except OSError:
+        return {"status": "unavailable", "reason": "access_denied"}
+    return validate_payload(payload, relative, loader)
+
+
+def fetch_scope(scope):
+    hosts = scope.get("fetch_hosts")
+    approval = scope.get("fetch_approval_ref")
+    if (not isinstance(approval, str) or not approval.strip() or not isinstance(hosts, list) or not hosts
+            or any(not isinstance(host, str) or not re.fullmatch(
+                r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+", host
+            ) for host in hosts)):
+        raise ValueError("Fetching requires explicit source approval and exact HTTPS hostnames")
+    return hosts
+
+
+def get_missing(root, key, url, hosts, transport, loader):
+    try:
+        approved_target(url, hosts)
+    except ValueError:
+        return {"status": "unavailable", "reason": "not_authorized"}
+    try:
+        payload, _ = transport.fetch(url)
+    except (OSError, ValueError):
+        return {"status": "unavailable", "reason": "download_failed"}
+    name = f"{key}.asset"
+    entry = validate_payload(payload, name, loader)
+    if entry["status"] == "available":
+        with (root / name).open("xb") as target:
+            target.write(payload)
+    return entry
+
+
+def freeze(cohort, cohort_hash, scope, root, *, fetch_missing=False):
+    urls, refs = inventory(cohort)
+    by_id = {key: url for url, key in urls.items()}
     eligible, exceptions, overrides = eligibility(scope, cohort_hash, refs)
+    hosts = fetch_scope(scope) if fetch_missing else ()
+    transport = ApprovedMedia(hosts, MAX_BYTES) if fetch_missing else None
     candidates = {}
     automatic = eligible - exceptions.keys() - overrides.keys()
     for path in root.iterdir() if automatic else ():
@@ -174,6 +210,8 @@ def freeze(cohort, cohort_hash, scope, root):
                 reason = "ambiguous_local_file" if files else "not_found"
         entries[key] = ({"status": "unavailable", "reason": reason} if reason
                         else inspect_media(root, files[0], loader))
+        if transport and key in automatic and entries[key].get("reason") == "not_found":
+            entries[key] = get_missing(root, key, by_id[key], hosts, transport, loader)
     return {"version": 2, "cohort_sha256": cohort_hash, "authorization_scope": scope,
             "authorization_sha256": sha256(json_bytes(scope)), "entries": entries}
 

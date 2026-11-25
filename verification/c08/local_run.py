@@ -15,15 +15,15 @@ from product_classifier.config import V1Config
 from product_classifier.dataset import Dataset
 from product_classifier.engine_v2 import ACTIVE, ClassificationEngine, EngineConfig
 from product_classifier.policy_v2 import POLICY_VERSION, PROMPT_SHA256
-from product_classifier.production import WORKER_MODULES
+from product_classifier.checkpoint import ResumeSeed
 from product_classifier.production_worker import PACKAGES
 from product_classifier.remote_artifacts import json_bytes, sha256
 from product_classifier.runtime_v2 import MODEL_REVISIONS, RuntimeConfig, load_runtime
 
-from verification.c08.scoring import prediction_rows
+from verification.c08.predictions import prediction_rows
 
 
-def environment(torch):
+def environment(torch, *, portable=False):
     packages = {name: version(name) for name in PACKAGES}
     if packages != PACKAGES:
         raise RuntimeError("Install the reviewed C05 direct package pins before running C08")
@@ -35,13 +35,17 @@ def environment(torch):
     if not torch.cuda.is_available():
         raise RuntimeError("A local CUDA-enabled PyTorch runtime and GPU are required")
     gpu = torch.cuda.get_device_properties(0)
-    return {"platform": platform.platform(), "python": platform.python_version(), "packages": packages,
+    return {"platform": platform.system() if portable else platform.platform(),
+            "python": platform.python_version(), "packages": packages,
             "torch": torch.__version__, "cuda": torch.version.cuda,
             "gpu": {"device": 0, "name": gpu.name, "bytes": gpu.total_memory,
-                    "uuid": str(getattr(gpu, "uuid", ""))}}
+                    "capability": list(torch.cuda.get_device_capability(0)),
+                    **({} if portable else {"uuid": str(getattr(gpu, "uuid", ""))})}}
 
 
 def source_identity():
+    from product_classifier.production import WORKER_MODULES
+
     project = Path(__file__).resolve().parents[2]
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=project, check=True,
                             capture_output=True, text=True, timeout=10).stdout.strip()
@@ -85,12 +89,15 @@ class ScoredV1(V1Classifier):
         return value
 
 
-def run_legacy(work, rows, cohort_hash, media, runtime):
+def run_legacy(work, rows, cohort_hash, media, runtime, *, target=None, seed=None, seed_count=0):
     import json
 
     classifier = ScoredV1(runtime.workers[0], ocr=runtime.helpers[0], face=runtime.helpers[1], clip=runtime.helpers[2])
-    dataset = Dataset(Path("frozen_cohort"), cohort_hash, rows, rows)
-    run_v1(dataset, work, classifier, media=SimpleNamespace(load_row=media), completion_order=iter)
+    dataset = Dataset(Path("frozen_cohort"), cohort_hash, rows, rows[:target])
+    resume = (ResumeSeed(seed, sha256(seed), cohort_hash, classifier.config.run_signature, seed_count)
+              if seed is not None else None)
+    run_v1(dataset, work, classifier, mode="resume" if resume else "main", resume_seed=resume,
+           media=SimpleNamespace(load_row=media), completion_order=iter)
     records = []
     seconds = 0.0
     with (work / "results.jsonl").open(encoding="utf-8") as handle:
@@ -166,6 +173,7 @@ def run_arm(engine, cohort, cohort_hash, media, media_hash, models, work_dir):
         "policy": V1Config().run_signature if engine == "v1" else {"version": POLICY_VERSION, "prompt": PROMPT_SHA256},
         "media_coverage": media.coverage, "timing": {
             "setup_seconds": setup, "processing_seconds": elapsed, "wall_seconds": setup + elapsed,
+            "inference_seconds": stages.get("inference_seconds", stages.get("features_and_inference_seconds")),
             "rows_per_hour": len(sources) * 3600 / elapsed, "media_worker_seconds": sum(media_seconds),
             "stages": stages,
         },

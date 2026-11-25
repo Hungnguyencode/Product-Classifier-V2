@@ -1,12 +1,12 @@
 """Raw and design-weighted quality metrics with explicit technical abstentions."""
 
 import math
-import re
 from collections import Counter, defaultdict
 
 from product_classifier.remote_artifacts import json_bytes, sha256
 
 from verification.c08.cohort import LABELS
+from verification.c08.predictions import prediction_rows
 
 
 def ratio(a, b):
@@ -93,27 +93,6 @@ def historical_report(cohort, adjudication):
     }
 
 
-def prediction_rows(records, cohort):
-    entries = cohort["entries"]
-    found = {}
-    for record in records:
-        index = record["job_row_index"]
-        label = record["classification"]
-        errors = record["errors"]
-        if (type(index) is not int or not 0 <= index < len(entries) or index in found
-                or type(record["original_row_index"]) is not int
-                or record["original_row_index"] != entries[index]["original_row_index"]
-                or record.get("sample_id") != entries[index]["sample_id"]
-                or (record["status"], label) not in (("completed", "PER"), ("completed", "FIX"), ("failed", None))
-                or not isinstance(errors, list)
-                or any(not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9_]{1,64}", code) for code in errors)):
-            raise ValueError("Invalid or duplicate inference record")
-        found[index] = record
-    if len(found) != len(entries):
-        raise ValueError("Inference must account for every row, including explicit technical failures")
-    return [found[index] for index in range(len(entries))]
-
-
 def transitions(rows, before, after):
     groups = defaultdict(list)
     for row, old, new in zip(rows, before, after, strict=True):
@@ -151,7 +130,8 @@ def evaluate(cohort, cohort_sha256, first, second, adjudication):
     if (first.get("engine") != "v1" or second.get("engine") != "v2"
             or first.get("cohort_sha256") != cohort_sha256 or second.get("cohort_sha256") != cohort_sha256
             or any(not first.get(key) or first[key] != second.get(key)
-                   for key in ("media_sha256", "environment", "model_revisions", "source_sha256", "commit"))):
+                   for key in ("media_sha256", "environment", "model_revisions", "source_sha256", "commit"))
+            or any(first.get(key) != second.get(key) for key in ("bundle_sha256", "input_sha256"))):
         raise ValueError("V1 and V2 require the same frozen cohort, media, runtime, GPU and source")
     v1, v2 = (prediction_rows(run["rows"], cohort) for run in (first, second))
     rows = cohort["entries"]
@@ -162,15 +142,23 @@ def evaluate(cohort, cohort_sha256, first, second, adjudication):
     def classifications(items):
         return [row["classification"] or "failed" for row in items]
     studies = {}
+    historical = [{"classification": row["historical_v1"]} for row in rows]
+    historical_studies = {}
     for name, labels in label_sets.items():
         studies[name] = compare(rows, labels, v1, v2)
         studies[name]["providers"] = {
             provider: compare(*[[items[i] for i in indices] for items in (rows, labels, v1, v2)])
             for provider, indices in sorted(providers.items())
         }
+        historical_studies[name] = compare(rows, labels, historical, v2)
+        historical_studies[name]["providers"] = {
+            provider: compare(*[[items[i] for i in indices] for items in (rows, labels, historical, v2)])
+            for provider, indices in sorted(providers.items())
+        }
     return {
         "cohort_sha256": cohort_sha256, "media_sha256": first["media_sha256"],
         "adjudication": state, "label_sets": studies,
+        "historical_v1_vs_v2": historical_studies,
         "historical_v1_to_rerun": transitions(rows, [row["historical_v1"] for row in rows], classifications(v1)),
         "v1_to_v2": transitions(rows, classifications(v1), classifications(v2)),
         "technical_errors": {name: dict(Counter(code for row in records for code in set(row["errors"])))
