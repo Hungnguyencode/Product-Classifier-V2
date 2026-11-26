@@ -58,6 +58,8 @@ def source_files():
 def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output):
     authorize(approval, cohort_hash, media_hash)
     media = SnapshotMedia(cohort, cohort_hash, snapshot, media_dir)
+    if not media.coverage["unique_available"]:
+        raise ValueError("C08 GPU bundle has no available media. Verify the approved cache and snapshot first")
     metadata = inference_input(cohort)
     commit, _ = source_identity()
     if output.exists():

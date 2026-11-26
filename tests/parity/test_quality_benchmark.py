@@ -17,6 +17,7 @@ from product_classifier.runtime_v2 import Runtime
 from tests.parity.test_engine_v2 import helpers, model, verdict
 from verification.c08 import cohort as preparation
 from verification.c08 import gpu_bundle, gpu_worker, local_run, media_snapshot
+from verification.c08.benchmark import verify_gpu_import
 from verification.c08.media_snapshot import SnapshotMedia, freeze, reference_report
 from verification.c08.scoring import evaluate, historical_report, labels_for
 
@@ -300,6 +301,11 @@ def test_gpu_kit_verified_label_free_pack_native_resume_and_local_evaluation(tmp
     with pytest.raises(ValueError, match="Explicit Kaggle"):
         gpu_bundle.pack(cohort, "cohort", frozen, media_hash, media_dir, dict(approval, provider_permitted=False), root)
     assert not root.exists()
+    empty = freeze(cohort, "cohort", dict(scope(), eligible=[]), media_dir)
+    empty_hash = sha256(json_bytes(empty))
+    with pytest.raises(ValueError, match="no available media"):
+        gpu_bundle.pack(cohort, "cohort", empty, empty_hash, media_dir, dict(approval, media_sha256=empty_hash), root)
+    assert not root.exists()
     bundle = gpu_bundle.pack(cohort, "cohort", frozen, media_hash, media_dir, approval, root)
     digest = bundle["bundle_sha256"]
     assert bundle["media_files"] == 2
@@ -340,6 +346,7 @@ def test_gpu_kit_verified_label_free_pack_native_resume_and_local_evaluation(tmp
         last = tmp_path / (arm + "-2")
         summary = gpu_worker.attempt(root, digest, arm, first, 1)
         assert summary["status"] == "PARTIAL" and summary["processed"] == 1
+        assert summary["predictions_sha256"] is None
         assert not (first / "predictions.json").exists()
         with pytest.raises(ValueError, match="Resume attempt SHA-256"):
             gpu_worker.attempt(root, digest, arm, last, 2, resume=first, resume_sha256="invalid")
@@ -352,8 +359,17 @@ def test_gpu_kit_verified_label_free_pack_native_resume_and_local_evaluation(tmp
         summary2 = gpu_worker.attempt(root, digest, arm, last, 2, resume=first,
                                       resume_sha256=summary["attempt_sha256"])
         assert summary2["status"] == "COMPLETED" and summary2["new_rows"] == 2
-        finals.append(json.loads((last / "predictions.json").read_bytes()))
+        data = (last / "predictions.json").read_bytes()
+        assert summary2["predictions_sha256"] == sha256(data)
+        finals.append(json.loads(data))
     assert calls == [True, True, False, False]
+    manifest = root / "bundle.json"
+    verify_gpu_import(*finals, manifest)
+    with pytest.raises(ValueError, match="require --gpu-bundle"):
+        verify_gpu_import(*finals, None)
+    tampered = [dict(result, input_sha256="wrong-input-for-both") for result in finals]
+    with pytest.raises(ValueError, match="do not match the original local bundle"):
+        verify_gpu_import(*tampered, manifest)
     result = evaluate(cohort, "cohort", *finals, po_manifest(cohort))
     assert result["label_sets"]["po_confirmed"]["v2"]["raw"]["failed"] == 1
     assert result["historical_v1_vs_v2"]["po_confirmed"]["v1"]["raw"]["coverage"] == 1

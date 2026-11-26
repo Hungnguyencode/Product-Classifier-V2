@@ -4,7 +4,7 @@ Kaggle nhận bundle riêng tư chỉ chứa source chạy, metadata sản phẩ
 
 ## 1. Đóng băng media trên Windows
 
-Từ repo root trong PowerShell, dùng Python có `openpyxl`, Pillow và PyMuPDF theo các pin đã duyệt. Nếu thiếu cohort hoặc manifest nhãn PO, thực hiện [bước chuẩn bị C08](README.md). Các lệnh dưới đây dùng cohort đã tạo trên máy PO.
+Từ repo root trong PowerShell 7, dùng Python có `openpyxl`, Pillow và PyMuPDF theo các pin đã duyệt. Nếu thiếu cohort hoặc manifest nhãn PO, thực hiện [bước chuẩn bị C08](README.md). Các lệnh dưới đây dùng cohort đã tạo trên máy PO.
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -26,7 +26,12 @@ python -X utf8 -m verification.c08.benchmark freeze-media --cohort $cohort --sco
 (Get-FileHash $snapshot -Algorithm SHA256).Hash.ToLowerInvariant()
 ```
 
-Mỗi URL đã trim map tới một ID, nên các tham chiếu lặp dùng chung kết quả truy xuất. Asset ngoài scope bị loại. File thiếu, hỏng, trùng tên hoặc không đọc được có mã riêng. Lỗi dùng HTTPS mà transport không phân loại chi tiết được ghi `download_failed`. Đối chiếu các lý do trước khi chạy để hiểu coverage. Không đổi snapshot riêng cho từng engine.
+Mỗi URL đã trim map tới một ID, nên các tham chiếu lặp dùng chung kết quả truy xuất. Asset ngoài scope bị loại. File thiếu, hỏng, trùng tên hoặc không đọc được có mã riêng. Lỗi dùng HTTPS mà transport không phân loại chi tiết được ghi `download_failed`. 16 tham chiếu HTTP trong cohort cần byte cache có nguồn gốc được xác minh hoặc được tính thiếu. Giữ nguyên URL gốc trong cohort. Đối chiếu các lý do trước khi chạy để hiểu coverage. Hai engine dùng chung snapshot.
+
+```powershell
+$frozen = Get-Content $snapshot -Raw | ConvertFrom-Json -AsHashtable
+$frozen.entries.Values | Group-Object { if ($_.status -eq "available") { "available" } else { $_.reason } } | Select-Object Name, Count
+```
 
 ## 2. Tạo bundle local sau khi có quyền Kaggle
 
@@ -56,7 +61,7 @@ tar.exe -cf "$dataset/c08-bundle.tar" -C $bundle .
 if ($LASTEXITCODE -ne 0) { throw "C08 archive failed" }
 ```
 
-Lưu `bundle_sha256` in ra từ lệnh pack. Kích thước báo bởi `bundle_bytes` là kích thước gói đã dedup theo nội dung. Hai lệnh trên chỉ ghi file local. Sau khi quyền được xác nhận, PO có thể tạo một Kaggle Dataset **private** từ duy nhất `c08-bundle.tar`, rồi gắn đúng phiên bản vào notebook private. Credential quản lý ngoài repo. Xác nhận private trước khi chạy. [Kaggle datasets](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets.md).
+Lưu `bundle_sha256` in ra từ lệnh pack. Kích thước báo bởi `bundle_bytes` là kích thước gói đã dedup theo nội dung. Pack từ chối snapshot có 0 media khả dụng. Hai lệnh trên chỉ ghi file local. Sau khi quyền được xác nhận, PO có thể tạo một Kaggle Dataset **private** từ duy nhất `c08-bundle.tar`, rồi gắn đúng phiên bản vào notebook private. Credential quản lý ngoài repo. Xác nhận private trước khi chạy. [Kaggle datasets](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets.md).
 
 ## 3. Chạy hai arm Kaggle độc lập
 
@@ -101,10 +106,11 @@ with tempfile.TemporaryDirectory(prefix="c08-input-") as temporary:
 
 ## 4. Tải prediction hoàn tất và chấm local
 
-Tải `predictions.json` từ mỗi arm hoàn tất. Lưu lần lượt vào `$c08/v1-gpu.json` và `$c08/v2-gpu.json`. Giữ các checkpoint và output trong vùng private được duyệt. Không gắn workbook hay manifest nhãn lên Kaggle.
+Tải `predictions.json` từ mỗi arm hoàn tất. Lưu lần lượt vào `$c08/v1-gpu.json` và `$c08/v2-gpu.json`. Đối chiếu SHA-256 của mỗi file với `predictions_sha256` do lượt tương ứng in ra. Giữ cả bundle local, checkpoint và output trong vùng private được duyệt. Workbook và manifest nhãn ở local. Evaluator kiểm file prediction tham chiếu đúng bundle đã chuẩn bị.
 
 ```powershell
-python -X utf8 -m verification.c08.benchmark evaluate --cohort $cohort --po-labels $labels --v1 "$c08/v1-gpu.json" --v2 "$c08/v2-gpu.json" --out "$c08/comparison-gpu.json"
+Get-FileHash "$c08/v1-gpu.json", "$c08/v2-gpu.json" -Algorithm SHA256
+python -X utf8 -m verification.c08.benchmark evaluate --cohort $cohort --po-labels $labels --gpu-bundle "$bundle/bundle.json" --v1 "$c08/v1-gpu.json" --v2 "$c08/v2-gpu.json" --out "$c08/comparison-gpu.json"
 ```
 
 `historical_v1_vs_v2` dùng V1 lịch sử. `label_sets` đối chiếu V1 chạy lại và V2 trên cùng snapshot. Hai phần đều báo raw, weighted, provider, coverage và chuyển lỗi. `runs` ghi setup, inference, processing và tổng thời gian các lượt; số này không gồm hàng đợi Kaggle hoặc upload. Chỉ số inference V1 gồm helper và inference, còn V2 báo stage riêng. Vẫn có thể dùng [lệnh chạy nội bộ](README.md#3-chạy-v1-rồi-v2-single-trên-cùng-một-máy-nội-bộ) trên cùng cohort và snapshot với hai arm nội bộ.

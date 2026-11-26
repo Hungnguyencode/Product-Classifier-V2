@@ -62,7 +62,8 @@ def read_parent(directory, digest, identity, cohort, checkpoint_name):
             or sha256(checkpoint) != parent["checkpoint_sha256"]):
         raise ValueError("Resume requires a matching partial checkpoint")
     rows = prediction_rows(parent["rows"], cohort, complete=False)
-    if not 0 < len(rows) < len(cohort["entries"]) or parent["processed"] != len(rows):
+    if (not 0 < len(rows) < len(cohort["entries"]) or parent["processed"] != len(rows)
+            or parent["pending"] != len(cohort["entries"]) - len(rows)):
         raise ValueError("Previous attempt did not conserve committed records")
     return parent, checkpoint
 
@@ -197,14 +198,18 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
         (published / name).write_bytes(checkpoint)
         raw = json_bytes(summary)
         (published / "attempt.json").write_bytes(raw)
+        prediction_sha256 = None
         if summary["status"] == "COMPLETED":
             prediction_rows(rows, cohort)
-            (published / "predictions.json").write_bytes(json_bytes(dict(
+            prediction_bytes = json_bytes(dict(
                 identity, environment=env, timing=timing, media_coverage=media.coverage, rows=rows,
-            )))
+            ))
+            prediction_sha256 = sha256(prediction_bytes)
+            (published / "predictions.json").write_bytes(prediction_bytes)
         published.rename(output)
     return {"status": summary["status"], "processed": len(rows), "new_rows": added,
-            "pending": summary["pending"], "attempt_sha256": sha256(raw)}
+            "pending": summary["pending"], "attempt_sha256": sha256(raw),
+            "predictions_sha256": prediction_sha256}
 
 
 def main():

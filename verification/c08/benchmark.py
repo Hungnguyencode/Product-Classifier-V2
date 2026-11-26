@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from product_classifier.remote_artifacts import json_bytes, sha256
+from product_classifier.runtime_v2 import MODEL_REVISIONS
 
 from verification.c08.cohort import ORIGINAL, REVIEWED, ROOT, prepare
 from verification.c08.media_snapshot import SnapshotMedia, freeze, reference_report
@@ -19,6 +20,20 @@ def read_document(path):
 def write_document(path, data):
     with path.open("xb") as handle:
         handle.write(json_bytes(data))
+
+
+def verify_gpu_import(v1, v2, bundle_path):
+    if bundle_path is None:
+        if any("bundle_sha256" in run for run in (v1, v2)):
+            raise ValueError("GPU predictions require --gpu-bundle pointing to the original local bundle.json")
+        return
+    manifest, digest = read_document(bundle_path)
+    identity = {key: manifest[key] for key in ("cohort_sha256", "media_sha256", "commit", "model_revisions")}
+    identity.update(bundle_sha256=digest, source_sha256=digest, input_sha256=manifest["files"]["input.json"])
+    if (manifest.get("version") != 1 or manifest.get("provider") != "kaggle"
+            or manifest["model_revisions"] != MODEL_REVISIONS
+            or any(any(run.get(key) != value for key, value in identity.items()) for run in (v1, v2))):
+        raise ValueError("GPU predictions do not match the original local bundle")
 
 
 def main():
@@ -47,6 +62,7 @@ def main():
         if command == "evaluate":
             action.add_argument("--v1", type=Path, required=True)
             action.add_argument("--v2", type=Path, required=True)
+            action.add_argument("--gpu-bundle", type=Path, help="Original local bundle.json for Kaggle outputs")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -74,8 +90,9 @@ def main():
             media = SnapshotMedia(cohort, digest, document, args.media_dir)
             report = run_arm(args.engine, cohort, digest, media, media_sha, args.models, args.out.parent)
         else:
-            report = evaluate(cohort, digest, read_document(args.v1)[0], read_document(args.v2)[0],
-                              read_document(args.po_labels)[0])
+            v1, v2 = read_document(args.v1)[0], read_document(args.v2)[0]
+            verify_gpu_import(v1, v2, args.gpu_bundle)
+            report = evaluate(cohort, digest, v1, v2, read_document(args.po_labels)[0])
         write_document(args.out, report)
         print(f"C08: wrote {args.out}")
     except (OSError, KeyError, ValueError, RuntimeError) as exc:
