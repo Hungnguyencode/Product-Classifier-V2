@@ -4,9 +4,11 @@ import math
 from collections import Counter, defaultdict
 
 from product_classifier.remote_artifacts import json_bytes, sha256
+from product_classifier.runtime_v2 import MODEL_REVISIONS
 
 from verification.c08.cohort import LABELS
-from verification.c08.predictions import prediction_rows
+from verification.c08.media_snapshot import MEDIA_COHORTS
+from verification.c08.predictions import POLICIES, prediction_rows
 
 
 def ratio(a, b):
@@ -103,23 +105,43 @@ def transitions(rows, before, after):
 
 def outcome(record, human):
     if record["classification"] is None:
-        return "failed"
+        return ("media_unavailable" if "NO_DECODABLE_MEDIA" in record["errors"]
+                else "inference_or_runtime_error")
     if record["classification"] == human:
         return "correct"
     return "false_negative" if human == "PER" else "false_positive"
+
+
+def population(rows, labels, indices):
+    by_human = {label: [rows[i]["weight"] for i in indices if labels[i] == label] for label in LABELS}
+    return {"rows": len(indices), "weight": math.fsum(rows[i]["weight"] for i in indices),
+            "human_labels": {label: {"rows": len(weights), "weight": math.fsum(weights)}
+                             for label, weights in by_human.items()}}
 
 
 def compare(rows, labels, v1, v2):
     paired = [index for index, (a, b) in enumerate(zip(v1, v2, strict=True))
               if a["classification"] in LABELS and b["classification"] in LABELS]
     subset = [[items[i] for i in paired] for items in (rows, labels, v1, v2)]
+    missing = {name: {i for i, row in enumerate(records) if row["classification"] is None}
+               for name, records in (("v1", v1), ("v2", v2))}
+    excluded = missing["v1"] | missing["v2"]
+    failed_by_cause = {}
+    for name, records in (("v1", v1), ("v2", v2)):
+        failed_by_cause[name] = {
+            cause: population(rows, labels, [i for i in sorted(missing[name]) if outcome(records[i], labels[i]) == cause])
+            for cause in ("media_unavailable", "inference_or_runtime_error")
+        }
     return {
         "v1": metrics(rows, labels, v1), "v2": metrics(rows, labels, v2),
+        "failed_by_cause": failed_by_cause,
         "paired_classified": {
             "v1": metrics(subset[0], subset[1], subset[2]), "v2": metrics(subset[0], subset[1], subset[3]),
-            "excluded_v1_failed": sum(row["classification"] is None for row in v1),
-            "excluded_v2_failed": sum(row["classification"] is None for row in v2),
-            "excluded_either_failed": len(rows) - len(paired),
+            "excluded_v1_failed": len(missing["v1"]),
+            "excluded_v2_failed": len(missing["v2"]),
+            "excluded_either_failed": len(excluded),
+            "excluded": {name: population(rows, labels, sorted(indices)) for name, indices in
+                         [*missing.items(), ("either", excluded)]},
         },
         "error_transitions": transitions(rows, [outcome(row, label) for row, label in zip(v1, labels)],
                                          [outcome(row, label) for row, label in zip(v2, labels)]),
@@ -133,8 +155,21 @@ def evaluate(cohort, cohort_sha256, first, second, adjudication):
                    for key in ("media_sha256", "environment", "model_revisions", "source_sha256", "commit"))
             or any(first.get(key) != second.get(key) for key in ("bundle_sha256", "input_sha256"))):
         raise ValueError("V1 and V2 require the same frozen cohort, media, runtime, GPU and source")
+    for arm, run in (("v1", first), ("v2", second)):
+        if run["model_revisions"] != MODEL_REVISIONS or run.get("policy") != POLICIES[arm]:
+            raise ValueError(f"{arm.upper()} predictions do not match pinned models and policy")
     v1, v2 = (prediction_rows(run["rows"], cohort) for run in (first, second))
     rows = cohort["entries"]
+    boundaries = first.get("chunk_boundaries")
+    if (not isinstance(boundaries, list) or not boundaries or boundaries != second.get("chunk_boundaries")
+            or any(type(end) is not int or end < 1 for end in boundaries)
+            or boundaries != sorted(set(boundaries)) or boundaries[-1] != len(rows)):
+        raise ValueError("Benchmark arms require identical committed chunk boundaries")
+    media_groups = {name: [] for name in MEDIA_COHORTS}
+    for index, (a, b) in enumerate(zip(v1, v2, strict=True)):
+        if a["media_cohort"] != b["media_cohort"]:
+            raise ValueError("Replay arms disagree on decoded media cohort")
+        media_groups[a["media_cohort"]].append(index)
     label_sets, state = labels_for(cohort, adjudication)
     providers = defaultdict(list)
     for index, row in enumerate(rows):
@@ -145,24 +180,25 @@ def evaluate(cohort, cohort_sha256, first, second, adjudication):
     historical = [{"classification": row["historical_v1"]} for row in rows]
     historical_studies = {}
     for name, labels in label_sets.items():
-        studies[name] = compare(rows, labels, v1, v2)
-        studies[name]["providers"] = {
-            provider: compare(*[[items[i] for i in indices] for items in (rows, labels, v1, v2)])
-            for provider, indices in sorted(providers.items())
-        }
-        historical_studies[name] = compare(rows, labels, historical, v2)
-        historical_studies[name]["providers"] = {
-            provider: compare(*[[items[i] for i in indices] for items in (rows, labels, historical, v2)])
-            for provider, indices in sorted(providers.items())
-        }
+        for target, reference in ((studies, v1), (historical_studies, historical)):
+            target[name] = compare(rows, labels, reference, v2)
+            for field, groups in (("providers", providers), ("media_cohorts", media_groups)):
+                target[name][field] = {
+                    key: compare(*[[items[i] for i in indices] for items in (rows, labels, reference, v2)])
+                    for key, indices in sorted(groups.items())
+                }
     return {
         "cohort_sha256": cohort_sha256, "media_sha256": first["media_sha256"],
         "adjudication": state, "label_sets": studies,
         "historical_v1_vs_v2": historical_studies,
+        "media_cohort_basis": "current_frozen_snapshot_for_both_comparisons; historical_media_unknown",
         "historical_v1_to_rerun": transitions(rows, [row["historical_v1"] for row in rows], classifications(v1)),
         "v1_to_v2": transitions(rows, classifications(v1), classifications(v2)),
-        "technical_errors": {name: dict(Counter(code for row in records for code in set(row["errors"])))
-                             for name, records in (("v1", v1), ("v2", v2))},
+        "technical_errors": {
+            name: {status: dict(Counter(code for row in records if row["status"] == status
+                                       for code in set(row["errors"]))) for status in ("completed", "failed")}
+            for name, records in (("v1", v1), ("v2", v2))
+        },
         "runs": {item["engine"]: {key: value for key, value in item.items() if key != "rows"}
                  for item in (first, second)},
     }

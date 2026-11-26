@@ -12,9 +12,12 @@ from verification.c08.media_snapshot import SnapshotMedia, freeze, reference_rep
 from verification.c08.scoring import evaluate, historical_report
 
 
-def read_document(path):
+def read_document(path, expected_sha256=None):
     data = path.read_bytes()
-    return json.loads(data), sha256(data)
+    digest = sha256(data)
+    if expected_sha256 is not None and digest != expected_sha256.lower():
+        raise ValueError(f"SHA-256 mismatch for {path.name}")
+    return json.loads(data), digest
 
 
 def write_document(path, data):
@@ -63,6 +66,8 @@ def main():
             action.add_argument("--v1", type=Path, required=True)
             action.add_argument("--v2", type=Path, required=True)
             action.add_argument("--gpu-bundle", type=Path, help="Original local bundle.json for Kaggle outputs")
+            action.add_argument("--v1-sha256", help="Prediction SHA-256 from the V1 worker output")
+            action.add_argument("--v2-sha256", help="Prediction SHA-256 from the V2 worker output")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -90,7 +95,10 @@ def main():
             media = SnapshotMedia(cohort, digest, document, args.media_dir)
             report = run_arm(args.engine, cohort, digest, media, media_sha, args.models, args.out.parent)
         else:
-            v1, v2 = read_document(args.v1)[0], read_document(args.v2)[0]
+            if args.gpu_bundle and not (args.v1_sha256 and args.v2_sha256):
+                raise ValueError("GPU import requires both prediction file hashes from the worker outputs")
+            v1 = read_document(args.v1, args.v1_sha256)[0]
+            v2 = read_document(args.v2, args.v2_sha256)[0]
             verify_gpu_import(v1, v2, args.gpu_bundle)
             report = evaluate(cohort, digest, v1, v2, read_document(args.po_labels)[0])
         write_document(args.out, report)

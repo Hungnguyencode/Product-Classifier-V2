@@ -14,13 +14,12 @@ from product_classifier import V1Classifier, run_v1
 from product_classifier.config import V1Config
 from product_classifier.dataset import Dataset
 from product_classifier.engine_v2 import ACTIVE, ClassificationEngine, EngineConfig
-from product_classifier.policy_v2 import POLICY_VERSION, PROMPT_SHA256
 from product_classifier.checkpoint import ResumeSeed
 from product_classifier.production_worker import PACKAGES
 from product_classifier.remote_artifacts import json_bytes, sha256
 from product_classifier.runtime_v2 import MODEL_REVISIONS, RuntimeConfig, load_runtime
 
-from verification.c08.predictions import prediction_rows
+from verification.c08.predictions import POLICIES, prediction_rows
 
 
 def environment(torch, *, portable=False):
@@ -166,16 +165,17 @@ def run_arm(engine, cohort, cohort_hash, media, media_hash, models, work_dir):
         index = record.pop("row_index")
         entry = cohort["entries"][index]
         result_rows.append(dict(record, job_row_index=index, sample_id=entry["sample_id"],
-                                original_row_index=entry["original_row_index"]))
+                                original_row_index=entry["original_row_index"], media_cohort=media.row_cohorts[index]))
     return {
         "engine": engine, "cohort_sha256": cohort_hash, "media_sha256": media_hash,
         "commit": commit, "source_sha256": source_hash, "environment": env, "model_revisions": MODEL_REVISIONS,
-        "policy": V1Config().run_signature if engine == "v1" else {"version": POLICY_VERSION, "prompt": PROMPT_SHA256},
+        "policy": POLICIES[engine], "chunk_boundaries": [len(sources)],
         "media_coverage": media.coverage, "timing": {
             "setup_seconds": setup, "processing_seconds": elapsed, "wall_seconds": setup + elapsed,
             "inference_seconds": stages.get("inference_seconds", stages.get("features_and_inference_seconds")),
             "rows_per_hour": len(sources) * 3600 / elapsed, "media_worker_seconds": sum(media_seconds),
             "stages": stages,
+            "cache_on_resume": "not_resumed",
         },
         "rows": prediction_rows(result_rows, cohort),
     }

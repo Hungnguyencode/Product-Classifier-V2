@@ -12,12 +12,15 @@ from openpyxl import Workbook
 from PIL import Image
 
 from product_classifier.config import SOURCE_FIELDS
+from product_classifier.production_artifacts import inspect_checkpoint
+from product_classifier.production_media import MediaAccessError, MediaResponseError
 from product_classifier.remote_artifacts import json_bytes, sha256
-from product_classifier.runtime_v2 import Runtime
+from product_classifier.runtime_v2 import MODEL_REVISIONS, Runtime
 from tests.parity.test_engine_v2 import helpers, model, verdict
 from verification.c08 import cohort as preparation
-from verification.c08 import gpu_bundle, gpu_worker, local_run, media_snapshot
-from verification.c08.benchmark import verify_gpu_import
+from verification.c08 import attempt_ledger, gpu_bundle, gpu_worker, local_run, media_snapshot
+from verification.c08.benchmark import read_document, verify_gpu_import
+from verification.c08.predictions import POLICIES
 from verification.c08.media_snapshot import SnapshotMedia, freeze, reference_report
 from verification.c08.scoring import evaluate, historical_report, labels_for
 
@@ -98,10 +101,12 @@ def cohort():
 
 def wire_run(cohort, engine, labels):
     return dict(engine=engine, cohort_sha256="cohort", media_sha256="media", commit="commit",
-                environment={"gpu": 0}, model_revisions={"qwen": "rev"}, source_sha256="source",
+                environment={"gpu": 0}, model_revisions=MODEL_REVISIONS, source_sha256="source",
+                policy=POLICIES[engine], chunk_boundaries=[len(labels)],
                 timing={"wall_seconds": 5}, rows=[
                     dict(job_row_index=i, original_row_index=entry["original_row_index"],
-                         sample_id=entry["sample_id"], classification=label, errors=["MEDIA_ERROR"] if label is None else [],
+                         sample_id=entry["sample_id"], classification=label, media_cohort="full_designs_available",
+                         errors=["NO_VALID_INFERENCE"] if label is None else [],
                          status="completed" if label else "failed")
                     for i, (entry, label) in enumerate(zip(cohort["entries"], labels))
                 ])
@@ -127,9 +132,12 @@ def test_evaluate_weighted_abstentions_pairing_transitions_and_mapping(cohort):
     assert original["paired_classified"]["v1"]["raw"]["total"] == 2
     assert original["providers"]["p1"]["v2"]["raw"]["coverage"] == 0.5
     assert report["runs"]["v1"]["timing"]["wall_seconds"] == 5
-    assert report["technical_errors"]["v2"] == {"MEDIA_ERROR": 1}
+    assert report["technical_errors"]["v2"] == {"completed": {}, "failed": {"NO_VALID_INFERENCE": 1}}
+    assert original["paired_classified"]["excluded"]["either"] == {
+        "rows": 1, "weight": 5, "human_labels": {"PER": {"rows": 1, "weight": 5}, "FIX": {"rows": 0, "weight": 0}},
+    }
     assert {(entry["from"], entry["to"]) for entry in original["error_transitions"]} == {
-        ("false_negative", "correct"), ("false_positive", "correct"), ("correct", "failed"),
+        ("false_negative", "correct"), ("false_positive", "correct"), ("correct", "inference_or_runtime_error"),
     }
     with pytest.raises(ValueError, match="same frozen cohort"):
         evaluate(cohort, "cohort", v1, dict(v2, media_sha256="different"), labels)
@@ -138,6 +146,32 @@ def test_evaluate_weighted_abstentions_pairing_transitions_and_mapping(cohort):
     with pytest.raises(ValueError, match="Invalid or duplicate"):
         evaluate(cohort, "cohort", v1, dict(v2, rows=[dict(v2["rows"][0], original_row_index=98), *v2["rows"][1:]]),
                  labels)
+
+
+def test_evaluation_requires_pins_policies_chunks_and_shared_decoded_media(cohort):
+    v1 = wire_run(cohort, "v1", ("FIX", "FIX", None))
+    v2 = wire_run(cohort, "v2", ("PER", "FIX", None))
+    labels = po_manifest(cohort)
+    for run in (v1, v2):
+        run["rows"][0]["media_cohort"] = "degraded_media_or_thumbnail"
+        run["rows"][2].update(media_cohort="no_decodable_media", errors=["NO_DECODABLE_MEDIA"])
+    report = evaluate(cohort, "cohort", v1, v2, labels)
+    replay = report["label_sets"]["original"]
+    assert replay["v2"]["raw"]["total"] == 3
+    assert replay["failed_by_cause"]["v2"]["media_unavailable"]["weight"] == 5
+    assert sum(group["v2"]["raw"]["total"] for group in replay["media_cohorts"].values()) == 3
+    historical = report["historical_v1_vs_v2"]["original"]["media_cohorts"]["no_decodable_media"]
+    assert historical["v1"]["raw"]["classified"] == 1 and historical["v2"]["raw"]["failed"] == 1
+    with pytest.raises(ValueError, match="pinned models"):
+        evaluate(cohort, "cohort", dict(v1, model_revisions={"qwen": "wrong"}),
+                 dict(v2, model_revisions={"qwen": "wrong"}), labels)
+    with pytest.raises(ValueError, match="V2 predictions"):
+        evaluate(cohort, "cohort", v1, dict(v2, policy=POLICIES["v1"]), labels)
+    with pytest.raises(ValueError, match="committed chunk boundaries"):
+        evaluate(cohort, "cohort", v1, dict(v2, chunk_boundaries=[1, 3]), labels)
+    v2["rows"][0]["media_cohort"] = "full_designs_available"
+    with pytest.raises(ValueError, match="disagree on decoded media"):
+        evaluate(cohort, "cohort", v1, v2, labels)
 
 
 def test_adjudication_is_explicit_and_does_not_replace_original(cohort):
@@ -289,6 +323,34 @@ def test_authorized_download_reuses_deduplicated_cache_and_keeps_offline_default
     assert result["entries"]["m00001"]["reason"] == "corrupt" and not (tmp_path / "m00001.asset").exists()
 
 
+def test_download_diagnostics_and_atomic_cache_publication(tmp_path, monkeypatch, cohort):
+    create_media(tmp_path, cohort)
+    transport = Mock()
+    approved = dict(scope(), fetch_approval_ref="fixture approval", fetch_hosts=["test.invalid"])
+    monkeypatch.setattr(media_snapshot, "ApprovedMedia", lambda *_: transport)
+    for error, reason in ((MediaResponseError("not_found", "gone"), "not_found"),
+                          (MediaResponseError("too_large", "oversized"), "too_large"),
+                          (MediaResponseError("access_denied", "forbidden"), "access_denied"),
+                          (MediaAccessError("redirect blocked"), "not_authorized"),
+                          (TimeoutError(), "timeout")):
+        transport.fetch.side_effect = error
+        result = freeze(cohort, "cohort", approved, tmp_path, fetch_missing=True)
+        assert result["entries"]["m00001"] == {"status": "unavailable", "reason": reason}
+    transport.fetch.side_effect = None
+    payload = (tmp_path / "m00002.png").read_bytes()
+    transport.fetch.return_value = (payload, "image/png")
+
+    def interrupt(source, target):
+        assert source.read_bytes() == payload and not target.exists()
+        raise OSError("simulated interruption before publication")
+
+    monkeypatch.setattr(media_snapshot.os, "replace", interrupt)
+    with pytest.raises(OSError, match="interruption"):
+        freeze(cohort, "cohort", approved, tmp_path, fetch_missing=True)
+    assert not (tmp_path / "m00001.asset").exists()
+    assert not list(tmp_path.glob(".c08-download-*"))
+
+
 def test_gpu_kit_verified_label_free_pack_native_resume_and_local_evaluation(tmp_path, monkeypatch, cohort):
     media_dir = tmp_path / "media"
     media_dir.mkdir()
@@ -314,7 +376,7 @@ def test_gpu_kit_verified_label_free_pack_native_resume_and_local_evaluation(tmp
     assert len(json.loads(data)["entries"]) == 3
     assert "gpu_worker" not in data and not (root / "verification/c08/scoring.py").exists()
     command = subprocess.run([sys.executable, "-E", "run.py", "--help"], cwd=root, check=True, capture_output=True)
-    assert b"--resume-sha256" in command.stdout
+    assert b"--ticket" in command.stdout
     with pytest.raises(ValueError, match="bundle SHA-256"):
         gpu_worker.load_bundle(root, "bad")
     blob = next((root / "blobs").iterdir())
@@ -340,28 +402,69 @@ def test_gpu_kit_verified_label_free_pack_native_resume_and_local_evaluation(tmp
         return Runtime((qwen,), helpers(), (0,))
 
     monkeypatch.setattr(gpu_worker, "load_runtime", runtime)
+    # Exercise checkpoint publication with a WAL-backed V2 database.
+    from product_classifier import engine_v2
+
+    original_connection = engine_v2._connection
+    wal_folders = set()
+
+    def wal_connection(folder):
+        db = original_connection(folder)
+        if folder not in wal_folders:
+            db.execute("PRAGMA journal_mode=WAL")
+            wal_folders.add(folder)
+        return db
+
+    monkeypatch.setattr(engine_v2, "_connection", wal_connection)
+    ledger = {"bundle_sha256": digest, "row_count": 3, "max_rows": 2,
+              "arms": {arm: {"pending": None, "accepted": []} for arm in ("v1", "v2")}}
     finals = []
     for arm in ("v1", "v2"):
-        first = tmp_path / (arm + "-1")
-        last = tmp_path / (arm + "-2")
-        summary = gpu_worker.attempt(root, digest, arm, first, 1)
-        assert summary["status"] == "PARTIAL" and summary["processed"] == 1
+        ticket = attempt_ledger.reserve(ledger, arm, 2)
+        with pytest.raises(ValueError, match="outstanding attempt"):
+            attempt_ledger.reserve(ledger, arm)
+        first = tmp_path / ticket["output"]
+        summary = gpu_worker.attempt(root, digest, arm, first, 2, ticket=ticket)
+        assert summary["status"] == "PARTIAL" and summary["processed"] == 2
         assert summary["predictions_sha256"] is None
         assert not (first / "predictions.json").exists()
+        attempt_ledger.accept(ledger, arm, first, summary["attempt_sha256"])
+        with pytest.raises(ValueError, match="row budget"):
+            attempt_ledger.reserve(ledger, arm, 1)
+        ticket = attempt_ledger.reserve(ledger, arm)
+        last = tmp_path / ticket["output"]
+        with pytest.raises(ValueError, match="latest parent"):
+            gpu_worker.attempt(root, digest, arm, last, 2, resume=first, resume_sha256=summary["attempt_sha256"],
+                               ticket=dict(ticket, parent_checkpoint_sha256="obsolete"))
+        with pytest.raises(ValueError, match="latest verified checkpoint"):
+            attempt_ledger.accept(ledger, arm, first, summary["attempt_sha256"])
         with pytest.raises(ValueError, match="Resume attempt SHA-256"):
             gpu_worker.attempt(root, digest, arm, last, 2, resume=first, resume_sha256="invalid")
         checkpoint = next(first.glob("checkpoint.*"))
         data = checkpoint.read_bytes()
+        if arm == "v2":
+            sources = [row["source"] for row in json.loads((root / "input.json").read_bytes())["entries"]]
+            assert len(inspect_checkpoint(checkpoint, {"qwen_devices": [0], "input_sha256": media_hash},
+                                          sources, "PARTIAL")[1]) == 2
+            with pytest.raises(ValueError, match="execution fingerprint"):
+                inspect_checkpoint(checkpoint, {"qwen_devices": [0], "input_sha256": "alias-input-hash"},
+                                   sources, "PARTIAL")
         checkpoint.write_bytes(data + b"changed")
         with pytest.raises(ValueError, match="matching partial checkpoint"):
             gpu_worker.attempt(root, digest, arm, last, 2, resume=first, resume_sha256=summary["attempt_sha256"])
         checkpoint.write_bytes(data)
         summary2 = gpu_worker.attempt(root, digest, arm, last, 2, resume=first,
-                                      resume_sha256=summary["attempt_sha256"])
-        assert summary2["status"] == "COMPLETED" and summary2["new_rows"] == 2
+                                      resume_sha256=summary["attempt_sha256"], ticket=ticket)
+        assert summary2["status"] == "COMPLETED" and summary2["new_rows"] == 1
+        assert attempt_ledger.accept(ledger, arm, last, summary2["attempt_sha256"])["processed"] == 3
         data = (last / "predictions.json").read_bytes()
         assert summary2["predictions_sha256"] == sha256(data)
-        finals.append(json.loads(data))
+        final, _ = read_document(last / "predictions.json", summary2["predictions_sha256"])
+        assert final["chunk_boundaries"] == [2, 3]
+        assert len(final["timing"]["setup_by_attempt"]) == 2
+        with pytest.raises(ValueError, match="SHA-256 mismatch"):
+            read_document(last / "predictions.json", "corrupt")
+        finals.append(final)
     assert calls == [True, True, False, False]
     manifest = root / "bundle.json"
     verify_gpu_import(*finals, manifest)

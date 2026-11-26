@@ -3,13 +3,14 @@
 import argparse
 import json
 import os
+import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from product_classifier.config import SOURCE_FIELDS, V1Config
 from product_classifier.engine_v2 import ACTIVE, ClassificationEngine
-from product_classifier.policy_v2 import POLICY_VERSION, PROMPT_SHA256
 from product_classifier.production_artifacts import engine_config, inspect_checkpoint
 from product_classifier.production_worker import prepare_runtime
 from product_classifier.remote_artifacts import checkpoint_rows, json_bytes, sha256
@@ -17,7 +18,7 @@ from product_classifier.runtime_v2 import MODEL_REVISIONS, load_runtime
 
 from verification.c08.local_run import environment, run_legacy
 from verification.c08.media_snapshot import SnapshotMedia, relative_path
-from verification.c08.predictions import prediction_rows
+from verification.c08.predictions import POLICIES, prediction_rows
 
 
 def read_json(path):
@@ -85,7 +86,8 @@ def v1_step(work, rows, identity, media, runtime, max_rows, parent, seed):
 
 
 def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
-    spec = {"qwen_devices": [0], "input_sha256": identity["input_sha256"]}
+    # The shared C05 validator derives media_revision from this spec key.
+    spec = {"qwen_devices": [0], "input_sha256": identity["media_sha256"]}
     config = engine_config(spec, work / "models")
     root = work / "engine"
     engine = ClassificationEngine(root, load_row=media, config=config, runtime_factory=lambda _: runtime)
@@ -107,29 +109,32 @@ def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
     if status["state"] not in ("INTERRUPTED", "COMPLETED"):
         raise RuntimeError(f"C08 V2 engine failed: {status['last_error']}")
     path = root / job / "job.sqlite3"
+    snapshot = work / "committed.sqlite3"
+    with closing(sqlite3.connect(path)) as live, closing(sqlite3.connect(snapshot)) as saved:
+        live.backup(saved)
     outcome = "COMPLETED" if status["state"] == "COMPLETED" else "PARTIAL"
-    checked_id, checked = inspect_checkpoint(path, spec, rows, outcome)
+    checked_id, checked = inspect_checkpoint(snapshot, spec, rows, outcome)
     target = min((parent["processed"] if parent else 0) + max_rows, len(rows))
-    if checked_id != job or len(checked) != target:
+    if checked_id != job or [row["row_index"] for row in checked] != list(range(target)):
         raise ValueError("V2 attempt did not conserve its committed records")
     by_index = {row["row_index"]: row for row in checked}
     if any(by_index.get(row["row_index"]) != row for row in records):
         raise ValueError("Resume changed a committed V2 checkpoint entry")
-    return checked, status["timings"], path.read_bytes(), job
+    return checked, status["timings"], snapshot.read_bytes(), job
 
 
-def mapped(records, cohort):
+def mapped(records, cohort, media_cohorts):
     results = []
     for record in records:
         index = record["row_index"]
         entry = cohort["entries"][index]
         results.append(dict(job_row_index=index, sample_id=entry["sample_id"],
-                            original_row_index=entry["original_row_index"],
+                            original_row_index=entry["original_row_index"], media_cohort=media_cohorts[index],
                             **{key: record[key] for key in ("status", "classification", "errors", "source_used")}))
     return prediction_rows(results, cohort, complete=False)
 
 
-def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha256=None):
+def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha256=None, ticket=None):
     wall = time.perf_counter()
     if type(max_rows) is not int or max_rows < 1 or bool(resume) != bool(resume_sha256) or output.exists():
         raise ValueError("Choose a fresh output, a positive row budget and (for resume) the prior attempt SHA-256")
@@ -137,16 +142,26 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
         raise ValueError("Choose v1 or v2")
     bundle, cohort, media = load_bundle(root, digest)
     sources = [row["source"] for row in cohort["entries"]]
-    policy = V1Config().run_signature if engine == "v1" else {"version": POLICY_VERSION, "prompt": PROMPT_SHA256}
     identity = {key: bundle[key] for key in ("commit", "cohort_sha256", "media_sha256", "model_revisions")}
     identity.update(engine=engine, bundle_sha256=digest, input_sha256=bundle["files"]["input.json"],
-                    source_sha256=digest, policy=policy)
+                    source_sha256=digest, policy=POLICIES[engine], chunk_rows=max_rows)
     name = "checkpoint.jsonl" if engine == "v1" else "checkpoint.sqlite3"
     parent, seed = read_parent(resume, resume_sha256, identity, cohort, name) if resume else (None, None)
+    committed = parent["processed"] if parent else 0
+    parent_sha = parent["checkpoint_sha256"] if parent else None
+    chunk_boundaries = list(parent["chunk_boundaries"]) if parent else []
+    if chunk_boundaries != list(range(max_rows, committed + 1, max_rows)):
+        raise ValueError("Resume requires the recorded fixed chunk boundaries")
+    if ticket is not None:
+        expected = {"bundle_sha256": digest, "engine": engine, "attempt": len(chunk_boundaries) + 1,
+                    "max_rows": max_rows, "processed_before": committed,
+                    "parent_attempt_sha256": resume_sha256, "parent_checkpoint_sha256": parent_sha}
+        if any(ticket.get(key) != value for key, value in expected.items()) or output.name != ticket.get("output"):
+            raise ValueError("Attempt ticket differs from its bundle, output or latest parent checkpoint")
     with tempfile.TemporaryDirectory(prefix="c08-gpu-", dir=output.parent) as temporary:
         work = Path(temporary)
         setup = time.perf_counter()
-        pinned = prepare_runtime(work, {"qwen_devices": [0], "input_sha256": identity["input_sha256"],
+        pinned = prepare_runtime(work, {"qwen_devices": [0], "input_sha256": identity["media_sha256"],
                                        "resume_runtime": parent["runtime"] if parent else None})
         os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         import torch
@@ -154,7 +169,7 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
         env = environment(torch, portable=True)
         if parent and env != parent["environment"]:
             raise RuntimeError("Resume requires the same pinned runtime and GPU type")
-        runtime = load_runtime(engine_config({"qwen_devices": [0], "input_sha256": identity["input_sha256"]},
+        runtime = load_runtime(engine_config({"qwen_devices": [0], "input_sha256": identity["media_sha256"]},
                                              work / "models").runtime, legacy=(engine == "v1"))
         if runtime.devices != (0,) or runtime.fallback or len(runtime.helpers) != 3 or any(
             helper is None for helper in runtime.helpers
@@ -169,7 +184,10 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
         torch.cuda.synchronize(0)
         processing = time.perf_counter() - start
         media.assert_unchanged_during_run()
-        rows = mapped(records, cohort)
+        media_cohorts = {row["job_row_index"]: row["media_cohort"] for row in parent["rows"]} if parent else {}
+        media_cohorts.update(media.row_cohorts)
+        rows = mapped(records, cohort, media_cohorts)
+        chunk_boundaries.append(len(rows))
         if parent:
             by_index = {row["job_row_index"]: row for row in rows}
             if any(by_index.get(row["job_row_index"]) != row for row in parent["rows"]):
@@ -181,18 +199,22 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
                 if old != new:
                     raise ValueError("Resume changed previously committed V1 checkpoint entries")
         previous = parent["timing"] if parent else {}
-        added = len(rows) - (parent["processed"] if parent else 0)
+        added = len(rows) - committed
+        wall_seconds = time.perf_counter() - wall
+        setup_by_attempt = [*previous.get("setup_by_attempt", []), setup]
         timing = {"setup_seconds": setup + previous.get("setup_seconds", 0),
                   "processing_seconds": processing + previous.get("processing_seconds", 0),
                   "inference_seconds": stages.get("inference_seconds", stages.get("features_and_inference_seconds")),
-                  "wall_seconds": time.perf_counter() - wall + previous.get("wall_seconds", 0), "stages": stages}
+                  "wall_seconds": wall_seconds + previous.get("wall_seconds", 0), "stages": stages,
+                  "setup_by_attempt": setup_by_attempt,
+                  "cache_on_resume": "v1_image_cache_restored" if engine == "v1" else "v2_memory_caches_cold"}
         timing["rows_per_hour"] = len(rows) * 3600 / timing["processing_seconds"]
         summary = {"identity": identity, "environment": env, "runtime": pinned,
                    "status": "COMPLETED" if len(rows) == len(sources) else "PARTIAL",
                    "processed": len(rows), "new_rows": added, "pending": len(sources) - len(rows),
                    "engine_job_id": job, "rows": rows, "timing": timing, "checkpoint_sha256": sha256(checkpoint),
-                   "parent_attempt_sha256": resume_sha256, "parent_checkpoint_sha256":
-                   parent["checkpoint_sha256"] if parent else None}
+                   "chunk_boundaries": chunk_boundaries, "ticket": ticket,
+                   "parent_attempt_sha256": resume_sha256, "parent_checkpoint_sha256": parent_sha}
         published = work / "published"
         published.mkdir()
         (published / name).write_bytes(checkpoint)
@@ -203,6 +225,7 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
             prediction_rows(rows, cohort)
             prediction_bytes = json_bytes(dict(
                 identity, environment=env, timing=timing, media_coverage=media.coverage, rows=rows,
+                chunk_boundaries=chunk_boundaries,
             ))
             prediction_sha256 = sha256(prediction_bytes)
             (published / "predictions.json").write_bytes(prediction_bytes)
@@ -216,14 +239,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--bundle-sha256", required=True)
-    parser.add_argument("--engine", choices=("v1", "v2"), required=True)
+    parser.add_argument("--ticket", required=True, help="JSON printed by the local attempt ledger")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--max-rows", type=int, default=600)
     parser.add_argument("--resume-dir", type=Path)
-    parser.add_argument("--resume-sha256")
     args = parser.parse_args()
-    print(json.dumps(attempt(args.bundle, args.bundle_sha256, args.engine, args.out, args.max_rows,
-                             resume=args.resume_dir, resume_sha256=args.resume_sha256)))
+    ticket = json.loads(args.ticket)
+    if not isinstance(ticket, dict) or not ticket.get("reservation"):
+        parser.error("Use the outstanding ticket from the local attempt ledger")
+    print(json.dumps(attempt(args.bundle, args.bundle_sha256, ticket["engine"], args.out, ticket["max_rows"],
+                             resume=args.resume_dir, resume_sha256=ticket["parent_attempt_sha256"], ticket=ticket)))
 
 
 if __name__ == "__main__":

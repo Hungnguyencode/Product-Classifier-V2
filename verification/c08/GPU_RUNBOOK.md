@@ -26,7 +26,7 @@ python -X utf8 -m verification.c08.benchmark freeze-media --cohort $cohort --sco
 (Get-FileHash $snapshot -Algorithm SHA256).Hash.ToLowerInvariant()
 ```
 
-Mỗi URL đã trim map tới một ID, nên các tham chiếu lặp dùng chung kết quả truy xuất. Asset ngoài scope bị loại. File thiếu, hỏng, trùng tên hoặc không đọc được có mã riêng. Lỗi dùng HTTPS mà transport không phân loại chi tiết được ghi `download_failed`. 16 tham chiếu HTTP trong cohort cần byte cache có nguồn gốc được xác minh hoặc được tính thiếu. Giữ nguyên URL gốc trong cohort. Đối chiếu các lý do trước khi chạy để hiểu coverage. Hai engine dùng chung snapshot.
+Mỗi URL đã trim map tới một ID. File chỉ được công bố sau khi tải, kiểm decode, flush và đổi tên nguyên tử. Manifest phân biệt thiếu, từ chối quyền, redirect không hợp lệ, quá cỡ, timeout, giới hạn lượt tải và ảnh hỏng. 16 tham chiếu HTTP cần byte cache đã xác minh hoặc được tính thiếu. Freeze kiểm ảnh ở chế độ strict, gồm JPEG bị cắt cụt. V1 và V2 cùng dùng các byte đã qua freeze và loader hiện có, với giới hạn trang PDF như nhau. V1 lịch sử có thể đã chấp nhận media khác.
 
 ```powershell
 $frozen = Get-Content $snapshot -Raw | ConvertFrom-Json -AsHashtable
@@ -63,9 +63,19 @@ if ($LASTEXITCODE -ne 0) { throw "C08 archive failed" }
 
 Lưu `bundle_sha256` in ra từ lệnh pack. Kích thước báo bởi `bundle_bytes` là kích thước gói đã dedup theo nội dung. Pack từ chối snapshot có 0 media khả dụng. Hai lệnh trên chỉ ghi file local. Sau khi quyền được xác nhận, PO có thể tạo một Kaggle Dataset **private** từ duy nhất `c08-bundle.tar`, rồi gắn đúng phiên bản vào notebook private. Credential quản lý ngoài repo. Xác nhận private trước khi chạy. [Kaggle datasets](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets.md).
 
-## 3. Chạy hai arm Kaggle độc lập
+## 3. Đặt lượt, chạy và nhận checkpoint
 
-Dùng hai lượt chạy riêng trên cùng loại GPU T4 và cùng runtime. Bật Internet để C05 lấy package và trọng số công khai đã pin. Worker chỉ dùng Qwen trên CUDA 0, các helper trên CPU. Dán cell sau vào notebook private. Điền `mounted` theo đường dẫn Kaggle hiển thị và thay `digest` bằng SHA đã lưu. Chạy một lượt với `arm = "v1"`, rồi một lượt riêng với `arm = "v2"`.
+Dùng một bản môi trường Kaggle đã pin cho cả hai arm. Chọn **Pin to original environment** nếu giao diện có tùy chọn, lưu Python/Torch/CUDA, package và loại T4 từ `attempt.json`. Hai arm cần cùng môi trường và đều chỉ dùng CUDA 0 cho Qwen. Runtime dùng các pin C05 trong `production_worker.PACKAGES` và PyTorch CUDA từ image Kaggle. Internet cần truy cập nguồn package, Hugging Face cho Qwen/CLIP/YuNet và ModelScope cho ba ONNX RapidOCR. Nếu nguồn pin thiếu hoặc môi trường đã đổi, dừng và kiểm tra trước khi tiếp tục arm còn lại.
+
+Giữ duy nhất một ledger local cạnh `bundle.json`. Lệnh đầu cố định ngân sách mỗi lượt cho **cả hai arm**. Dùng 600 để chạy trọn arm, hoặc 150 để có checkpoint đều. Với mỗi lượt đặt một ticket và dùng ticket đúng một lần.
+
+```powershell
+$arm = "v1"  # Sau đó dùng "v2" trong lượt độc lập
+$ledgerBundle = "$bundle/bundle.json"
+python -X utf8 -m verification.c08.attempt_ledger --bundle $ledgerBundle reserve $arm --max-rows 150
+```
+
+Copy JSON ticket nguyên dòng vào cell. Dùng đường dẫn archive private đã mount. Nếu ticket có parent SHA, mount thư mục kết quả của lượt được ledger chấp nhận gần nhất và điền `resume_dir`.
 
 ```python
 import hashlib
@@ -77,15 +87,12 @@ import tempfile
 from pathlib import Path
 
 mounted = Path("/kaggle/input/REPLACE_WITH_PRIVATE_MOUNT/c08-bundle.tar")
-digest = "REPLACE_WITH_LOCAL_BUNDLE_SHA256"
-arm = "v1"
-attempt_name = f"c08-{arm}-a1"
-max_rows = 600
+ticket = json.loads(r'''PASTE_RESERVED_TICKET_JSON''')
+digest = ticket["bundle_sha256"]
 resume_dir = None
-resume_sha256 = None
 
 with tempfile.TemporaryDirectory(prefix="c08-input-") as temporary:
-    root = Path(temporary)
+    root = Path(temporary).resolve()
     with tarfile.open(mounted) as archive:
         archive.extractall(root, filter="data")
     manifest = (root / "bundle.json").read_bytes()
@@ -95,22 +102,36 @@ with tempfile.TemporaryDirectory(prefix="c08-input-") as temporary:
         path = (root / name).resolve()
         if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             raise ValueError("C08 bundle member mismatch")
-    command = [sys.executable, str(root / "run.py"), "--bundle", str(root), "--bundle-sha256", digest,
-               "--engine", arm, "--max-rows", str(max_rows), "--out", f"/kaggle/working/{attempt_name}"]
+    command = [sys.executable, "-E", str(root / "run.py"), "--bundle", str(root), "--bundle-sha256", digest,
+               "--ticket", json.dumps(ticket), "--out", "/kaggle/working/" + ticket["output"]]
     if resume_dir:
-        command += ["--resume-dir", str(resume_dir), "--resume-sha256", resume_sha256]
-    subprocess.run(command, check=True)
+        command += ["--resume-dir", str(Path(resume_dir).resolve())]
+    subprocess.run(command, cwd=root, check=True)
 ```
 
-Để chia quota hoặc thời gian, đặt `max_rows = 150` cho từng lượt. Khi báo `PARTIAL`, lưu output private và SHA `attempt_sha256` in ra. Gắn output private của lượt đó vào phiên mới, đặt `resume_dir` tới thư mục chứa `attempt.json` cùng checkpoint, `resume_sha256` bằng SHA lượt trước và đổi `attempt_name` thành tên mới. Giữ bundle và arm cũ. Lặp đến `COMPLETED`. V1 resume từ JSONL và khôi phục cache gốc theo checkpoint. V2 dùng SQLite và cache trong bộ nhớ khởi động lại mỗi lượt. Kết quả được công bố khi lượt dừng sạch. Hard kill trước thời điểm công bố cần chạy lại phần sau checkpoint đã lưu.
+Tải thư mục output private về local. Dùng `attempt_sha256` từ log worker. Ledger kiểm đúng ticket, parent và checkpoint trước khi cho đặt lượt tiếp theo.
+
+```powershell
+$attempt = "$c08/attempts/REPLACE_WITH_TICKET_OUTPUT"
+$attemptSha = "PASTE_ATTEMPT_SHA256_FROM_WORKER"
+python -X utf8 -m verification.c08.attempt_ledger --bundle $ledgerBundle accept $arm --output $attempt --sha256 $attemptSha
+if ($LASTEXITCODE -ne 0) { throw "C08 checkpoint was not accepted" }
+# Chỉ khi còn PARTIAL
+python -X utf8 -m verification.c08.attempt_ledger --bundle $ledgerBundle reserve $arm
+```
+
+Nếu lượt mất trước lúc công bố, xác nhận Kaggle đã dừng và không có artifact, rồi dùng `release $arm --reservation ID --confirmed-stopped` với cùng lệnh ledger. Giữ các output và SHA đã nhận. Ledger chặn đặt trùng và chọn checkpoint cũ qua quy trình local. Kaggle không chia sẻ khóa giữa hai session, nên giữ một ledger và một người điều phối, không dùng lại ticket.
+
+V1 phục hồi image cache từ JSONL. V2 dùng SQLite backup và cache RAM khởi động rỗng ở mỗi resume. Báo riêng setup từng lượt, setup tổng, inference và processing. Dùng cùng ranh giới chunk ghi trong báo cáo để so sánh tốc độ. Kết quả chỉ công bố khi lượt dừng sạch.
 
 ## 4. Tải prediction hoàn tất và chấm local
 
 Tải `predictions.json` từ mỗi arm hoàn tất. Lưu lần lượt vào `$c08/v1-gpu.json` và `$c08/v2-gpu.json`. Đối chiếu SHA-256 của mỗi file với `predictions_sha256` do lượt tương ứng in ra. Giữ cả bundle local, checkpoint và output trong vùng private được duyệt. Workbook và manifest nhãn ở local. Evaluator kiểm file prediction tham chiếu đúng bundle đã chuẩn bị.
 
 ```powershell
-Get-FileHash "$c08/v1-gpu.json", "$c08/v2-gpu.json" -Algorithm SHA256
-python -X utf8 -m verification.c08.benchmark evaluate --cohort $cohort --po-labels $labels --gpu-bundle "$bundle/bundle.json" --v1 "$c08/v1-gpu.json" --v2 "$c08/v2-gpu.json" --out "$c08/comparison-gpu.json"
+$v1Sha = "PASTE_V1_PREDICTIONS_SHA256_FROM_WORKER"
+$v2Sha = "PASTE_V2_PREDICTIONS_SHA256_FROM_WORKER"
+python -X utf8 -m verification.c08.benchmark evaluate --cohort $cohort --po-labels $labels --gpu-bundle $ledgerBundle --v1 "$c08/v1-gpu.json" --v1-sha256 $v1Sha --v2 "$c08/v2-gpu.json" --v2-sha256 $v2Sha --out "$c08/comparison-gpu.json"
 ```
 
-`historical_v1_vs_v2` dùng V1 lịch sử. `label_sets` đối chiếu V1 chạy lại và V2 trên cùng snapshot. Hai phần đều báo raw, weighted, provider, coverage và chuyển lỗi. `runs` ghi setup, inference, processing và tổng thời gian các lượt; số này không gồm hàng đợi Kaggle hoặc upload. Chỉ số inference V1 gồm helper và inference, còn V2 báo stage riêng. Vẫn có thể dùng [lệnh chạy nội bộ](README.md#3-chạy-v1-rồi-v2-single-trên-cùng-một-máy-nội-bộ) trên cùng cohort và snapshot với hai arm nội bộ.
+`historical_v1_vs_v2` dùng V1 lịch sử, với trạng thái media lịch sử chưa biết. `label_sets` đối chiếu replay V1/V2 trên cùng snapshot. Mỗi phần giữ 600 dòng, tách thiết kế giải mã đầy đủ, degraded/thumbnail và thiếu media. Báo lỗi media riêng với lỗi suy luận/runtime và phân bố nhãn, số dòng, trọng số bị loại khỏi paired. Số liệu timing không gồm hàng đợi Kaggle hoặc upload. Stage V1 gồm helper và inference, còn V2 ghi riêng từng stage. Có thể dùng [lệnh chạy nội bộ](README.md#3-chạy-v1-rồi-v2-single-trên-cùng-một-máy-nội-bộ) cho cả hai arm với cùng snapshot.

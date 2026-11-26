@@ -1,20 +1,25 @@
 """Bind a local-only byte snapshot to every unique media reference in the cohort."""
 
 import io
+import os
 import re
 import stat
+import tempfile
 from collections import Counter
+from http.client import HTTPException
 from pathlib import PurePosixPath
 from threading import Lock
 
 from product_classifier.config import V1Config
+from product_classifier.engine_v2 import _lease
 from product_classifier.media import MediaLoader, split_urls
-from product_classifier.production_media import ApprovedMedia, approved_target
+from product_classifier.production_media import ApprovedMedia, MediaAccessError, MediaResponseError, approved_target
 from product_classifier.remote_artifacts import json_bytes, sha256
 
 MAX_BYTES = V1Config().max_download_bytes
 UNAVAILABLE = {"not_authorized", "not_found", "access_denied", "download_failed", "not_collected", "too_large",
-               "corrupt", "empty", "ambiguous_local_file"}
+               "corrupt", "empty", "ambiguous_local_file", "timeout", "http_error", "rate_limited", "invalid_redirect"}
+MEDIA_COHORTS = ("full_designs_available", "degraded_media_or_thumbnail", "no_decodable_media")
 
 
 def inventory(cohort):
@@ -177,13 +182,39 @@ def get_missing(root, key, url, hosts, transport, loader):
         return {"status": "unavailable", "reason": "not_authorized"}
     try:
         payload, _ = transport.fetch(url)
-    except (OSError, ValueError):
-        return {"status": "unavailable", "reason": "download_failed"}
+    except MediaAccessError:
+        reason = "not_authorized"
+    except MediaResponseError as exc:
+        reason = exc.reason
+    except TimeoutError:
+        reason = "timeout"
+    except (OSError, ValueError, HTTPException):
+        reason = "download_failed"
+    else:
+        return publish_download(root, key, payload, loader)
+    return {"status": "unavailable", "reason": reason}
+
+
+def publish_download(root, key, payload, loader):
     name = f"{key}.asset"
     entry = validate_payload(payload, name, loader)
     if entry["status"] == "available":
-        with (root / name).open("xb") as target:
-            target.write(payload)
+        lease = _lease(root / f".c08-{key}.lock")
+        if lease is None:
+            raise RuntimeError("Another process is publishing the same cached media")
+        with lease:
+            if (root / name).exists():
+                return inspect_media(root, name, loader)
+            target = tempfile.NamedTemporaryFile(dir=root, prefix=".c08-download-", delete=False)
+            path = root / os.path.basename(target.name)
+            try:
+                with target:
+                    target.write(payload)
+                    target.flush()
+                    os.fsync(target.fileno())
+                os.replace(path, root / name)
+            finally:
+                path.unlink(missing_ok=True)
     return entry
 
 
@@ -229,6 +260,7 @@ class SnapshotMedia:
         self.entries = document["entries"]
         self.root = root
         self.failures = []
+        self.row_cohorts = {}
         self.lock = Lock()
         reasons = Counter()
         for key, entry in self.entries.items():
@@ -271,7 +303,18 @@ class SnapshotMedia:
         return data, entry["content_type"]
 
     def load_row(self, index, row):
-        return self.media.load_row(index, row)
+        fetched = self.media.load_row(index, row)
+        artworks = fetched["artworks"]
+        designs = {artwork["url"] for artwork in artworks if artwork["source"] == "design"}
+        if not artworks:
+            cohort = "no_decodable_media"
+        elif not fetched["errors"] and len(designs) == fetched["design_url_count"] and designs:
+            cohort = "full_designs_available"
+        else:
+            cohort = "degraded_media_or_thumbnail"
+        with self.lock:
+            self.row_cohorts[index] = cohort
+        return fetched
 
     def assert_unchanged_during_run(self):
         if self.failures:

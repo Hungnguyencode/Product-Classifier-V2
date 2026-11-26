@@ -6,17 +6,27 @@ import socket
 from urllib.parse import urljoin, urlsplit
 
 
+class MediaAccessError(ValueError):
+    """A URL or resolved address failed the approved transport boundary."""
+
+
+class MediaResponseError(OSError):
+    def __init__(self, reason, message):
+        super().__init__(message)
+        self.reason = reason
+
+
 def approved_target(url, hosts):
     if not isinstance(url, str) or "\\" in url or any(ord(char) <= 32 or ord(char) == 127 for char in url):
-        raise ValueError("Invalid media URL")
+        raise MediaAccessError("Invalid media URL")
     try:
         parts = urlsplit(url)
         host, port = parts.hostname, parts.port
     except ValueError:
-        raise ValueError("Invalid media URL") from None
+        raise MediaAccessError("Invalid media URL") from None
     if (parts.scheme != "https" or host not in hosts or port not in (None, 443)
             or parts.username is not None or parts.password is not None or parts.fragment):
-        raise ValueError("Media URL is outside the approved HTTPS hosts")
+        raise MediaAccessError("Media URL is outside the approved HTTPS hosts")
     return parts
 
 
@@ -29,7 +39,7 @@ def public_address(host):
         if ip.version == 6 and ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
         if not ip.is_global or ip.is_multicast or ip.is_reserved:
-            raise ValueError("Media host has a non-public address")
+            raise MediaAccessError("Media host has a non-public address")
     return addresses[0][4][0]
 
 
@@ -64,15 +74,19 @@ class ApprovedMedia:
                 if response.status in (301, 302, 303, 307, 308):
                     redirect = response.getheader("Location")
                     if not redirect:
-                        raise ValueError("Media redirect has no destination")
+                        raise MediaResponseError("invalid_redirect", "Media redirect has no destination")
                     url = urljoin(url, redirect)
                     continue
                 if response.status != 200:
-                    raise OSError("Media server returned a non-success status")
+                    reason = {401: "access_denied", 403: "access_denied", 404: "not_found",
+                              410: "not_found", 429: "rate_limited"}.get(response.status, "http_error")
+                    raise MediaResponseError(reason, "Media server returned a non-success status")
                 data = response.read(self.byte_limit + 1)
-                if not data or len(data) > self.byte_limit:
-                    raise ValueError("Media byte limit exceeded or response empty")
+                if not data:
+                    raise MediaResponseError("empty", "Media response is empty")
+                if len(data) > self.byte_limit:
+                    raise MediaResponseError("too_large", "Media byte limit exceeded")
                 return data, response.getheader("Content-Type", "")
             finally:
                 connection.close()
-        raise ValueError("Media redirect limit exceeded")
+        raise MediaResponseError("invalid_redirect", "Media redirect limit exceeded")
