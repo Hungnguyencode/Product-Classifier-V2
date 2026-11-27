@@ -41,7 +41,79 @@ $arm = 'v2-A'
 python -X utf8 -m verification.c08.attempt_ledger --bundle $ledger reserve $arm --max-rows $n
 ```
 
-Gắn cùng archive private cho tất cả candidate. Chạy cell C08 bằng JSON ticket. Tải `attempt.json`, checkpoint và predictions của arm xong, rồi đối chiếu và nhận lượt. Đổi `$arm` thành `v2-B` để đặt lượt B. Chỉ chạy `v2-C` nếu còn cần kiểm tra lợi ích của policy chân dung sau khi đọc A/B. Mỗi candidate chạy một lượt trên cùng 95 dòng. Dùng chung media, không chạy lại V1 hay V2 baseline.
+Gắn cùng dataset private cho tất cả candidate. Dán **nguyên cell Kaggle bên dưới** (tự động hỗ trợ cả file `.tar` gốc lẫn thư mục Kaggle tự giải nén, kiểm tra đủ SHA-256 + kích thước mọi file và `blobs/*.asset`, đồng thời hiển thị tiến độ đã commit thực tế trên `stderr` và in JSON kết quả cuối trên `stdout`). Tải `attempt.json`, checkpoint và predictions của arm xong, rồi đối chiếu và nhận lượt. Đổi `$arm` thành `v2-B` để đặt lượt B. Chỉ chạy `v2-C` nếu còn cần kiểm tra lợi ích của policy chân dung sau khi đọc A/B. Mỗi candidate chạy một lượt trên cùng 95 dòng. Dùng chung media, không chạy lại V1 hay V2 baseline.
+
+```python
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+# Trỏ tới thư mục dataset private đã mount (hỗ trợ cả .tar gốc lẫn dataset Kaggle tự giải nén)
+mounted = Path("/kaggle/input/REPLACE_WITH_PRIVATE_MOUNT")
+ticket = json.loads(r'''PASTE_RESERVED_TICKET_JSON''')
+digest = ticket["bundle_sha256"]
+resume_dir = None  # Điền đường dẫn thư mục output lượt trước nếu cần resume
+out_dir = Path("/kaggle/working") / ticket["output"]
+
+
+def stage_and_verify(src: Path, dst: Path, expected_sha: str) -> None:
+    src, dst = src.resolve(), dst.resolve()
+    if src.is_file() and tarfile.is_tarfile(src):
+        with tarfile.open(src) as archive:
+            archive.extractall(dst, filter="data")
+    elif src.is_dir():
+        tars = sorted(src.glob("*.tar"))
+        if len(tars) == 1 and not (src / "bundle.json").is_file():
+            with tarfile.open(tars[0]) as archive:
+                archive.extractall(dst, filter="data")
+        else:
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+    else:
+        raise FileNotFoundError(f"Unsupported Kaggle input path: {src}")
+
+    manifest_raw = (dst / "bundle.json").read_bytes()
+    if hashlib.sha256(manifest_raw).hexdigest() != expected_sha:
+        raise ValueError("C09 bundle.json SHA-256 mismatch")
+    manifest = json.loads(manifest_raw)
+    for name, expected in manifest["files"].items():
+        path = (dst / name).resolve()
+        if not path.is_relative_to(dst) or not path.is_file():
+            raise FileNotFoundError(f"Missing bundle member: {name}")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise ValueError(f"C09 bundle member SHA-256 mismatch: {name}")
+
+    media_doc = json.loads((dst / "media.json").read_bytes())
+    blobs = 0
+    for key, entry in media_doc["entries"].items():
+        if entry["status"] != "available":
+            continue
+        blob = (dst / entry["file"]).resolve()
+        if not blob.is_relative_to(dst) or not blob.is_file():
+            raise FileNotFoundError(f"Missing media blob for {key}: {entry['file']}")
+        data = blob.read_bytes()
+        if len(data) != entry["bytes"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise ValueError(f"Corrupted media blob for {key}: {entry['file']}")
+        blobs += 1
+    print(f"[C09 STAGE] Verified {len(manifest['files'])} files and {blobs} media blobs OK", file=sys.stderr, flush=True)
+
+
+with tempfile.TemporaryDirectory(prefix="c09-input-") as temporary:
+    root = Path(temporary).resolve()
+    stage_and_verify(mounted, root, digest)
+    command = [
+        sys.executable, "-E", str(root / "run.py"),
+        "--bundle", str(root), "--bundle-sha256", digest,
+        "--ticket", json.dumps(ticket), "--out", str(out_dir),
+    ]
+    if resume_dir:
+        command += ["--resume-dir", str(Path(resume_dir).resolve())]
+    subprocess.run(command, cwd=root, check=True)
+```
 
 ```powershell
 $outDir = 'REPLACE_WITH_DOWNLOADED_ATTEMPT_DIRECTORY'

@@ -1,13 +1,11 @@
-"""Independent A10 readiness tests for C09 Kaggle layouts, blobs integrity, and live progress."""
+"""Independent A10-Final readiness tests for C09 Kaggle bootstrap and native live progress."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import sys
 import tarfile
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -19,43 +17,7 @@ from product_classifier.runtime_v2 import Runtime
 from tests.parity.test_engine_v2 import helpers
 from tests.parity.test_quality_benchmark import cohort, create_media, wire_run
 from verification.c08 import attempt_ledger, gpu_bundle, gpu_worker
-
-
-def stage_kaggle_input(mounted: Path, root: Path, expected_bundle_sha256: str) -> None:
-    """Stage either a .tar archive or a Kaggle auto-unpacked directory, verifying files AND blobs."""
-    root = root.resolve()
-    mounted = mounted.resolve()
-    if mounted.is_file() and tarfile.is_tarfile(mounted):
-        with tarfile.open(mounted) as archive:
-            archive.extractall(root, filter="data")
-    elif mounted.is_dir():
-        tar_files = sorted(mounted.glob("*.tar"))
-        if len(tar_files) == 1 and not (mounted / "bundle.json").is_file():
-            with tarfile.open(tar_files[0]) as archive:
-                archive.extractall(root, filter="data")
-        else:
-            shutil.copytree(mounted, root, dirs_exist_ok=True)
-    else:
-        raise FileNotFoundError(f"Unsupported Kaggle input path: {mounted}")
-
-    manifest_raw = (root / "bundle.json").read_bytes()
-    if hashlib.sha256(manifest_raw).hexdigest() != expected_bundle_sha256:
-        raise ValueError("C09 bundle manifest SHA-256 mismatch")
-    manifest = json.loads(manifest_raw)
-    for name, expected in manifest["files"].items():
-        path = (root / name).resolve()
-        if not path.is_relative_to(root) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            raise ValueError(f"C09 bundle member mismatch: {name}")
-    media_doc = json.loads((root / "media.json").read_bytes())
-    for key, entry in media_doc["entries"].items():
-        if entry["status"] != "available":
-            continue
-        blob_path = (root / entry["file"]).resolve()
-        if not blob_path.is_relative_to(root) or not blob_path.is_file():
-            raise FileNotFoundError(f"Missing media blob for {key}: {entry['file']}")
-        blob_bytes = blob_path.read_bytes()
-        if len(blob_bytes) != entry["bytes"] or hashlib.sha256(blob_bytes).hexdigest() != entry["sha256"]:
-            raise ValueError(f"Corrupted media blob for {key}: {entry['file']}")
+from verification.c09.kaggle_bootstrap import stage_and_verify
 
 
 def _build_challenge_bundle(tmp_path, cohort_data):
@@ -91,12 +53,37 @@ def _build_challenge_bundle(tmp_path, cohort_data):
     return bundle_dir, packed, saved
 
 
-def test_kaggle_both_input_layouts_and_missing_blobs_guard(tmp_path, monkeypatch, cohort):
-    """Explicitly test TAR archive layout, Kaggle auto-unpacked layout, and missing blobs/ failure guard."""
+def _mock_gpu_runtime(monkeypatch, saved, *, responses=None):
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(synchronize=Mock())))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
+    monkeypatch.setattr(gpu_worker, "prepare_runtime", lambda *_: {"fixture": True})
+    monkeypatch.setattr(gpu_worker, "environment", lambda *_, **__: saved["environment"])
+
+    seq = list(responses or [
+        {"classification": "PER", "confidence": 0.92, "needs_review": False, "evidence": ["personal_text"]},
+        {"classification": "FIX", "confidence": 0.95, "needs_review": False, "evidence": ["generic_design"]},
+    ])
+    idx = {"n": 0}
+
+    class QwenStub:
+        system_prompt = SYSTEM_PROMPT
+        oom_error = MemoryError
+
+        def generate(self, *_args, **_kwargs):
+            item = seq[min(idx["n"], len(seq) - 1)]
+            idx["n"] += 1
+            return json.dumps(item)
+
+    monkeypatch.setattr(gpu_worker, "load_runtime", lambda *_a, **_k: Runtime((QwenStub(),), helpers(), (0,)))
+
+
+def test_kaggle_both_input_layouts_missing_and_corrupted_blobs(tmp_path, monkeypatch, cohort):
+    """Test TAR archive, dir-with-TAR, Kaggle auto-unpacked dir, missing blobs/, and corrupted blob."""
     bundle_dir, packed, saved = _build_challenge_bundle(tmp_path, cohort)
     digest = packed["bundle_sha256"]
 
-    # Layout 1: Original TAR archive
+    # Layout 1: Original TAR archive file
     tar_path = tmp_path / "c09-challenge.tar"
     with tarfile.open(tar_path, "w") as archive:
         for item in bundle_dir.iterdir():
@@ -104,43 +91,47 @@ def test_kaggle_both_input_layouts_and_missing_blobs_guard(tmp_path, monkeypatch
 
     stage_tar = tmp_path / "stage-tar"
     stage_tar.mkdir()
-    stage_kaggle_input(tar_path, stage_tar, digest)
-    assert list((stage_tar / "blobs").glob("*.asset"))
+    info_tar = stage_and_verify(tar_path, stage_tar, digest)
+    assert info_tar["blobs_verified"] >= 1 and info_tar["row_count"] == 2
+
+    # Layout 1b: Directory containing a single .tar file (common Kaggle mount)
+    tar_mount = tmp_path / "kaggle-tar-dir"
+    tar_mount.mkdir()
+    shutil.copy2(tar_path, tar_mount / "c09-challenge.tar")
+    stage_tar_dir = tmp_path / "stage-tar-dir"
+    stage_tar_dir.mkdir()
+    info_tar_dir = stage_and_verify(tar_mount, stage_tar_dir, digest)
+    assert info_tar_dir == info_tar
 
     # Layout 2: Kaggle automatically unpacked dataset directory
     unpacked_dir = tmp_path / "kaggle-auto-unpacked"
     shutil.copytree(bundle_dir, unpacked_dir)
-
     stage_unpacked = tmp_path / "stage-unpacked"
     stage_unpacked.mkdir()
-    stage_kaggle_input(unpacked_dir, stage_unpacked, digest)
-    assert list((stage_unpacked / "blobs").glob("*.asset"))
+    info_unpacked = stage_and_verify(unpacked_dir, stage_unpacked, digest)
+    assert info_unpacked == info_tar
 
-    # Layout 3 (negative guard): Unpacked directory missing blobs/ must fail loudly before inference
-    broken_dir = tmp_path / "kaggle-missing-blobs"
-    shutil.copytree(bundle_dir, broken_dir)
-    shutil.rmtree(broken_dir / "blobs")
-    stage_broken = tmp_path / "stage-broken"
-    stage_broken.mkdir()
+    # Negative guard 1: Missing blobs/ fails early before inference
+    missing_blobs_dir = tmp_path / "kaggle-missing-blobs"
+    shutil.copytree(bundle_dir, missing_blobs_dir)
+    shutil.rmtree(missing_blobs_dir / "blobs")
+    stage_missing = tmp_path / "stage-missing"
+    stage_missing.mkdir()
     with pytest.raises(FileNotFoundError, match="Missing media blob"):
-        stage_kaggle_input(broken_dir, stage_broken, digest)
+        stage_and_verify(missing_blobs_dir, stage_missing, digest)
 
-    # Confirm both staged layouts run candidate v2-A end-to-end cleanly
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(synchronize=Mock())))
-    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
-    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
-    monkeypatch.setattr(gpu_worker, "prepare_runtime", lambda *_: {"fixture": True})
-    monkeypatch.setattr(gpu_worker, "environment", lambda *_, **__: saved["environment"])
+    # Negative guard 2: Corrupted blob fails early before inference
+    corrupt_dir = tmp_path / "kaggle-corrupt-blob"
+    shutil.copytree(bundle_dir, corrupt_dir)
+    blob_file = next((corrupt_dir / "blobs").glob("*.asset"))
+    blob_file.write_bytes(blob_file.read_bytes() + b"corrupted")
+    stage_corrupt = tmp_path / "stage-corrupt"
+    stage_corrupt.mkdir()
+    with pytest.raises(ValueError, match="Corrupted media blob"):
+        stage_and_verify(corrupt_dir, stage_corrupt, digest)
 
-    class QwenStub:
-        system_prompt = SYSTEM_PROMPT
-        oom_error = MemoryError
-
-        def generate(self, *_args, **_kwargs):
-            return json.dumps({"classification": "FIX", "confidence": 0.9, "needs_review": False, "evidence": ["generic_design"]})
-
-    monkeypatch.setattr(gpu_worker, "load_runtime", lambda *_a, **_k: Runtime((QwenStub(),), helpers(), (0,)))
-
+    # Confirm both staged layouts execute Candidate A cleanly
+    _mock_gpu_runtime(monkeypatch, saved)
     for name, staged in (("tar", stage_tar), ("unpacked", stage_unpacked)):
         ledger = {
             "bundle_sha256": digest,
@@ -155,33 +146,75 @@ def test_kaggle_both_input_layouts_and_missing_blobs_guard(tmp_path, monkeypatch
         assert res["status"] == "COMPLETED" and res["processed"] == 2
 
 
-def test_gpu_worker_emits_zero_live_progress_during_active_run(tmp_path, monkeypatch, capsys, cohort):
-    """Document Check #10 finding: gpu_worker.attempt() currently prints no live progress while polling."""
+def test_gpu_worker_native_live_progress_resume_and_clean_json_stdout(tmp_path, monkeypatch, capsys, cohort):
+    """Verify native stderr live progress (fresh + resumed) and clean machine-readable JSON on stdout."""
     bundle_dir, packed, saved = _build_challenge_bundle(tmp_path, cohort)
     digest = packed["bundle_sha256"]
+    _mock_gpu_runtime(monkeypatch, saved)
 
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(synchronize=Mock())))
-    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
-    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
-    monkeypatch.setattr(gpu_worker, "prepare_runtime", lambda *_: {"fixture": True})
-    monkeypatch.setattr(gpu_worker, "environment", lambda *_, **__: saved["environment"])
-
-    class QwenStub:
-        system_prompt = SYSTEM_PROMPT
-        oom_error = MemoryError
-
-        def generate(self, *_args, **_kwargs):
-            return json.dumps({"classification": "FIX", "confidence": 0.9, "needs_review": False, "evidence": ["generic_design"]})
-
-    monkeypatch.setattr(gpu_worker, "load_runtime", lambda *_a, **_k: Runtime((QwenStub(),), helpers(), (0,)))
     ledger = {
         "bundle_sha256": digest,
         "row_count": 2,
-        "max_rows": 2,
-        "arms": {"v2-A": {"pending": None, "accepted": [], "released": []}},
+        "max_rows": 1,
+        "arms": {"v2-B": {"pending": None, "accepted": [], "released": []}},
     }
-    ticket = attempt_ledger.reserve(ledger, "v2-A")
-    out_dir = tmp_path / ticket["output"]
-    gpu_worker.attempt(bundle_dir, digest, "v2", out_dir, ticket["max_rows"], ticket=ticket)
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err == ""
+
+    # Attempt 1 (PARTIAL: 1/2) via CLI main() to verify stdout JSON integrity vs stderr progress
+    t1 = attempt_ledger.reserve(ledger, "v2-B")
+    out1 = tmp_path / t1["output"]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "gpu_worker.py",
+            "--bundle", str(bundle_dir),
+            "--bundle-sha256", digest,
+            "--ticket", json.dumps(t1),
+            "--out", str(out1),
+        ],
+    )
+    gpu_worker.main()
+    cap1 = capsys.readouterr()
+
+    # stdout must be strictly valid machine-readable JSON
+    payload1 = json.loads(cap1.out.strip())
+    assert payload1["status"] == "PARTIAL" and payload1["processed"] == 1
+    assert payload1["predictions_sha256"] is None
+
+    # stderr must include SETUP, committed progress bar, %, PER/FIX/FAILED, speed, elapsed, ETA, state
+    assert "[C09 SETUP]" in cap1.err
+    assert "1/2 (target 1)" in cap1.err
+    assert "50.0%" in cap1.err
+    assert "[##########----------]" in cap1.err
+    assert "PER=1 FIX=0 FAILED=0" in cap1.err
+    assert "speed=" in cap1.err and "rows/h" in cap1.err
+    assert "elapsed=" in cap1.err and "ETA=" in cap1.err
+    assert "[C09 INTERRUPTED]" in cap1.err
+
+    attempt_ledger.accept(ledger, "v2-B", out1, payload1["attempt_sha256"])
+
+    # Attempt 2 (RESUME: 1/2 -> 2/2 COMPLETED)
+    t2 = attempt_ledger.reserve(ledger, "v2-B")
+    out2 = tmp_path / t2["output"]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "gpu_worker.py",
+            "--bundle", str(bundle_dir),
+            "--bundle-sha256", digest,
+            "--ticket", json.dumps(t2),
+            "--out", str(out2),
+            "--resume-dir", str(out1),
+        ],
+    )
+    gpu_worker.main()
+    cap2 = capsys.readouterr()
+
+    payload2 = json.loads(cap2.out.strip())
+    assert payload2["status"] == "COMPLETED" and payload2["processed"] == 2 and payload2["new_rows"] == 1
+    assert payload2["predictions_sha256"]
+    assert "committed=1/2" in cap2.err
+    assert "2/2" in cap2.err and "100.0%" in cap2.err
+    assert "PER=1 FIX=1 FAILED=0" in cap2.err
+    assert "[C09 COMPLETED]" in cap2.err

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 from contextlib import closing
@@ -86,6 +87,42 @@ def v1_step(work, rows, identity, media, runtime, max_rows, parent, seed):
     return records, stages, data, None
 
 
+def _fmt_duration(seconds):
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{secs:02d}s"
+    if minutes:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
+def _format_progress(state, processed, target, total, counts, elapsed_s, committed_before, *, bar_width=20):
+    pct = (100.0 * processed / total) if total else 100.0
+    filled = min(bar_width, max(0, int(round(bar_width * processed / total)))) if total else bar_width
+    bar = "#" * filled + "-" * (bar_width - filled)
+    new_done = max(0, processed - committed_before)
+    remaining = max(0, target - processed)
+    if new_done > 0 and elapsed_s > 0:
+        rate = new_done * 3600.0 / elapsed_s
+        rate_str = f"{rate:.1f} rows/h"
+        eta_str = _fmt_duration(remaining * 3600.0 / rate) if remaining > 0 else "0s"
+    else:
+        rate_str = "--"
+        eta_str = "0s" if remaining == 0 and state in ("COMPLETED", "INTERRUPTED") else "--"
+    scope = f"{processed}/{total}" if target == total else f"{processed}/{total} (target {target})"
+    return (
+        f"[C09 {state}] [{bar}] {pct:5.1f}% {scope} | "
+        f"PER={counts.get('PER', 0)} FIX={counts.get('FIX', 0)} FAILED={counts.get('failed', 0)} | "
+        f"speed={rate_str} | elapsed={_fmt_duration(elapsed_s)} | ETA={eta_str}"
+    )
+
+
+def _emit_progress(line):
+    print(line, file=sys.stderr, flush=True)
+
+
 def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
     # The shared C05 validator derives media_revision from this spec key.
     spec = {"qwen_devices": [0], "input_sha256": identity["media_sha256"]}
@@ -93,6 +130,8 @@ def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
     config = engine_config(spec, work / "models", candidate=candidate)
     root = work / "engine"
     engine = ClassificationEngine(root, load_row=media, config=config, runtime_factory=lambda _: runtime)
+    committed_before = parent["processed"] if parent else 0
+    target = min(committed_before + max_rows, len(rows))
     records = []
     if parent:
         previous = work / "previous.sqlite3"
@@ -106,7 +145,22 @@ def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
         engine.resume(job, max_rows=max_rows)
     else:
         job = engine.start(rows, max_rows=max_rows)
-    while (status := engine.status(job))["state"] in ACTIVE:
+    step_start = time.perf_counter()
+    heartbeat = max(0.5, float(os.environ.get("C08_PROGRESS_HEARTBEAT_SECONDS", "15")))
+    last_processed, last_state, last_emit = -1, None, 0.0
+    while True:
+        status = engine.status(job)
+        state = status["state"]
+        processed = status["processed"]
+        now = time.perf_counter()
+        if processed != last_processed or state != last_state or (now - last_emit) >= heartbeat:
+            _emit_progress(_format_progress(
+                state, processed, target, len(rows), status["counts"],
+                now - step_start, committed_before,
+            ))
+            last_processed, last_state, last_emit = processed, state, now
+        if state not in ACTIVE:
+            break
         time.sleep(0.2)
     if status["state"] not in ("INTERRUPTED", "COMPLETED"):
         raise RuntimeError(f"C08 V2 engine failed: {status['last_error']}")
@@ -116,7 +170,6 @@ def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
         live.backup(saved)
     outcome = "COMPLETED" if status["state"] == "COMPLETED" else "PARTIAL"
     checked_id, checked = inspect_checkpoint(snapshot, spec, rows, outcome, candidate=candidate)
-    target = min((parent["processed"] if parent else 0) + max_rows, len(rows))
     if checked_id != job or [row["row_index"] for row in checked] != list(range(target)):
         raise ValueError("V2 attempt did not conserve its committed records")
     by_index = {row["row_index"]: row for row in checked}
@@ -172,6 +225,8 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
     with tempfile.TemporaryDirectory(prefix="c08-gpu-", dir=output.parent) as temporary:
         work = Path(temporary)
         setup = time.perf_counter()
+        label = f"{engine}-{candidate}" if candidate else engine
+        _emit_progress(f"[C09 SETUP] arm={label} committed={committed}/{len(sources)} target={min(committed + max_rows, len(sources))} | preparing runtime...")
         pinned = prepare_runtime(work, {"qwen_devices": [0], "input_sha256": identity["media_sha256"],
                                        "resume_runtime": parent["runtime"] if parent else None})
         os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")

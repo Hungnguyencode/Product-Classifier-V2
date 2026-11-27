@@ -1,9 +1,11 @@
 # A10 — Kiểm Định Độc Lập Mức Độ Sẵn Sàng GPU Cho C09 (V2.1)
 
-- **Task ID**: `A10`
-- **Commit được kiểm định**: `bac5e6ec6f6b382ef5bf72e337e9777cec184f7f` (`feature/c09-ai-quality`)
-- **Nhánh QA**: `qa/c09-readiness` (chỉ đọc mã nguồn & artifact; không sửa mã sản xuất, prompt, nhãn PO, trọng số hay dữ liệu C08; không chạy GPU hay upload)
-- **Khuyến nghị tổng thể đối với commit `bac5e6e` nguyên bản**: **`BLOCKED`** *(có **2 lỗi chặn ở lớp runner/runbook** tương ứng Check #9 và Check #10; toàn bộ lõi AI V2.1 — cách ly A/B/C, alpha, parser, prompt, challenge 95 dòng, ledger và evaluator — đều **ĐẠT 100%**).*
+> **Cập nhật A10-Final — `READY FOR GPU`**: Cả hai lỗi chặn vận hành (`BLOCKER-1`: tiến độ thực tế trong `verification/c08/gpu_worker.py`; `BLOCKER-2`: bootstrap hỗ trợ cả `.tar` & Kaggle auto-unpacked kèm kiểm `blobs/` trong `verification/c09/kaggle_bootstrap.py` và `verification/c09/README.md`) đã được khắc phục và xác minh bằng bộ kiểm thử hồi quy độc lập (không thay đổi prompt, policy, model pins, alpha/parser hay dữ liệu C08).
+
+- **Task ID**: `A10` / `A10-Final`
+- **Commit C09 gốc được kiểm định**: `bac5e6ec6f6b382ef5bf72e337e9777cec184f7f` (`feature/c09-ai-quality`)
+- **Nhánh QA**: `qa/c09-readiness`
+- **Trạng thái hiện tại**: **`READY FOR GPU`** *(sau khi xử lý trọn vẹn `BLOCKER-1` và `BLOCKER-2`)*.
 
 ---
 
