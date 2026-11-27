@@ -8,6 +8,7 @@ from threading import Lock
 from .classifier import image_key
 from .policy_v2 import context, parse_assessment
 from .profile_v2 import trace_span
+from .quality_v21 import RECOVERY_CODES, parse_candidate
 
 
 class BoundedCache:
@@ -53,12 +54,19 @@ class BoundedCache:
 
 
 class ClassifierV2:
-    def __init__(self, helpers, *, feature_cache_size=256, classification_cache_size=256, profile=None):
+    def __init__(self, helpers, *, feature_cache_size=256, classification_cache_size=256, profile=None, candidate=None):
         self.ocr, self.face, self.clip = helpers
         self.features = BoundedCache(feature_cache_size)
         self.classifications = BoundedCache(classification_cache_size)
         self._helper_lock = Lock()
         self.profile = profile
+        self.candidate = candidate
+
+    def _parse(self, raw):
+        if self.candidate is not None:
+            return parse_candidate(raw)
+        parsed = parse_assessment(raw)
+        return parsed, () if parsed else ("QWEN_INVALID_OUTPUT",)
 
     def _image_features(self, image, fields):
         # A shared YuNet mutates its input size. Keep shared helper sessions serialized.
@@ -96,12 +104,11 @@ class ClassifierV2:
             except Exception:
                 return None, ("QWEN_RETRY_ERROR",)
             # A recovered OOM used a different image resolution. Do not memoize it.
-            parsed = parse_assessment(raw)
-            return parsed, ("QWEN_OOM_RECOVERED",) if parsed else ("QWEN_OOM", "QWEN_INVALID_OUTPUT")
+            parsed, codes = self._parse(raw)
+            return parsed, (("QWEN_OOM_RECOVERED",) if parsed else ("QWEN_OOM",)) + codes
         except Exception:
             return None, ("QWEN_ERROR",)
-        parsed = parse_assessment(raw)
-        return parsed, () if parsed else ("QWEN_INVALID_OUTPUT",)
+        return self._parse(raw)
 
     def classify(self, index, row, loaded, qwen, *, cuda_index=None):
         errors = ["MEDIA_ERROR"] if loaded["errors"] else []
@@ -125,7 +132,7 @@ class ClassifierV2:
             # This cache is scoped to the immutable policy and model config of a single run.
             candidate, model_errors = self.classifications.resolve(
                 (key, model_context), lambda: self._infer(qwen, image, model_context, fields),
-                lambda entry: not helper_errors and not entry[1],
+                lambda entry: not helper_errors and not (set(entry[1]) - RECOVERY_CODES),
             )
             metrics["inference_seconds"] += time.perf_counter() - tick
             errors.extend(model_errors)
@@ -142,7 +149,7 @@ class ClassifierV2:
             "row_index": index, "status": "completed" if chosen else "failed",
             "classification": chosen.classification if chosen else None,
             "confidence": chosen.confidence if chosen else None,
-            "needs_review": chosen is None or review or bool(errors),
+            "needs_review": chosen is None or review or bool(set(errors) - RECOVERY_CODES),
             "reason": ", ".join(chosen.evidence) if chosen and chosen.evidence else "",
             "source_used": chosen_source, "errors": list(dict.fromkeys(errors)),
         }

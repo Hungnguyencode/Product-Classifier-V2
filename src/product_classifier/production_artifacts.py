@@ -19,10 +19,11 @@ ARTIFACT_LIMIT = 32 * 1024 * 1024
 EXPORT_KEYS = {"row_index", "status", "classification", "needs_review", "confidence", "reason", "source_used", "errors"}
 
 
-def engine_config(job, model_dir):
+def engine_config(job, model_dir, *, candidate=None):
     return EngineConfig(
         runtime=RuntimeConfig(str(model_dir), qwen_devices=tuple(job["qwen_devices"])),
         media_revision=job["input_sha256"],
+        candidate=candidate,
     )
 
 
@@ -41,7 +42,7 @@ def _valid_result(row, index):
             and all(isinstance(item, str) and re.fullmatch(code, item) for item in evidence + row["errors"]))
 
 
-def inspect_checkpoint(path, job, rows, outcome):
+def inspect_checkpoint(path, job, rows, outcome, *, candidate=None):
     """Inspect an isolated read-only snapshot. Return only validated public rows."""
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
@@ -53,7 +54,7 @@ def inspect_checkpoint(path, job, rows, outcome):
             raise ValueError("Checkpoint has no unique job")
         stored, metadata = records[0]
         meta = json.loads(metadata)
-        engine = ClassificationEngine(path.parent, load_row=None, config=engine_config(job, ""))
+        engine = ClassificationEngine(path.parent, load_row=None, config=engine_config(job, "", candidate=candidate))
         expected_state = "COMPLETED" if outcome == "COMPLETED" else "INTERRUPTED"
         job_id = meta["job_id"]
         if (not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id)

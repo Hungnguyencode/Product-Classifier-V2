@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import shutil
 import tempfile
 from pathlib import Path
 
@@ -55,12 +54,25 @@ def source_files():
     return files
 
 
-def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output):
+def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output, *, selection=None):
     authorize(approval, cohort_hash, media_hash)
     media = SnapshotMedia(cohort, cohort_hash, snapshot, media_dir)
     if not media.coverage["unique_available"]:
         raise ValueError("C08 GPU bundle has no available media. Verify the approved cache and snapshot first")
-    metadata = inference_input(cohort)
+    upload_cohort = cohort
+    if selection is not None:
+        indices = selection["job_row_indices"]
+        if (selection.get("version") != 1 or selection.get("cohort_sha256") != cohort_hash
+                or selection.get("media_sha256") != media_hash or not indices
+                or any(type(index) is not int or not 0 <= index < len(cohort["entries"]) for index in indices)
+                or indices != sorted(set(indices))):
+            raise ValueError("Challenge selection does not match the frozen cohort and media")
+        if approval.get("selection_sha256") != sha256(json_bytes(selection)):
+            raise ValueError("Kaggle data approval must explicitly cover the selected rows")
+        upload_cohort = {"entries": [dict(cohort["entries"][index], job_row_index=position)
+                                     for position, index in enumerate(indices)]}
+    metadata = inference_input(upload_cohort)
+    selected_urls, _ = inventory(upload_cohort)
     commit, _ = source_identity()
     if output.exists():
         raise FileExistsError("Choose a new output directory")
@@ -70,7 +82,8 @@ def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output)
         root.mkdir()
         (root / "blobs").mkdir()
         entries, overrides, unavailable = {}, {}, {}
-        for key, entry in media.entries.items():
+        for url, key in selected_urls.items():
+            entry = media.entries[media.urls[url]]
             if entry["status"] == "unavailable":
                 entries[key] = entry
                 unavailable[key] = entry["reason"]
@@ -99,6 +112,10 @@ def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output)
             "cohort_sha256": cohort_hash, "media_sha256": media_hash, "row_count": len(metadata["entries"]),
             "model_revisions": MODEL_REVISIONS, "files": {name: sha256(data) for name, data in files.items()},
         }
+        if selection is not None:
+            manifest["selection_sha256"] = sha256(json_bytes(selection))
+            if not overrides:
+                raise ValueError("The selected rows contain no available media")
         payload = json_bytes(manifest)
         (root / "bundle.json").write_bytes(payload)
         root.rename(output)
@@ -112,11 +129,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("cohort", "media", "media-dir", "approval", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--selection", type=Path, help="Private versioned C09 challenge selection")
     args = parser.parse_args()
     try:
         cohort, media = args.cohort.read_bytes(), args.media.read_bytes()
         print(json.dumps(pack(json.loads(cohort), sha256(cohort), json.loads(media), sha256(media),
-                              args.media_dir, json.loads(args.approval.read_bytes()), args.out), indent=2))
+                              args.media_dir, json.loads(args.approval.read_bytes()), args.out,
+                              selection=json.loads(args.selection.read_bytes()) if args.selection else None), indent=2))
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"C08 pack: {exc}\n")
 

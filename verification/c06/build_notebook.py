@@ -11,7 +11,7 @@ OUT = Path(__file__).with_name("C06_GPU_Benchmark.ipynb")
 ENGINE_MODULES = (
     "__init__", "captions", "checkpoint", "classifier", "classifier_v2", "config",
     "dataset", "engine", "engine_v2", "evidence", "media", "policy_v2", "profile_v2",
-    "prompt", "qwen", "remote_artifacts", "runtime_v2",
+    "prompt", "qwen", "quality_v21", "remote_artifacts", "runtime_v2",
 )
 KIT_FILES = (
     "c04/benchmark.py", "c06/benchmark.py", "c06/corpus.py",

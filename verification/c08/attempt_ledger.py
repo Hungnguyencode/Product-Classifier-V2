@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from product_classifier.engine_v2 import _lease
+from product_classifier.quality_v21 import CANDIDATES
 from product_classifier.remote import _save
 from product_classifier.remote_artifacts import sha256
 
@@ -26,11 +27,13 @@ def reserve(ledger, arm, max_rows=None):
         raise ValueError("This arm already completed the cohort")
     number = len(state["accepted"]) + 1
     reservation = uuid4().hex[:12]
-    ticket = {"bundle_sha256": ledger["bundle_sha256"], "engine": arm, "attempt": number,
+    ticket = {"bundle_sha256": ledger["bundle_sha256"], "engine": arm.split("-")[0], "attempt": number,
               "max_rows": ledger["max_rows"], "processed_before": processed, "reservation": reservation,
               "parent_attempt_sha256": previous.get("attempt_sha256"),
               "parent_checkpoint_sha256": previous.get("checkpoint_sha256"),
               "output": f"c08-{arm}-a{number}-{reservation}"}
+    if arm.startswith("v2-"):
+        ticket["candidate"] = arm.split("-")[1]
     state["pending"] = ticket
     return ticket
 
@@ -49,7 +52,8 @@ def accept(ledger, arm, directory, expected_sha256):
     status = "COMPLETED" if target == ledger["row_count"] else "PARTIAL"
     checkpoint = directory / ("checkpoint.jsonl" if arm == "v1" else "checkpoint.sqlite3")
     if (attempt["ticket"] != ticket or attempt["identity"]["bundle_sha256"] != ledger["bundle_sha256"]
-            or attempt["identity"]["engine"] != arm or attempt["processed"] != target
+            or attempt["identity"]["engine"] != ticket["engine"]
+            or attempt["identity"].get("candidate") != ticket.get("candidate") or attempt["processed"] != target
             or attempt["new_rows"] != target - ticket["processed_before"] or attempt["status"] != status
             or attempt["pending"] != ledger["row_count"] - target or attempt["chunk_boundaries"] != boundaries
             or attempt["parent_attempt_sha256"] != ticket["parent_attempt_sha256"]
@@ -70,7 +74,7 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("reserve", "accept", "release"):
         sub = actions.add_parser(action)
-        sub.add_argument("arm", choices=("v1", "v2"))
+        sub.add_argument("arm", choices=("v1", "v2", *(f"v2-{key}" for key in CANDIDATES)))
         if action == "reserve":
             sub.add_argument("--max-rows", type=int)
         elif action == "accept":
@@ -101,6 +105,8 @@ def main():
             if (ledger["bundle_sha256"] != digest or ledger["row_count"] != bundle["row_count"]
                     or not 1 <= ledger["max_rows"] <= bundle["row_count"]):
                 raise ValueError("The ledger requires its original bundle and a valid row budget")
+            if args.arm.startswith("v2-"):
+                ledger["arms"].setdefault(args.arm, {"pending": None, "accepted": [], "released": []})
             if args.action == "reserve":
                 result = reserve(ledger, args.arm, args.max_rows)
             elif args.action == "accept":

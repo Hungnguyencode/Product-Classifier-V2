@@ -13,6 +13,7 @@ from product_classifier.config import SOURCE_FIELDS, V1Config
 from product_classifier.engine_v2 import ACTIVE, ClassificationEngine
 from product_classifier.production_artifacts import engine_config, inspect_checkpoint
 from product_classifier.production_worker import prepare_runtime
+from product_classifier.quality_v21 import CANDIDATES, CandidateMediaLoader
 from product_classifier.remote_artifacts import checkpoint_rows, json_bytes, sha256
 from product_classifier.runtime_v2 import MODEL_REVISIONS, load_runtime
 
@@ -88,14 +89,15 @@ def v1_step(work, rows, identity, media, runtime, max_rows, parent, seed):
 def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
     # The shared C05 validator derives media_revision from this spec key.
     spec = {"qwen_devices": [0], "input_sha256": identity["media_sha256"]}
-    config = engine_config(spec, work / "models")
+    candidate = identity.get("candidate")
+    config = engine_config(spec, work / "models", candidate=candidate)
     root = work / "engine"
     engine = ClassificationEngine(root, load_row=media, config=config, runtime_factory=lambda _: runtime)
     records = []
     if parent:
         previous = work / "previous.sqlite3"
         previous.write_bytes(seed)
-        job, records = inspect_checkpoint(previous, spec, rows, "PARTIAL")
+        job, records = inspect_checkpoint(previous, spec, rows, "PARTIAL", candidate=candidate)
         if job != parent["engine_job_id"] or len(records) != parent["processed"]:
             raise ValueError("V2 checkpoint does not match the prior attempt")
         folder = root / job
@@ -113,7 +115,7 @@ def v2_step(work, rows, identity, media, runtime, max_rows, parent, seed):
     with closing(sqlite3.connect(path)) as live, closing(sqlite3.connect(snapshot)) as saved:
         live.backup(saved)
     outcome = "COMPLETED" if status["state"] == "COMPLETED" else "PARTIAL"
-    checked_id, checked = inspect_checkpoint(snapshot, spec, rows, outcome)
+    checked_id, checked = inspect_checkpoint(snapshot, spec, rows, outcome, candidate=candidate)
     target = min((parent["processed"] if parent else 0) + max_rows, len(rows))
     if checked_id != job or [row["row_index"] for row in checked] != list(range(target)):
         raise ValueError("V2 attempt did not conserve its committed records")
@@ -145,6 +147,15 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
     identity = {key: bundle[key] for key in ("commit", "cohort_sha256", "media_sha256", "model_revisions")}
     identity.update(engine=engine, bundle_sha256=digest, input_sha256=bundle["files"]["input.json"],
                     source_sha256=digest, policy=POLICIES[engine], chunk_rows=max_rows)
+    if "selection_sha256" in bundle:
+        identity["selection_sha256"] = bundle["selection_sha256"]
+    candidate = ticket.get("candidate") if ticket else None
+    if candidate is not None:
+        if engine != "v2" or candidate not in CANDIDATES:
+            raise ValueError("A V2.1 candidate requires a V2 ticket")
+        identity.update(candidate=candidate, policy=CANDIDATES[candidate].identity)
+        media.media = CandidateMediaLoader(V1Config())
+        media.media.fetch_bytes = media.fetch
     name = "checkpoint.jsonl" if engine == "v1" else "checkpoint.sqlite3"
     parent, seed = read_parent(resume, resume_sha256, identity, cohort, name) if resume else (None, None)
     committed = parent["processed"] if parent else 0

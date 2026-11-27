@@ -71,6 +71,7 @@ def checked_file(path, expected):
 
 class QwenV2Adapter(QwenAdapter):
     profile = None
+    system_prompt = SYSTEM_PROMPT
 
     def empty_cache(self):
         with self.torch.cuda.device(self.device):
@@ -83,7 +84,7 @@ class QwenV2Adapter(QwenAdapter):
             visual = image.copy()
             visual.thumbnail((image_limit, image_limit), Image.Resampling.LANCZOS)
             messages = [
-                {"role": "system", "content": [{"type": "text", "text": SYSTEM_PROMPT}]},
+                {"role": "system", "content": [{"type": "text", "text": self.system_prompt}]},
                 {"role": "user", "content": [{"type": "image", "image": visual},
                                              {"type": "text", "text": model_context}]},
             ]

@@ -9,7 +9,8 @@ import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
-from dataclasses import asdict, dataclass, field
+from copy import copy
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Thread
 from uuid import uuid4
@@ -17,6 +18,7 @@ from uuid import uuid4
 from .classifier_v2 import ClassifierV2
 from .config import SOURCE_FIELDS
 from .policy_v2 import POLICY_VERSION, PROMPT_SHA256
+from .quality_v21 import CANDIDATES
 from .profile_v2 import trace_span
 from .runtime_v2 import MODEL_REVISIONS, RuntimeConfig, load_runtime
 
@@ -32,8 +34,11 @@ class EngineConfig:
     feature_cache_size: int = 256
     classification_cache_size: int = 256
     media_revision: str = ""
+    candidate: str | None = None
 
     def __post_init__(self):
+        if self.candidate is not None and (not isinstance(self.candidate, str) or self.candidate not in CANDIDATES):
+            raise ValueError("Unknown V2.1 research candidate")
         if any(type(value) is not int or value < 1 for value in (self.cpu_workers, self.max_in_flight)):
             raise ValueError("Worker and in-flight bounds must be positive integers")
         if any(type(value) is not int or value < 0 for value in
@@ -167,10 +172,15 @@ class ClassificationEngine:
         self.config = config
         self.runtime_factory = runtime_factory
         self.profile = profile
+        self.candidate = CANDIDATES[config.candidate] if config.candidate else None
         settings = asdict(config)
         del settings["runtime"]["model_dir"]  # Only pin identities affect semantics.
+        del settings["candidate"]  # Preserve the exact V2 checkpoint fingerprint.
+        self.policy = self.candidate.identity if self.candidate else {"version": POLICY_VERSION, "prompt": PROMPT_SHA256}
+        if self.candidate:
+            settings["candidate"] = self.policy
         self.signature = _hash(_encode({
-            "schema": SCHEMA_VERSION, "policy": POLICY_VERSION, "prompt": PROMPT_SHA256,
+            "schema": SCHEMA_VERSION, "policy": self.policy["version"], "prompt": self.policy["prompt"],
             "models": MODEL_REVISIONS, "settings": settings,
         }))
 
@@ -205,7 +215,7 @@ class ClassificationEngine:
         meta = {
             "schema_version": SCHEMA_VERSION, "job_id": job_id, "row_count": len(copies),
             "state": "STARTING", "input_sha256": _hash(stored), "engine_signature": self.signature,
-            "policy_version": POLICY_VERSION, "prompt_sha256": PROMPT_SHA256, "models": MODEL_REVISIONS,
+            "policy_version": self.policy["version"], "prompt_sha256": self.policy["prompt"], "models": MODEL_REVISIONS,
             "devices": [], "fallback": None, "last_error": None, "setup_seconds": 0.0,
             "elapsed_seconds": 0.0, "_updated_at": time.time(),
         }
@@ -262,9 +272,17 @@ class ClassificationEngine:
                     runtime = self.runtime_factory(self.config.runtime)
                 if not 1 <= len(runtime.workers) == len(runtime.devices) <= 2:
                     raise RuntimeError("Runtime returned no usable worker")
+                if self.candidate:
+                    workers = tuple(copy(worker) for worker in runtime.workers)
+                    for worker in workers:
+                        if hasattr(worker, "system_prompt"):
+                            worker.system_prompt = self.candidate.prompt
+                        else:
+                            raise RuntimeError("Candidate requires the V2 Qwen adapter")
+                    runtime = replace(runtime, workers=workers)
                 classifier = ClassifierV2(runtime.helpers, feature_cache_size=self.config.feature_cache_size,
                                           classification_cache_size=self.config.classification_cache_size,
-                                          profile=self.profile)
+                                          profile=self.profile, candidate=self.candidate)
                 meta.update(state="RUNNING", devices=list(runtime.devices), fallback=runtime.fallback,
                             setup_seconds=meta["setup_seconds"] + time.perf_counter() - start)
                 self._publish(db, meta, previous, start)
