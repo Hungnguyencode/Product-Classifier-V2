@@ -203,6 +203,10 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
     if "selection_sha256" in bundle:
         identity["selection_sha256"] = bundle["selection_sha256"]
     candidate = ticket.get("candidate") if ticket else None
+    if "holdout_lock_sha256" in bundle:
+        if engine != "v2" or candidate not in (None, "B") or max_rows != bundle["row_count"] or resume:
+            raise ValueError("Holdout requires one full-cohort V2 or B attempt")
+        identity["holdout_lock_sha256"] = bundle["holdout_lock_sha256"]
     if candidate == "B2" or "candidate" in bundle:
         policy = CANDIDATES["B2"].identity
         if (candidate != "B2" or bundle.get("candidate") != "B2" or bundle.get("candidate_policy") != policy

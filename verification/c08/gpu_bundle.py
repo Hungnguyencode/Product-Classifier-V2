@@ -55,8 +55,14 @@ def source_files():
     return files
 
 
-def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output, *, selection=None, candidate=None):
+def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output, *, selection=None, candidate=None,
+         holdout_lock_sha256=None):
     authorize(approval, cohort_hash, media_hash)
+    if cohort.get("kind") == "independent_holdout" or holdout_lock_sha256 is not None:
+        if (cohort.get("kind") != "independent_holdout" or not holdout_lock_sha256
+                or approval.get("holdout_lock_sha256") != holdout_lock_sha256 or selection is not None
+                or candidate is not None):
+            raise ValueError("Use the H01 local label lock and matching authorization for holdout packaging")
     if candidate is not None and (candidate != "B2" or selection is not None or len(cohort["entries"]) != 600):
         raise ValueError("B2 requires the full 600-row cohort")
     media = SnapshotMedia(cohort, cohort_hash, snapshot, media_dir)
@@ -122,6 +128,8 @@ def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output,
         if candidate:
             manifest["candidate"] = candidate
             manifest["candidate_policy"] = CANDIDATES[candidate].identity
+        if holdout_lock_sha256:
+            manifest["holdout_lock_sha256"] = holdout_lock_sha256
         payload = json_bytes(manifest)
         (root / "bundle.json").write_bytes(payload)
         root.rename(output)

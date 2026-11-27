@@ -91,6 +91,13 @@ def main():
         bundle_path = args.bundle.resolve()
         raw = bundle_path.read_bytes()
         bundle = json.loads(raw)
+        if "holdout_lock_sha256" in bundle:
+            if args.arm not in ("v2", "v2-B"):
+                raise ValueError("Holdout permits only frozen V2 and Candidate B")
+            if args.action == "reserve":
+                if args.max_rows not in (None, bundle["row_count"]):
+                    raise ValueError("Holdout requires one full-cohort attempt per arm")
+                args.max_rows = bundle["row_count"]
         if args.arm == "v2-B2" or "candidate" in bundle:
             if (args.arm != "v2-B2" or bundle.get("candidate") != "B2"
                     or bundle.get("candidate_policy") != CANDIDATES["B2"].identity or bundle["row_count"] != 600):
