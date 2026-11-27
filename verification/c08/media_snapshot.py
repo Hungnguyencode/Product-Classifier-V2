@@ -6,6 +6,8 @@ import re
 import stat
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from http.client import HTTPException
 from pathlib import PurePosixPath
 from threading import Lock
@@ -175,7 +177,7 @@ def fetch_scope(scope):
     return hosts
 
 
-def get_missing(root, key, url, hosts, transport, loader):
+def get_missing(root, key, url, hosts, transport, loader, decode_lock=None):
     try:
         approved_target(url, hosts)
     except ValueError:
@@ -191,7 +193,8 @@ def get_missing(root, key, url, hosts, transport, loader):
     except (OSError, ValueError, HTTPException):
         reason = "download_failed"
     else:
-        return publish_download(root, key, payload, loader)
+        with decode_lock if decode_lock is not None else nullcontext():
+            return publish_download(root, key, payload, loader)
     return {"status": "unavailable", "reason": reason}
 
 
@@ -218,7 +221,7 @@ def publish_download(root, key, payload, loader):
     return entry
 
 
-def freeze(cohort, cohort_hash, scope, root, *, fetch_missing=False):
+def freeze(cohort, cohort_hash, scope, root, *, fetch_missing=False, fetch_workers=1):
     urls, refs = inventory(cohort)
     by_id = {key: url for url, key in urls.items()}
     eligible, exceptions, overrides = eligibility(scope, cohort_hash, refs)
@@ -231,6 +234,7 @@ def freeze(cohort, cohort_hash, scope, root, *, fetch_missing=False):
             candidates.setdefault(path.stem, []).append(path.name)
     loader = MediaLoader(V1Config())
     entries = {}
+    missing = []
     for key in refs:
         reason = exceptions.get(key)
         files = [overrides[key]] if key in overrides else candidates.get(key, [])
@@ -242,7 +246,16 @@ def freeze(cohort, cohort_hash, scope, root, *, fetch_missing=False):
         entries[key] = ({"status": "unavailable", "reason": reason} if reason
                         else inspect_media(root, files[0], loader))
         if transport and key in automatic and entries[key].get("reason") == "not_found":
-            entries[key] = get_missing(root, key, by_id[key], hosts, transport, loader)
+            missing.append(key)
+    if missing:
+        decode_lock = Lock()  # Pillow's decode settings are process-wide.
+
+        def fetch(key):
+            return get_missing(root, key, by_id[key], hosts, transport, loader, decode_lock)
+
+        with ThreadPoolExecutor(max_workers=fetch_workers) as pool:
+            for key, entry in zip(missing, pool.map(fetch, missing), strict=True):
+                entries[key] = entry
     return {"version": 2, "cohort_sha256": cohort_hash, "authorization_scope": scope,
             "authorization_sha256": sha256(json_bytes(scope)), "entries": entries}
 

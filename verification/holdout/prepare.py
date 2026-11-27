@@ -162,6 +162,7 @@ def main():
     blind = sub.add_parser("blind")
     for key in ("development", "dev-media", "dev-media-dir", "media-dir"):
         blind.add_argument(f"--{key}", type=Path, required=True)
+    blind.add_argument("--embed-previews", action="store_true", help="Add a display sheet without changing label import")
     sub.add_parser("disagreements")
     adjudicate = sub.add_parser("adjudicate")
     adjudicate.add_argument("--adjudicator", required=True)
@@ -208,7 +209,7 @@ def main():
                 rows = previews(cohort, media, work / "images")
                 write_document(work / "preview.json", dict(evidence, cohort_sha256=digest,
                                media_sha256=media_sha, dev_media_sha256=dev_media_sha, rows=rows))
-                blind_books(cohort, rows, work, protocol["seed"])
+                blind_books(cohort, rows, work, protocol["seed"], embed_previews=args.embed_previews)
             else:
                 rows = media_map(work)["rows"]
                 first, second = (read_labels(work / f"label-{arm}.xlsx", rows) for arm in ("A", "B"))

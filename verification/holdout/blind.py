@@ -1,6 +1,7 @@
 """Verified local artwork previews and human-only XLSX labels."""
 
 import random
+from io import BytesIO
 from collections import Counter, defaultdict
 from contextlib import closing
 
@@ -119,7 +120,7 @@ def records_for(cohort, preview_rows):
             for row in cohort["entries"]]
 
 
-def blind_books(cohort, preview_rows, directory, seed):
+def blind_books(cohort, preview_rows, directory, seed, *, embed_previews=False):
     records = records_for(cohort, preview_rows)
     first = None
     for offset, arm in enumerate(("A", "B"), start=1):
@@ -128,7 +129,32 @@ def blind_books(cohort, preview_rows, directory, seed):
         if shuffled == first and len(shuffled) > 1:
             shuffled = shuffled[1:] + shuffled[:1]
         first = shuffled
-        save_book(directory / f"label-{arm}.xlsx", shuffled, media_directory="images")
+        path = directory / f"label-{arm}.xlsx"
+        save_book(path, shuffled, media_directory="images")
+        if embed_previews:
+            add_preview_sheet(path, shuffled, directory / "images")
+
+
+def add_preview_sheet(path, records, images):
+    from openpyxl.drawing.image import Image as CellImage
+    from PIL import Image
+
+    with closing(load_workbook(path)) as book:
+        sheet = book.create_sheet("Xem nhanh")
+        sheet.append(["Holdout_ID", "Nguon", "Anh xem nhanh"])
+        sheet.column_dimensions["C"].width = 30
+        for record in records:
+            for ref in record["links"]:
+                sheet.append([record["id"], ref["source"]])
+                with Image.open(images / ref["file"]) as picture:
+                    picture.thumbnail((180, 130))
+                    buffer = BytesIO()
+                    picture.save(buffer, format="PNG")
+                buffer.seek(0)
+                sheet.add_image(CellImage(buffer), f"C{sheet.max_row}")
+                sheet.row_dimensions[sheet.max_row].height = 104
+        sheet.freeze_panes = "C2"
+        book.save(path)
 
 
 def read_labels(path, preview_rows, *, require_notes=False):

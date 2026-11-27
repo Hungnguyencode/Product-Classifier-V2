@@ -23,6 +23,7 @@ from verification.c08.benchmark import read_document, write_document
 from verification.c08.media_snapshot import SnapshotMedia, freeze, inventory
 from verification.c09.kaggle_bootstrap import stage_and_verify
 from verification.holdout import prepare
+from verification.holdout.acquire import collect
 from verification.holdout.blind import agree, inspect_media, read_labels
 from verification.holdout.evaluate import evaluate, intervals, replicate_weights, section
 from verification.holdout.sampling import ARMS, frame, sample, validate_design
@@ -116,7 +117,7 @@ def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch
     media = cache_for(cohort, digest, media_dir)
     write_document(work / "media.json", media)
     run_cli(monkeypatch, work, "blind", "--development", dev_path, "--dev-media", dev_media_path,
-            "--dev-media-dir", dev_root, "--media-dir", media_dir)
+            "--dev-media-dir", dev_root, "--media-dir", media_dir, "--embed-previews")
     preview, preview_sha = read_document(work / "preview.json")
     absent = next(key for key, refs in preview["rows"].items() if not refs)
     dispute = next(key for key, refs in preview["rows"].items() if refs)
@@ -129,6 +130,8 @@ def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch
     assert ws["B2"].data_type == "s" and ws["B2"].value.startswith("=")
     assert "weight" not in [cell.value for cell in ws[1]]
     assert len(ws.data_validations.dataValidation) == 1
+    assert len(book["Xem nhanh"]._images) == 3
+    assert [cell.value for cell in book["Xem nhanh"][1]] == ["Holdout_ID", "Nguon", "Anh xem nhanh"]
     book.close()
     order_a = fill(a, lambda key: "UNABLE_NO_MEDIA" if key == absent else "FIX")
     order_b = fill(b, lambda key: "UNABLE_NO_MEDIA" if key == absent else "PER" if key == dispute else "FIX")
@@ -235,6 +238,24 @@ def test_post_freeze_byte_and_reencoded_pixel_leakage(tmp_path):
     assert x["entries"]["m00001"]["sha256"] != y["entries"]["m00001"]["sha256"]
     with pytest.raises(ValueError, match="overlaps development"):
         inspect_media(right, SnapshotMedia(left, "left", x, a), SnapshotMedia(right, "right", y, b))
+
+
+def test_h02_collection_checks_sampling_confirmation_before_access(tmp_path):
+    row = dict(product(1, "P", "FIX", "http://test.invalid/legacy"), job_row_index=0, sample_id="H001")
+    cohort = {"entries": [row]}
+    protocol = {"po_sampling_reference": "fixture-sampling"}
+    scope = {"version": 1, "cohort_sha256": "fixture-hash", "approval_ref": "fixture-media",
+             "scope_note": "test cache only", "eligible": "all_cohort_refs"}
+    with pytest.raises(ValueError, match="written PO confirmation"):
+        collect(cohort, protocol, "fixture-hash", scope, tmp_path)
+    scope["sampling_confirmation"] = {"reference": "fixture-sampling", "evidence_reference": "fixture-record"}
+    scope["fetch_approval_ref"] = "fixture-fetch"
+    scope["fetch_hosts"] = ["test.invalid"]
+    manifest = collect(cohort, protocol, "fixture-hash", scope, tmp_path, fetch=True)
+    assert manifest["entries"]["m00001"] == {"status": "unavailable", "reason": "not_authorized"}
+    Image.new("RGB", (5, 5)).save(tmp_path / "m00001.png")
+    manifest = collect(cohort, protocol, "fixture-hash", scope, tmp_path, fetch=True)
+    assert manifest["entries"]["m00001"]["status"] == "available"
 
 
 def test_unknown_bounds_and_technical_failures_are_separate():
