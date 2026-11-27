@@ -34,6 +34,8 @@ def reserve(ledger, arm, max_rows=None):
               "output": f"c08-{arm}-a{number}-{reservation}"}
     if arm.startswith("v2-"):
         ticket["candidate"] = arm.split("-")[1]
+        if ticket["candidate"] == "B2":
+            ticket["candidate_policy"] = CANDIDATES["B2"].identity
     state["pending"] = ticket
     return ticket
 
@@ -54,6 +56,7 @@ def accept(ledger, arm, directory, expected_sha256):
     if (attempt["ticket"] != ticket or attempt["identity"]["bundle_sha256"] != ledger["bundle_sha256"]
             or attempt["identity"]["engine"] != ticket["engine"]
             or attempt["identity"].get("candidate") != ticket.get("candidate") or attempt["processed"] != target
+            or ("candidate_policy" in ticket and attempt["identity"].get("policy") != ticket["candidate_policy"])
             or attempt["new_rows"] != target - ticket["processed_before"] or attempt["status"] != status
             or attempt["pending"] != ledger["row_count"] - target or attempt["chunk_boundaries"] != boundaries
             or attempt["parent_attempt_sha256"] != ticket["parent_attempt_sha256"]
@@ -88,6 +91,10 @@ def main():
         bundle_path = args.bundle.resolve()
         raw = bundle_path.read_bytes()
         bundle = json.loads(raw)
+        if args.arm == "v2-B2" or "candidate" in bundle:
+            if (args.arm != "v2-B2" or bundle.get("candidate") != "B2"
+                    or bundle.get("candidate_policy") != CANDIDATES["B2"].identity or bundle["row_count"] != 600):
+                raise ValueError("The B2 lane requires its bound full-cohort bundle")
         digest = sha256(raw)
         path = bundle_path.parent / "attempt-ledger.json"
         lock = _lease(path.with_suffix(".lock"))
@@ -105,6 +112,8 @@ def main():
             if (ledger["bundle_sha256"] != digest or ledger["row_count"] != bundle["row_count"]
                     or not 1 <= ledger["max_rows"] <= bundle["row_count"]):
                 raise ValueError("The ledger requires its original bundle and a valid row budget")
+            if args.arm == "v2-B2" and ledger["max_rows"] != 600:
+                raise ValueError("The B2 lane requires one 600-row attempt")
             if args.arm.startswith("v2-"):
                 ledger["arms"].setdefault(args.arm, {"pending": None, "accepted": [], "released": []})
             if args.action == "reserve":

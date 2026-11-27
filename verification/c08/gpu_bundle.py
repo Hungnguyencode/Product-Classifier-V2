@@ -7,6 +7,7 @@ from pathlib import Path
 
 from product_classifier.media import split_urls
 from product_classifier.production import WORKER_MODULES
+from product_classifier.quality_v21 import CANDIDATES
 from product_classifier.remote_artifacts import json_bytes, sha256
 from product_classifier.runtime_v2 import MODEL_REVISIONS
 
@@ -54,8 +55,10 @@ def source_files():
     return files
 
 
-def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output, *, selection=None):
+def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output, *, selection=None, candidate=None):
     authorize(approval, cohort_hash, media_hash)
+    if candidate is not None and (candidate != "B2" or selection is not None or len(cohort["entries"]) != 600):
+        raise ValueError("B2 requires the full 600-row cohort")
     media = SnapshotMedia(cohort, cohort_hash, snapshot, media_dir)
     if not media.coverage["unique_available"]:
         raise ValueError("C08 GPU bundle has no available media. Verify the approved cache and snapshot first")
@@ -116,6 +119,9 @@ def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output,
             manifest["selection_sha256"] = sha256(json_bytes(selection))
             if not overrides:
                 raise ValueError("The selected rows contain no available media")
+        if candidate:
+            manifest["candidate"] = candidate
+            manifest["candidate_policy"] = CANDIDATES[candidate].identity
         payload = json_bytes(manifest)
         (root / "bundle.json").write_bytes(payload)
         root.rename(output)
@@ -130,12 +136,14 @@ def main():
     for name in ("cohort", "media", "media-dir", "approval", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--selection", type=Path, help="Private versioned C09 challenge selection")
+    parser.add_argument("--candidate", choices=("B2",), help="Bind a full-cohort bundle to the B2 lane")
     args = parser.parse_args()
     try:
         cohort, media = args.cohort.read_bytes(), args.media.read_bytes()
         print(json.dumps(pack(json.loads(cohort), sha256(cohort), json.loads(media), sha256(media),
                               args.media_dir, json.loads(args.approval.read_bytes()), args.out,
-                              selection=json.loads(args.selection.read_bytes()) if args.selection else None), indent=2))
+                              selection=json.loads(args.selection.read_bytes()) if args.selection else None,
+                              candidate=args.candidate), indent=2))
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"C08 pack: {exc}\n")
 

@@ -123,7 +123,7 @@ def test_candidate_isolation_checkpoint_resume_and_diagnostic_cache(tmp_path):
     rows = [dict.fromkeys(("provider", "title", "product_type", "size", "thumbnail", "designs"), "")] * 3
     baseline = engine(None)
     research = {key: engine(key) for key in CANDIDATES}
-    assert len({baseline.signature, *(job.signature for job in research.values())}) == 4
+    assert len({baseline.signature, *(job.signature for job in research.values())}) == 5
     assert CANDIDATES["A"].prompt == SYSTEM_PROMPT
     assert CANDIDATES["B"].prompt.startswith(SYSTEM_PROMPT) and CANDIDATES["C"].prompt.startswith(CANDIDATES["B"].prompt)
     job = research["B"].start(rows, max_rows=2)
@@ -132,7 +132,7 @@ def test_candidate_isolation_checkpoint_resume_and_diagnostic_cache(tmp_path):
     committed = research["B"].results(job)
     assert {row["classification"] for row in committed} == {"FIX"}
     assert {tuple(row["errors"]) for row in committed} == {("QWEN_JSON_WRAPPED",)}
-    for other in (baseline, research["A"], research["C"]):
+    for other in (baseline, research["A"], research["C"], research["B2"]):
         with pytest.raises(ValueError, match="fingerprint"):
             other.resume(job)
     research["B"].resume(job)

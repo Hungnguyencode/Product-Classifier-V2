@@ -203,6 +203,12 @@ def attempt(root, digest, engine, output, max_rows, *, resume=None, resume_sha25
     if "selection_sha256" in bundle:
         identity["selection_sha256"] = bundle["selection_sha256"]
     candidate = ticket.get("candidate") if ticket else None
+    if candidate == "B2" or "candidate" in bundle:
+        policy = CANDIDATES["B2"].identity
+        if (candidate != "B2" or bundle.get("candidate") != "B2" or bundle.get("candidate_policy") != policy
+                or ticket.get("candidate_policy") != policy or bundle["row_count"] != 600
+                or "selection_sha256" in bundle or max_rows != 600):
+            raise ValueError("B2 ticket and bound full-cohort bundle must match")
     if candidate is not None:
         if engine != "v2" or candidate not in CANDIDATES:
             raise ValueError("A V2.1 candidate requires a V2 ticket")

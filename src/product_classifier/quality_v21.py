@@ -17,6 +17,20 @@ Everyday photographs can show personal situations through candid framing, famili
 EXPLORATORY = """
 For this experimental assessment, consider an individual or family photograph rendered in oil or watercolor, or a composed multi-pet portrait, only where the artwork has meaningful evidence of a customer-specific source: for example, distinctive subjects in an identifiable personal event or a coherent grouping with individualized details consistent with supplied reference photos. A painting effect, realistic rendering, a single realistic pet or the number of animals alone is insufficient. Preserve the existing treatment of ambiguous monograms, memes, unsigned poetry and blank templates."""
 
+B2_TARGETED = TARGETED.replace(
+    "Distinguish a recipient or household name from an artist's signature, brand, sponsor, fictional character, fandom reference, or example name in a commercial design.",
+    "An illustrated design can contain customer-specific text: look for a recipient's name or surname, "
+    "a name paired with a jersey number in a personalized team design, or a gift inscription addressed to someone. "
+    "A name, illustrated athlete or number alone is inconclusive. Use its role in the design to distinguish "
+    "customer-specific text from a generic placeholder, artist's signature, brand, sponsor, clearly licensed "
+    "fictional character, fandom reference, generic commercial artwork or stock product mockup.",
+).replace(
+    "Prefer converging cues over realism alone.",
+    "A clearly customer-specific everyday, family or personal group photograph can support PER without "
+    "accompanying text. Distinguish it from generic stock, advertising, editorial, commercial or mockup imagery. "
+    "Realism or multiple faces alone are inconclusive.",
+)
+
 RECOVERY_CODES = frozenset({"QWEN_JSON_WRAPPED", "QWEN_EVIDENCE_ALIAS", "QWEN_EVIDENCE_OMITTED"})
 ALIASES = MappingProxyType({"commercial_artwork": "commercial_art", "personal_name": "personal_text",
                             "family_name": "personal_text"})
@@ -39,6 +53,7 @@ CANDIDATES = MappingProxyType({
     "A": Candidate("A", SYSTEM_PROMPT),
     "B": Candidate("B", SYSTEM_PROMPT + "\n" + TARGETED),
     "C": Candidate("C", SYSTEM_PROMPT + "\n" + TARGETED + "\n" + EXPLORATORY),
+    "B2": Candidate("B2", SYSTEM_PROMPT + "\n" + B2_TARGETED),
 })
 
 
