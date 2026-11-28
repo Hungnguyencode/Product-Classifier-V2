@@ -1,5 +1,7 @@
 # H01 · Holdout độc lập 200 sản phẩm
 
+Quy trình khóa nhãn tham chiếu AI và chạy cohort H02 đã đóng băng nằm trong [runbook H03](H03_RUNBOOK.md).
+
 Chỉ bắt đầu sau khi PO duyệt lấy mẫu và admin duyệt quyền đọc media. H01 không tải media. Giữ cohort, media, workbook, phân xử và checkpoint trong vùng private. Stage đánh giá chỉ dùng V2 và Candidate B `v2.1-b-1`.
 
 ## 1. Chuẩn bị index và lấy mẫu

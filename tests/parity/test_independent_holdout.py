@@ -96,8 +96,8 @@ def fill(path, choose):
     return ids
 
 
-@pytest.mark.parametrize("amended", [False, True])
-def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch, capsys, amended):
+@pytest.mark.parametrize(("amended", "reference"), [(False, False), (True, False), (True, True)])
+def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch, capsys, amended, reference):
     work = tmp_path / "holdout"
     work.mkdir()
     old = product(0, "P", "PER", "https://test.invalid/dev")
@@ -164,11 +164,19 @@ def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch
     order_a = fill(a, lambda key: "UNABLE_NO_MEDIA" if key == absent else "FIX")
     order_b = fill(b, lambda key: "UNABLE_NO_MEDIA" if key == absent else "PER" if key == dispute else "FIX")
     assert order_a != order_b
-    run_cli(monkeypatch, work, "disagreements")
-    assert read_document(work / "agreement.json")[0]["observed_agreement"] == .75
-    assert agree(read_labels(a, preview["rows"]), read_labels(b, preview["rows"]))["cohens_kappa"] > 0
-    assert fill(work / "adjudication.xlsx", lambda _: "PER") == [dispute]
-    run_cli(monkeypatch, work, "adjudicate", "--adjudicator", "fixture third reader")
+    if reference:
+        with pytest.raises(ValueError, match="disagree by Holdout_ID"):
+            prepare.reference_labels(work)
+        fill(a, lambda key: "UNABLE_NO_MEDIA" if key == absent else "PER" if key == dispute else "FIX")
+        assert prepare.reference_labels(work, "fixture PO review")["provenance"]["status"] == "single_human_reviewed"
+        run_cli(monkeypatch, work, "reference-labels")
+        assert not (work / "agreement.json").exists()
+    else:
+        run_cli(monkeypatch, work, "disagreements")
+        assert read_document(work / "agreement.json")[0]["observed_agreement"] == .75
+        assert agree(read_labels(a, preview["rows"]), read_labels(b, preview["rows"]))["cohens_kappa"] > 0
+        assert fill(work / "adjudication.xlsx", lambda _: "PER") == [dispute]
+        run_cli(monkeypatch, work, "adjudicate", "--adjudicator", "fixture third reader")
     assert read_document(work / "labels.json")[0]["preview_sha256"] == preview_sha
     run_cli(monkeypatch, work, "lock")
     docs, lock_sha = prepare.verify_lock(work)
@@ -177,6 +185,20 @@ def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="changed after"):
         prepare.verify_lock(work)
     (work / "labels.json").write_bytes(original)
+    if reference:
+        with pytest.raises(SystemExit):
+            run_cli(monkeypatch, work, "reference-labels", "--po-review-reference", "fixture PO review")
+        local = tmp_path / "local-stage"
+        run_cli(monkeypatch, work, "pack", "--local-stage", "--media-dir", media_dir, "--out", local)
+        local_manifest, local_sha = read_document(local / "bundle.json")
+        assert local_manifest["local_stage"] and local_manifest["approval_sha256"] is None
+        with pytest.raises(ValueError):
+            gpu_worker.load_bundle(local, local_sha)
+        monkeypatch.setattr(sys, "argv", ["ledger", "--bundle", str(local / "bundle.json"), "reserve", "v2"])
+        with pytest.raises(SystemExit):
+            attempt_ledger.main()
+        assert "local staging bundle" in capsys.readouterr().err
+        assert not (local / "attempt-ledger.json").exists()
     approval = tmp_path / "approval.json"
     write_document(approval, {"version": 1, "provider": "kaggle", "provider_permitted": True,
                               "cohort_sha256": digest, "media_sha256": docs["media.json"][1],
@@ -231,6 +253,10 @@ def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch
         results[lane] = read_document(out / "predictions.json", status["predictions_sha256"])[0]
     assert len(prompts) == 6 and len(set(prompts)) == 2
     report = evaluate(docs, lock_sha, bundle, bundle_sha, results)
+    if reference:
+        assert "agreement" not in report
+        assert report["label_provenance"]["status"] == "ai_generated_unreviewed"
+        assert "unknown_label_bounds" in report["overall"]["v2"]["raw"]
     assert report["unlabelable"] == 1
     assert report["overall"]["v2"]["raw"]["submitted_coverage"] == .75
     assert report["overall"]["v2"]["raw"]["known_label_total"] == 3

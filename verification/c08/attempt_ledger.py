@@ -91,6 +91,8 @@ def main():
         bundle_path = args.bundle.resolve()
         raw = bundle_path.read_bytes()
         bundle = json.loads(raw)
+        if bundle.get("local_stage"):
+            raise ValueError("A local staging bundle cannot reserve or accept GPU attempts")
         if "holdout_lock_sha256" in bundle:
             if args.arm not in ("v2", "v2-B"):
                 raise ValueError("Holdout permits only frozen V2 and Candidate B")

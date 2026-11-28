@@ -149,7 +149,7 @@ def evaluate(docs, lock_sha, bundle, bundle_sha, artifacts):
     rows = cohort["entries"]
     labels = [labels_doc["rows"][row["sample_id"]]["final"] for row in rows]
     if any(label not in LABELS for label in labels):
-        raise ValueError("Invalid adjudicated human label")
+        raise ValueError("Invalid locked reference label")
     if (bundle.get("holdout_lock_sha256") != lock_sha or bundle["cohort_sha256"] != cohort_sha
             or bundle["media_sha256"] != docs["media.json"][1] or bundle["row_count"] != len(rows)
             or bundle["model_revisions"] != protocol["identity"]["models"]):
@@ -202,7 +202,7 @@ def evaluate(docs, lock_sha, bundle, bundle_sha, artifacts):
     amended = LEAKAGE in docs
     result = {"scope": "full_operational_sample" if amended else "independent_holdout",
             "lock_sha256": lock_sha, "overall": report, **breakdowns,
-            "timing": timing, "unlabelable": labels.count(LABELS[2]), "agreement": labels_doc["agreement"],
+            "timing": timing, "unlabelable": labels.count(LABELS[2]),
             "intervals": intervals(rows, labels, predictions, protocol),
             "coverage_change": {scale: report["v2-B"][scale]["submitted_coverage"]
                                 - report["v2"][scale]["submitted_coverage"] for scale in ("raw", "weighted")},
@@ -210,6 +210,12 @@ def evaluate(docs, lock_sha, bundle, bundle_sha, artifacts):
             "operational_screen_pass": all(operational.values()), "research_point_estimates": research,
             "denominators": "conditional: known and classified; all_cohort: all known; submitted_coverage: all submitted",
             "uncertainty": "stratified rescaled bootstrap, SRSWOR FPC, paired draws; point-estimate screens only"}
+    if "provenance" in labels_doc:
+        result["label_provenance"] = labels_doc["provenance"]
+        result["reference_limit"] = ("Quality measures and numerical screens are relative to AI-assisted reference "
+                                     "labels. Missing-label bounds do not account for errors in known reference labels.")
+    else:
+        result["agreement"] = labels_doc["agreement"]
     if amended:
         result["leakage_domains"] = amended_sections(rows, labels, predictions, docs[LEAKAGE][0])
         result["generalization_limit"] = ("Screened results are descriptive; availability and exact-match detection "

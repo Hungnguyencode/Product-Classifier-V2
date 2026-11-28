@@ -56,11 +56,15 @@ def source_files():
 
 
 def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output, *, selection=None, candidate=None,
-         holdout_lock_sha256=None):
-    authorize(approval, cohort_hash, media_hash)
+         holdout_lock_sha256=None, local_stage=False):
+    if local_stage:
+        if approval is not None or cohort.get("kind") != "independent_holdout" or not holdout_lock_sha256:
+            raise ValueError("Local staging requires a locked holdout and no provider approval document")
+    else:
+        authorize(approval, cohort_hash, media_hash)
     if cohort.get("kind") == "independent_holdout" or holdout_lock_sha256 is not None:
         if (cohort.get("kind") != "independent_holdout" or not holdout_lock_sha256
-                or approval.get("holdout_lock_sha256") != holdout_lock_sha256 or selection is not None
+                or (not local_stage and approval.get("holdout_lock_sha256") != holdout_lock_sha256) or selection is not None
                 or candidate is not None):
             raise ValueError("Use the H01 local label lock and matching authorization for holdout packaging")
     if candidate is not None and (candidate != "B2" or selection is not None or len(cohort["entries"]) != 600):
@@ -106,9 +110,10 @@ def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output,
                 target.write_bytes(data)
             entries[key] = dict(entry, file=blob)
             overrides[key] = blob
-        approval_hash = sha256(json_bytes(approval))
+        approval_hash = sha256(json_bytes(approval)) if approval else None
         scope = dict(version=1, cohort_sha256=cohort_hash, eligible=list(overrides), exceptions=unavailable,
-                     file_overrides=overrides, approval_ref=approval_hash, scope_note="Approved Kaggle snapshot")
+                     file_overrides=overrides, approval_ref=approval_hash or snapshot["authorization_sha256"],
+                     scope_note="Local staging only" if local_stage else "Approved Kaggle snapshot")
         restricted = dict(version=2, cohort_sha256=cohort_hash, authorization_scope=scope,
                           authorization_sha256=sha256(json_bytes(scope)), entries=entries)
         files = dict(source_files(), **{"input.json": json_bytes(metadata), "media.json": json_bytes(restricted)})
@@ -130,6 +135,8 @@ def pack(cohort, cohort_hash, snapshot, media_hash, media_dir, approval, output,
             manifest["candidate_policy"] = CANDIDATES[candidate].identity
         if holdout_lock_sha256:
             manifest["holdout_lock_sha256"] = holdout_lock_sha256
+        if local_stage:
+            manifest["local_stage"] = True
         payload = json_bytes(manifest)
         (root / "bundle.json").write_bytes(payload)
         root.rename(output)

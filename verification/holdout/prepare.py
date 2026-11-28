@@ -69,6 +69,28 @@ def reconcile(first, second, decisions):
             for key in first}
 
 
+def reference_labels(work, po_review_reference=None):
+    preview = media_map(work)
+    cohort, _ = read_document(work / "cohort.json")
+    ids = {row["sample_id"] for row in cohort["entries"]}
+    if preview["rows"].keys() != ids:
+        raise ValueError("Preview IDs do not match the cohort")
+    hashes = {name: sha256((work / name).read_bytes()) for name in ("label-A.xlsx", "label-B.xlsx")}
+    first, second = (read_labels(work / name, preview["rows"]) for name in hashes)
+    if any(first[key]["label"] != second[key]["label"] for key in ids):
+        raise ValueError("AI-assisted reference copies disagree by Holdout_ID")
+    if any(sha256((work / name).read_bytes()) != digest for name, digest in hashes.items()):
+        raise ValueError("Label workbook changed during validation")
+    review = po_review_reference.strip() if po_review_reference else None
+    if po_review_reference is not None and not review:
+        raise ValueError("Supply the actual PO review reference or omit it")
+    return {"preview_sha256": sha256((work / "preview.json").read_bytes()), "workbook_sha256": hashes,
+            "provenance": {"mode": "ai_assisted_reference", "independent_annotators": 0,
+                           "po_review_reference": review,
+                           "status": "single_human_reviewed" if review else "ai_generated_unreviewed"},
+            "rows": {key: {"final": first[key]["label"]} for key in sorted(ids)}}
+
+
 LOCK_FILES = ("protocol.json", "cohort.json", "media.json", "preview.json", "labels.json")
 DEVELOPMENT_SHA = "b9b8a9e1fcce6c387b45db3b8b3f60310be1139aa8f37ff280262508d3a625a3"
 DEV_MEDIA_SHA = "d73aa46c9cdfb0bc4c775c6624e1e04e4e5d1c536b4ddd72b4b32693337df638"
@@ -84,17 +106,23 @@ def lock_documents(work):
             or preview["media_sha256"] != docs["media.json"][1]
             or preview["cohort_sha256"] != docs["cohort.json"][1]
             or preview["rows"].keys() != labels["rows"].keys()
-            or not labels["adjudicator"].strip()
             or labels["rows"].keys() != {row["sample_id"] for row in cohort["entries"]}):
         raise ValueError("Holdout protocol, sample, media and labels must reconcile before lock")
     if protocol["identity"] != {"policies": ARMS, "models": MODEL_REVISIONS}:
         raise ValueError("Model pins changed since protocol creation")
     validate_design(cohort["entries"], protocol)
+    if "provenance" in labels:
+        if labels != reference_labels(work, labels["provenance"]["po_review_reference"]):
+            raise ValueError("Reference labels or provenance differ from validated workbooks")
+    elif not labels["adjudicator"].strip():
+        raise ValueError("Independent adjudication requires an identified adjudicator")
     for key, decision in labels["rows"].items():
-        if (any(decision[field] not in LABELS for field in ("A", "B", "final"))
-                or (decision["final"] == LABELS[2]) != (not preview["rows"][key])
-                or (decision["A"] == decision["B"] and decision["A"] != decision["final"])
-                or (decision["A"] != decision["B"] and not (decision["rationale"] or "").strip())):
+        invalid = decision["final"] not in LABELS or (decision["final"] == LABELS[2]) != (not preview["rows"][key])
+        if "provenance" not in labels:
+            invalid = (invalid or any(decision[field] not in LABELS for field in ("A", "B"))
+                       or (decision["A"] == decision["B"] and decision["A"] != decision["final"])
+                       or (decision["A"] != decision["B"] and not (decision["rationale"] or "").strip()))
+        if invalid:
             raise ValueError("Invalid adjudication for the verified preview")
     from verification.holdout.amendment import FILE, FREEZE, verify_amendment
 
@@ -174,8 +202,13 @@ def main():
     adjudicate = sub.add_parser("adjudicate")
     adjudicate.add_argument("--adjudicator", required=True)
     sub.add_parser("lock")
+    reference = sub.add_parser("reference-labels")
+    reference.add_argument("--po-review-reference")
     bundle = sub.add_parser("pack")
-    for key in ("approval", "media-dir", "out"):
+    mode = bundle.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--approval", type=Path)
+    mode.add_argument("--local-stage", action="store_true")
+    for key in ("media-dir", "out"):
         bundle.add_argument(f"--{key}", type=Path, required=True)
     args = parser.parse_args()
     work = args.work
@@ -187,14 +220,25 @@ def main():
             write_document(args.out, media_index(cohort, media, products, prior))
         elif args.action == "sample":
             sampling(args)
+        elif args.action == "reference-labels":
+            from verification.holdout.amendment import verify_amendment
+
+            if (work / "lock.json").exists():
+                raise ValueError("Reference labels have already been locked")
+            verify_amendment(work)
+            write_document(work / "labels.json", reference_labels(work, args.po_review_reference))
         elif args.action == "pack":
             docs, lock_sha = verify_lock(work)
             cohort, digest = docs["cohort.json"]
             media, media_sha = docs["media.json"]
-            report = pack(cohort, digest, media, media_sha, args.media_dir, read_document(args.approval)[0],
-                          args.out, holdout_lock_sha256=lock_sha)
+            approval = read_document(args.approval)[0] if args.approval else None
+            report = pack(cohort, digest, media, media_sha, args.media_dir, approval,
+                          args.out, holdout_lock_sha256=lock_sha, local_stage=args.local_stage)
             print(report["bundle_sha256"])
         elif args.action == "lock":
+            if (work / "lock.json").exists():
+                print(verify_lock(work)[1])
+                return
             media_map(work)
             docs = lock_documents(work)
             write_document(work / "lock.json", lock_contents(docs))
@@ -232,6 +276,8 @@ def main():
                     save_book(work / "adjudication.xlsx", records, adjudication=True, media_directory="images")
                     write_document(work / "agreement.json", agreement)
                 else:
+                    if (work / "lock.json").exists():
+                        raise ValueError("Labels have already been locked")
                     if not args.adjudicator.strip():
                         raise ValueError("Identify the independent adjudicator")
                     decisions = read_labels(work / "adjudication.xlsx", disputes, require_notes=True)
