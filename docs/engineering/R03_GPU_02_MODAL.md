@@ -51,15 +51,36 @@ Thư mục và các tệp dưới đây lưu riêng bên ngoài Git. Tên app l�
 $p = 'C:/private/r03/modal'
 $env:PC_MODAL_APP = 'pc-c05-r03-v1'
 $admin = "$p/admin.json"
-$secretFile = "$p/modal-secret.json"
-$secretBody = @{ C05_MODAL_ADMIN_JSON = (Get-Content -LiteralPath $admin -Raw) } | ConvertTo-Json -Compress
-Set-Content -LiteralPath $secretFile -Encoding utf8NoBOM -Value $secretBody
-try {
-    python -m modal secret create "$env:PC_MODAL_APP-scope" --from-json $secretFile --env $env:MODAL_ENVIRONMENT
-    if ($LASTEXITCODE) { throw 'Modal scope secret creation failed' }
-} finally {
-    Remove-Item -LiteralPath $secretFile
-}
+```
+
+Chỉ khi tạo môi trường mới chưa có scope secret, tạo bằng SDK. `json.dumps(config)` truyền giá trị chuỗi cho `C05_MODAL_ADMIN_JSON`. SDK từ chối nếu tên secret đã tồn tại. Với lượt retry HF01, bỏ qua khối này và dùng secret đã tạo thành công.
+
+```powershell
+@'
+import json, os, sys
+from pathlib import Path
+import modal
+
+config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
+if not isinstance(config, dict):
+    raise SystemExit("Expected an admin configuration object")
+modal.Secret.objects.create(
+    f"{os.environ['PC_MODAL_APP']}-scope",
+    {"C05_MODAL_ADMIN_JSON": json.dumps(config)},
+    allow_existing=False,
+    environment_name=os.environ["MODAL_ENVIRONMENT"],
+)
+'@ | python -X utf8 - $admin
+if ($LASTEXITCODE) { throw 'Modal scope secret creation failed' }
+```
+
+Để triển khai hoặc thử lại build HF01 từ repo root, dùng cùng app, environment và profile. Lệnh dùng cache build mặc định.
+
+```powershell
+Set-Location 'C:/Users/Admin/Product-Classifier-V2-Codex'
+$env:PYTHONPATH = "$PWD/src"
+$env:PC_MODAL_APP = 'pc-c05-r03-v1'
+$env:MODAL_ENVIRONMENT = 'main'
 python -m modal deploy --env $env:MODAL_ENVIRONMENT verification/r03/modal_app.py
 if ($LASTEXITCODE) { throw 'Modal deploy failed' }
 ```
