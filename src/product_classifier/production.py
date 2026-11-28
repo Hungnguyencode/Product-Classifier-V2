@@ -36,6 +36,9 @@ class ProductionConfig:
     media_hosts: tuple[str, ...] = ()
     qwen_devices: tuple[int, ...] = (0,)
     max_seconds: int = 1800
+    provider: str = "kaggle"
+    modal_app: str = ""
+    modal_environment: str = ""
 
     def __post_init__(self):
         if not isinstance(self.kaggle_owner, str) or not re.fullmatch(SLUG, self.kaggle_owner):
@@ -52,6 +55,15 @@ class ProductionConfig:
             raise ValueError("GPU devices must be an array")
         devices = tuple(self.qwen_devices)
         RuntimeConfig(qwen_devices=devices)
+        if self.provider not in ("kaggle", "modal"):
+            raise ValueError("Unsupported production provider")
+        if self.provider == "modal":
+            from .modal_backend import PROCESSING_LIMIT
+
+            if (devices != (0,) or self.max_seconds > PROCESSING_LIMIT
+                    or any(not isinstance(value, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,49}", value)
+                           for value in (self.modal_app, self.modal_environment))):
+                raise ValueError("Modal requires app, environment, CUDA:0 and a bounded processing budget")
         object.__setattr__(self, "media_hosts", tuple(sorted(set(self.media_hosts))))
         object.__setattr__(self, "qwen_devices", devices)
 
@@ -77,9 +89,16 @@ def _worker_files():
 
 
 class ProductionBackend(KaggleBackend):
-    def __init__(self, job_dir, admin, *, cli=kaggle_cli):
+    def __init__(self, job_dir, admin, *, cli=kaggle_cli, transport=None):
         super().__init__(job_dir, cli=cli)
         self.admin = admin
+        if transport is None and admin.provider == "modal":
+            from .modal_backend import ModalTransport
+
+            transport = ModalTransport(admin.modal_app, admin.modal_environment)
+        if transport is not None and admin.provider != "modal":
+            raise ValueError("Modal transport requires a Modal production configuration")
+        self.transport = transport
 
     def prepare_rows(self, rows):
         if not isinstance(rows, (list, tuple)) or not rows:
@@ -99,9 +118,12 @@ class ProductionBackend(KaggleBackend):
         snapshot = json_bytes({"rows": prepared})
         if len(snapshot) > INPUT_LIMIT:
             raise ValueError("Input exceeds the private-script transport limit")
+        provider = {"provider": self.admin.provider}
+        if self.transport is not None:
+            provider["modal_deployment"] = self.transport.deployment
         return _prepare(self.root, self.admin.kaggle_owner, SCOPE, len(prepared), sha256(snapshot),
                         snapshot=snapshot, files=_worker_files(), media_hosts=list(self.admin.media_hosts),
-                        qwen_devices=list(self.admin.qwen_devices))
+                        qwen_devices=list(self.admin.qwen_devices), **provider)
 
     def prepare_file(self, path):
         return self.prepare_rows(read_products(Path(path)).rows)
@@ -116,7 +138,9 @@ class ProductionBackend(KaggleBackend):
         if not self.admin.is_authorized():
             raise PermissionError("Administrator must confirm provider and data authorization")
         job = self.status()
-        if (job["owner"] != self.admin.kaggle_owner or job["media_hosts"] != list(self.admin.media_hosts)
+        if (job.get("provider", "kaggle") != self.admin.provider
+                or (self.transport is not None and job.get("modal_deployment") != self.transport.deployment)
+                or job["owner"] != self.admin.kaggle_owner or job["media_hosts"] != list(self.admin.media_hosts)
                 or job["qwen_devices"] != list(self.admin.qwen_devices)):
             raise PermissionError("Job scope does not match current administrator configuration")
         return job
@@ -138,6 +162,22 @@ class ProductionBackend(KaggleBackend):
     def _script(self, files, job, data, checkpoint):
         return _script_source(files, job, data, checkpoint, sqlite_checkpoint=True)
 
+    def _start(self, job, approval, provider_permitted, max_rows, max_seconds, checkpoint=b"", **resume):
+        if self.transport is None:
+            return super()._start(job, approval, provider_permitted, max_rows, max_seconds, checkpoint, **resume)
+        if max_rows is not None and (type(max_rows) is not int or not 1 <= max_rows <= job["row_count"]):
+            raise ValueError("Invalid attempt row budget")
+        if sha256((self.root / "bundle.json").read_bytes()) != job["bundle_sha256"]:
+            raise RemoteError("Runtime source bundle changed after preparation")
+        data = self._input(job)
+        job.update(attempt=job["attempt"] + 1, state="SUBMITTING", result=None,
+                   modal_call_id=None, modal_artifact_sha256=None)
+        self._save(job)
+        receipt = self.transport.submit_attempt(dict(job, max_rows=max_rows, max_seconds=max_seconds, **resume),
+                                                data, checkpoint)
+        job.update(state="QUEUED", **receipt)
+        return self._save(job)
+
     def submit(self, *, max_rows=None):
         with self._writer():
             self._authorize()
@@ -146,8 +186,20 @@ class ProductionBackend(KaggleBackend):
 
     def poll(self):
         with self._writer():
-            self._authorize()
-            return super().poll()
+            job = self._authorize()
+            if self.transport is None:
+                return super().poll()
+            if job["state"] not in ("SUBMITTING", "QUEUED", "RUNNING"):
+                return job
+            receipt = self.transport.poll_attempt(job)
+            if receipt["state"] == "UNKNOWN":
+                return dict(job, **receipt, last_known_state=job["state"])
+            return self._save(dict(job, **receipt))
+
+    def _download_artifact(self, job, payload):
+        if self.transport is None:
+            return super()._download_artifact(job, payload)
+        self.transport.fetch_artifact(job, payload)
 
     def fetch_results(self):
         with self._writer():
@@ -164,6 +216,10 @@ class ProductionBackend(KaggleBackend):
 
     def _validated(self, path, job):
         try:
+            if (job.get("provider") == "modal"
+                    and (path.stat().st_size > ARTIFACT_LIMIT
+                         or sha256(path.read_bytes()) != job["modal_artifact_sha256"])):
+                raise ValueError("Modal result ZIP hash mismatch")
             original = json.loads(self._input(job))["rows"]
             summary, checkpoint, rows = read_artifact(path, job, original)
             parent = job.get("resume_from")

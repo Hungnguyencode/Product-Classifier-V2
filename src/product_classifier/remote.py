@@ -245,6 +245,10 @@ class KaggleBackend:
         except (OSError, BadZipFile, ValueError, KeyError, AttributeError, TypeError):
             raise RemoteError("Artifact missing, malformed or inconsistent with this attempt") from None
 
+    def _download_artifact(self, job, payload):
+        self.cli("kernels", "output", self._versioned_ref(job), "-p", str(payload.parent),
+                 "--file-pattern", r"^c03-result\.zip$")
+
     def fetch_results(self):
         job = self.status()
         if job["result"] is not None:
@@ -254,8 +258,7 @@ class KaggleBackend:
         destination = self.root / f"result-a{job['attempt']}.zip"
         with tempfile.TemporaryDirectory(prefix="c03-fetch-", dir=self.root) as folder:
             payload = Path(folder) / RESULT_FILE
-            self.cli("kernels", "output", self._versioned_ref(job), "-p", folder,
-                     "--file-pattern", r"^c03-result\.zip$")
+            self._download_artifact(job, payload)
             summary, _ = self._read(payload, job)
             if job["state"] in ("FAILED", "CANCELLED") and summary["outcome"] != "FAILED":
                 raise RemoteError("Kaggle terminal status conflicts with artifact outcome")

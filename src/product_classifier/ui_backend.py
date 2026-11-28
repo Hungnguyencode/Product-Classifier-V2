@@ -26,7 +26,7 @@ from typing import Any, Callable, Protocol
 from .engine_v2 import _lease
 from .io import ExportSummary, export_results
 from .production import ProductionBackend, ProductionConfig
-from .remote import kaggle_cli
+from .remote import RemoteError, kaggle_cli
 
 ACTIVE_OR_UNKNOWN_REMOTE_STATES = frozenset(
     {"SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN", "OUTPUT_READY"}
@@ -163,10 +163,14 @@ class AdminRemoteConfig:
     poll_interval_seconds: float = 30.0
     max_seconds: int = 1800
     auto_resume: bool = True
+    provider: str = "kaggle"
+    modal_app: str = ""
+    modal_environment: str = ""
 
     def is_authorized(self) -> bool:
         return bool(
-            self.kaggle_owner.strip()
+            self.provider == "kaggle"
+            and self.kaggle_owner.strip()
             and self.written_approval.strip()
             and self.provider_permitted is True
         )
@@ -184,6 +188,9 @@ class AdminRemoteConfig:
                 media_hosts=self.media_hosts,
                 qwen_devices=self.qwen_devices,
                 max_seconds=self.max_seconds,
+                provider=self.provider,
+                modal_app=self.modal_app,
+                modal_environment=self.modal_environment,
             )
         except ValueError:
             return None
@@ -220,11 +227,14 @@ class AdminRemoteConfig:
             if isinstance(raw, dict):
                 data.update(raw)
 
-        owner = os.environ.get("PC_ADMIN_KAGGLE_OWNER", str(data.get("kaggle_owner", "")))
-        approval = os.environ.get("PC_ADMIN_WRITTEN_APPROVAL", str(data.get("written_approval", "")))
-        data_approval = os.environ.get("PC_ADMIN_DATA_APPROVAL", str(data.get("data_approval", "")))
+        provider = data.get("provider", "kaggle")
+        # Modal must have its own approval. Kaggle environment overrides must not authorize it.
+        overrides = os.environ if provider == "kaggle" else {}
+        owner = overrides.get("PC_ADMIN_KAGGLE_OWNER", str(data.get("kaggle_owner", "")))
+        approval = overrides.get("PC_ADMIN_WRITTEN_APPROVAL", str(data.get("written_approval", "")))
+        data_approval = overrides.get("PC_ADMIN_DATA_APPROVAL", str(data.get("data_approval", "")))
 
-        env_perm = os.environ.get("PC_ADMIN_PROVIDER_PERMITTED")
+        env_perm = overrides.get("PC_ADMIN_PROVIDER_PERMITTED")
         if env_perm is not None:
             permitted = env_perm.strip().lower() in ("1", "true", "yes")
         else:
@@ -260,7 +270,10 @@ class AdminRemoteConfig:
             qwen_devices=qwen_devices,
             poll_interval_seconds=poll_sec,
             max_seconds=max_sec,
-            auto_resume=auto_resume,
+            auto_resume=auto_resume and provider != "modal",
+            provider=provider,
+            modal_app=data.get("modal_app", ""),
+            modal_environment=data.get("modal_environment", ""),
         )
 
 
@@ -310,7 +323,7 @@ def _format_c05_status(
         "remote_state": remote_state,
         "last_known_state": last_known,
         "attempt": snap.get("attempt", 0),
-        "remote_ref": snap.get("remote_ref"),
+        "remote_ref": snap.get("remote_ref") or snap.get("modal_call_id"),
         "row_count": snap.get("row_count"),
         "processed": result.get("processed") if has_result else None,
         "pending": result.get("pending") if has_result else None,
@@ -520,7 +533,12 @@ class C05ProductionEngineAdapter:
         if snap.get("state") in ("PREPARED", "SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN"):
             snap = backend.poll()
         if snap.get("state") == "OUTPUT_READY":
-            snap = backend.fetch_results()
+            try:
+                snap = backend.fetch_results()
+            except RemoteError:
+                if snap.get("provider") != "modal":
+                    raise
+                snap = dict(snap, state="UNKNOWN", last_known_state="OUTPUT_READY")
 
         self._last_observed_remote_state[job_id] = str(snap.get("state", "UNKNOWN"))
         if job_id not in self._started_at:

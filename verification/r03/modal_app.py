@@ -1,0 +1,55 @@
+"""Private Modal deployment for one supervised C05 T4 worker."""
+
+import json
+import os
+from pathlib import Path
+
+import modal
+
+from product_classifier.modal_backend import EXECUTION_LIMIT, STARTUP_LIMIT
+from product_classifier.modal_worker import execute, preflight
+from product_classifier.production import ProductionConfig
+from product_classifier.production_worker import PACKAGES
+
+NAME = os.environ.get("PC_MODAL_APP", "pc-c05-r03-v1")
+ENVIRONMENT = os.environ.get("PC_MODAL_ENVIRONMENT", os.environ.get("MODAL_ENVIRONMENT", "main"))
+app = modal.App(NAME)
+jobs = modal.Volume.from_name(f"{NAME}-jobs", create_if_missing=True, environment_name=ENVIRONMENT)
+cache = modal.Volume.from_name(f"{NAME}-models", create_if_missing=True, environment_name=ENVIRONMENT)
+ledger = modal.Dict.from_name(f"{NAME}-attempts", create_if_missing=True, environment_name=ENVIRONMENT)
+JOB_ROOT = Path("/c05-jobs")
+CACHE = Path("/c05-models")
+image = (modal.Image.debian_slim(python_version="3.13.16")
+         .apt_install("libgl1", "libglib2.0-0")
+         .pip_install("torch==2.11.0+cu130", "torchvision==0.26.0+cu130",
+                      index_url="https://download.pytorch.org/whl/cu130")
+         .run_commands("printf '%s\n' 'torch==2.11.0+cu130' 'torchvision==0.26.0+cu130' > /c05-constraints.txt")
+         .pip_install("openpyxl==3.1.5", *(f"{name}=={version}" for name, version in PACKAGES.items()),
+                      extra_options="--constraint /c05-constraints.txt")
+         .run_commands("python -m pip check")
+         .env({"HF_HOME": str(CACHE / "hf"), "CUDA_VISIBLE_DEVICES": "0",
+               "PC_MODAL_APP": NAME, "PC_MODAL_ENVIRONMENT": ENVIRONMENT})
+         .add_local_python_source("product_classifier", copy=True))
+
+
+@app.function(image=image, gpu="T4", cpu=2.0, memory=8192, min_containers=0, max_containers=1,
+              buffer_containers=0, scaledown_window=10, retries=0, timeout=EXECUTION_LIMIT,
+              startup_timeout=STARTUP_LIMIT, volumes={str(JOB_ROOT): jobs, str(CACHE): cache},
+              secrets=[modal.Secret.from_name(f"{NAME}-scope", environment_name=ENVIRONMENT)])
+def run_gpu(key):
+    os.umask(0o077)
+    cache.reload()
+    try:
+        if key == "preflight":
+            if not ledger.put("preflight", modal.current_function_call_id(), skip_if_exists=True):
+                return {"status": "duplicate_blocked"}
+            return preflight(CACHE)
+        config = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
+        if (config.modal_app, config.modal_environment) != (NAME, ENVIRONMENT):
+            raise ValueError("Wrong deployment scope")
+        return execute(key, modal.current_function_call_id(), JOB_ROOT, jobs, CACHE, ledger, config)
+    except Exception as exc:
+        # Return only an exception type. Never log credential, private input or provider error bodies.
+        return {"status": "FAILED", "error_type": type(exc).__name__}
+    finally:
+        cache.commit()

@@ -602,6 +602,7 @@ class LocalUIApp:
             self._engine_jobs[managed_id] = managed
 
         should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
+        should_auto_resume = should_auto_resume and self.admin_config.provider != "modal"
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, max_rows, should_auto_resume),
@@ -642,6 +643,7 @@ class LocalUIApp:
             managed.error_message = None
 
         should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
+        should_auto_resume = should_auto_resume and self.admin_config.provider != "modal"
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, None, should_auto_resume),
@@ -685,6 +687,7 @@ class LocalUIApp:
             raise
 
         should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
+        should_auto_resume = should_auto_resume and self.admin_config.provider != "modal"
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, max_rows, should_auto_resume),

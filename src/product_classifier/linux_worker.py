@@ -16,14 +16,14 @@ from .remote_artifacts import json_bytes, sha256
 TARGET = "standalone_linux"
 
 
-def validate_attempt(job, data, admin):
+def validate_attempt(job, data, admin, *, target=TARGET):
     if not isinstance(job, dict):
         raise ValueError("Expected a C05 attempt object")
     if (not admin.is_authorized() or admin.qwen_devices != (0,)
             or job.get("owner") != admin.kaggle_owner or job.get("media_hosts") != list(admin.media_hosts)
             or job.get("qwen_devices") != [0] or job.get("max_seconds") != admin.max_seconds):
         raise ValueError("Standalone attempt requires matching approved admin scope and CUDA:0")
-    if (job.get("execution_target") != TARGET or job.get("remote_ref") is not None
+    if (job.get("execution_target") != target or job.get("remote_ref") is not None
             or job.get("remote_version") is not None or job.get("scope") != SCOPE
             or type(job.get("schema_version")) is not int or job["schema_version"] != 1
             or not isinstance(job.get("job_id"), str) or not re.fullmatch(r"[0-9a-f]{16}", job["job_id"])
@@ -81,12 +81,14 @@ def launch(args):
         return run_attempt(args, output, job, data)
 
 
-def run_attempt(args, output, job, data):
+def run_attempt(args, output, job, data, *, verify_hf_cache=False):
     work = args.work_dir.resolve()
     work.mkdir()
     try:
         seed = bounded_read(args.checkpoint, ARTIFACT_LIMIT) if args.checkpoint else b""
         options = {"helper_cache": args.helper_cache.resolve()} if args.helper_cache else {}
+        if verify_hf_cache:
+            options["verify_hf_cache"] = True
         production_worker.run(work, output, job, data, seed, **options)
     except Exception as exc:
         publish(output, job, error_type=type(exc).__name__)

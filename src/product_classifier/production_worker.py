@@ -1,7 +1,9 @@
 """Worker source packaged with C04 for an authorized private Kaggle attempt."""
 
+import hashlib
 import json
 import platform
+import re
 import sqlite3
 import subprocess
 import sys
@@ -48,7 +50,33 @@ def _ocr_bytes(request_get, stage, name, expected, helper_cache):
     return data
 
 
-def prepare_runtime(work, job, *, helper_cache=None):
+def _verify_hf_snapshot(snapshot, revision):
+    # HF stores LFS files under their SHA-256, and Git files under their blob SHA-1.
+    root = Path(snapshot)
+    if root.name != revision or root.parent.name != "snapshots":
+        raise ValueError("Unexpected model revision cache path")
+    blobs = root.parent.parent / "blobs"
+    files = [path for path in root.rglob("*") if path.is_file()]
+    if not any(path.suffix in (".bin", ".safetensors") for path in files):
+        raise ValueError("Expected pinned weight files")
+    for path in files:
+        blob = path.resolve()
+        token = blob.name
+        if blob.parent != blobs.resolve() or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", token):
+            raise ValueError("Unexpected model cache object")
+        if len(token) == 40 and path.suffix in (".bin", ".safetensors"):
+            raise ValueError("Model weights require SHA-256 cache objects")
+        digest = hashlib.sha256() if len(token) == 64 else hashlib.sha1()
+        with blob.open("rb") as stream:
+            if len(token) == 40:
+                digest.update(f"blob {blob.stat().st_size}\0".encode("ascii"))
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != token:
+            raise ValueError("Model cache checksum mismatch")
+
+
+def prepare_runtime(work, job, *, helper_cache=None, verify_hf_cache=False):
     torch_version = version("torch")
     try:
         already_pinned = all(version(name) == pin for name, pin in PACKAGES.items())
@@ -79,8 +107,11 @@ def prepare_runtime(work, job, *, helper_cache=None):
     select_devices(config.runtime, torch.cuda.device_count())
     root = Path(config.runtime.model_dir)
     root.mkdir()
-    snapshot_download(MODEL_ID, revision=QWEN_REV, allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
-    snapshot_download(CLIP_ID, revision=CLIP_REV, allow_patterns=["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"])
+    qwen = snapshot_download(MODEL_ID, revision=QWEN_REV, allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
+    clip = snapshot_download(CLIP_ID, revision=CLIP_REV, allow_patterns=["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"])
+    if verify_hf_cache:
+        _verify_hf_snapshot(qwen, QWEN_REV)
+        _verify_hf_snapshot(clip, CLIP_REV)
     face = Path(hf_hub_download("opencv/opencv_zoo", f"models/face_detection_yunet/{YUNET_FILE}", revision=YUNET_REV))
     checked_file(face, YUNET_SHA)
     (root / YUNET_FILE).write_bytes(face.read_bytes())
@@ -91,7 +122,7 @@ def prepare_runtime(work, job, *, helper_cache=None):
     return runtime
 
 
-def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None, helper_cache=None):
+def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None, helper_cache=None, verify_hf_cache=False):
     if job["scope"] != SCOPE or sha256(data) != job["input_sha256"]:
         raise ValueError("Input snapshot does not match job")
     rows = json.loads(data)["rows"]
@@ -115,8 +146,8 @@ def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None, h
         raise ValueError("Unexpected resume database")
 
     configuration = engine_config(job, work / "models")
-    runtime = (prepare_runtime(work, job) if helper_cache is None
-               else prepare_runtime(work, job, helper_cache=helper_cache))
+    runtime = (prepare_runtime(work, job) if helper_cache is None and not verify_hf_cache
+               else prepare_runtime(work, job, helper_cache=helper_cache, verify_hf_cache=verify_hf_cache))
     if load_row is None:
         config = V1Config()
         media = MediaLoader(config)
