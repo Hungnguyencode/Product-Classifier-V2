@@ -24,6 +24,7 @@ from verification.c08.media_snapshot import SnapshotMedia, freeze, inventory
 from verification.c09.kaggle_bootstrap import stage_and_verify
 from verification.holdout import prepare
 from verification.holdout.acquire import collect
+from verification.holdout.amendment import FILE, FREEZE, LEAKAGE, METHOD, prepare_blind, verify_amendment
 from verification.holdout.blind import agree, inspect_media, read_labels
 from verification.holdout.evaluate import evaluate, intervals, replicate_weights, section
 from verification.holdout.sampling import ARMS, frame, sample, validate_design
@@ -95,7 +96,8 @@ def fill(path, choose):
     return ids
 
 
-def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("amended", [False, True])
+def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch, capsys, amended):
     work = tmp_path / "holdout"
     work.mkdir()
     old = product(0, "P", "PER", "https://test.invalid/dev")
@@ -107,17 +109,43 @@ def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch
     dev_snapshot = cache_for(dev, dev_sha, dev_root, uniform=(1, 2, 3))
     dev_media_path = tmp_path / "dev-media.json"
     write_document(dev_media_path, dev_snapshot)
+    dev_index_path = tmp_path / "index.json"
+    dev_media = SnapshotMedia(dev, dev_sha, dev_snapshot, dev_root)
+    write_document(dev_index_path, prepare.media_index(dev, dev_media, {}))
     rows = [old, *(product(i, "P", "FIX", f"https://test.invalid/{i}" if i < 4 else "") for i in range(1, 5))]
     cohort, protocol, _ = sample(rows, [old], {}, seed=42, allocation={"PER": 0, "FIX": 4, "FAILED": 0},
-                                 source_sha256={"development": dev_sha})
+                                 source_sha256={"development": dev_sha, "development_media": read_document(dev_media_path)[1],
+                                                "fingerprint_index": read_document(dev_index_path)[1]})
     write_document(work / "cohort.json", cohort)
     write_document(work / "protocol.json", protocol)
     digest = read_document(work / "cohort.json")[1]
     media_dir = tmp_path / "media"
     media = cache_for(cohort, digest, media_dir)
+    if amended:
+        (media_dir / "m00001.png").write_bytes((dev_root / "m00001.png").read_bytes())
+        media = freeze(cohort, digest, media["authorization_scope"], media_dir)
     write_document(work / "media.json", media)
-    run_cli(monkeypatch, work, "blind", "--development", dev_path, "--dev-media", dev_media_path,
-            "--dev-media-dir", dev_root, "--media-dir", media_dir, "--embed-previews")
+    def strict_blind():
+        run_cli(monkeypatch, work, "blind", "--development", dev_path, "--dev-media", dev_media_path,
+                "--dev-media-dir", dev_root, "--media-dir", media_dir, "--embed-previews")
+
+    if amended:
+        with pytest.raises(SystemExit):
+            strict_blind()
+        assert "Media overlaps development" in capsys.readouterr().err
+        assert not (work / "label-A.xlsx").exists()
+        write_document(work / FILE, {"version": 1, "method": METHOD, "replacement": False,
+                                    "cohort_sha256": digest, "protocol_sha256": read_document(work / "protocol.json")[1]})
+        result = prepare_blind(work, dev_path, dev_media_path, dev_root, media_dir, fingerprint_index=dev_index_path)
+        assert result["groups"] == {"confirmed_overlap": 1, "no_detected_overlap": 2, "insufficient_media": 1}
+        assert (work / "label-A-package.zip").exists() and (work / "label-B-package.zip").exists()
+        saved = (work / LEAKAGE).read_bytes()
+        (work / LEAKAGE).write_bytes(saved + b" ")
+        with pytest.raises(ValueError, match="changed after freeze"):
+            verify_amendment(work)
+        (work / LEAKAGE).write_bytes(saved)
+    else:
+        strict_blind()
     preview, preview_sha = read_document(work / "preview.json")
     absent = next(key for key, refs in preview["rows"].items() if not refs)
     dispute = next(key for key, refs in preview["rows"].items() if refs)
@@ -210,6 +238,12 @@ def test_h01_blind_lock_and_native_worker_paired_roundtrip(tmp_path, monkeypatch
     assert report["overall"]["v2-B"]["raw"]["confusion"]["TP"] == 1
     assert report["overall"]["v2"]["raw"]["confusion"]["TP"] == 0
     assert report["intervals"]["B_minus_V2"]["coverage"]["ci95"] == [0, 0]
+    if amended:
+        assert FREEZE in docs
+        assert report["scope"] == "full_operational_sample"
+        screened = report["leakage_domains"]["screened_descriptive"]
+        assert screened["rows"] == screened["original_weight_mass"] == 2
+        assert screened["metrics"]["v2"]["raw"]["submitted"] == 2
     results["v2-B"]["candidate"] = "B2"
     with pytest.raises(ValueError, match="Incompatible"):
         evaluate(docs, lock_sha, bundle, bundle_sha, results)
@@ -238,6 +272,26 @@ def test_post_freeze_byte_and_reencoded_pixel_leakage(tmp_path):
     assert x["entries"]["m00001"]["sha256"] != y["entries"]["m00001"]["sha256"]
     with pytest.raises(ValueError, match="overlaps development"):
         inspect_media(right, SnapshotMedia(left, "left", x, a), SnapshotMedia(right, "right", y, b))
+
+
+def test_cross_product_duplicates_are_reported_and_excluded_only_from_screened():
+    from verification.holdout.blind import leakage_report
+    from verification.holdout.evaluate import amended_sections
+
+    rows = [{"sample_id": sample_id, "source": {"designs": url, "thumbnail": ""}, "weight": weight}
+            for sample_id, url, weight in (("H1", "a", 3), ("H2", "b", 4), ("H3", "c", 2))]
+    dev, media = object(), object()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("verification.holdout.blind.fingerprints",
+                      lambda source: {} if source is dev else {"a": ("aa", ("px",)), "b": ("bb", ("px",)),
+                                                               "c": ("cc", ("other",))})
+        report = leakage_report({"entries": rows}, dev, media)
+    assert report["counts"] == {"no_detected_overlap": 3}
+    assert report["within_holdout_groups"] == [{"kind": "pixel", "sha256": "px", "products": ["H1", "H2"]}]
+    predictions = [{"classification": "PER", "errors": []}] * 3
+    sections = amended_sections(rows, ["PER"] * 3, [predictions, predictions], report)
+    assert sections["screened_descriptive"]["original_weight_mass"] == 2
+    assert sections["within_holdout_duplicate"]["original_weight_mass"] == 7
 
 
 def test_h02_collection_checks_sampling_confirmation_before_access(tmp_path):

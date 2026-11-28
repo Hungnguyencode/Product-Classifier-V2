@@ -96,6 +96,13 @@ def lock_documents(work):
                 or (decision["A"] == decision["B"] and decision["A"] != decision["final"])
                 or (decision["A"] != decision["B"] and not (decision["rationale"] or "").strip())):
             raise ValueError("Invalid adjudication for the verified preview")
+    from verification.holdout.amendment import FILE, FREEZE, verify_amendment
+
+    if "h02_freeze_sha256" in preview or (work / FILE).exists():
+        amendment = verify_amendment(work)
+        if preview.get("h02_freeze_sha256") != amendment[FREEZE][1]:
+            raise ValueError("Blinded previews do not match the H02 freeze")
+        docs.update(amendment)
     return docs
 
 
@@ -199,6 +206,10 @@ def main():
             elif args.action == "freeze-media":
                 write_document(work / "media.json", freeze(cohort, digest, read_document(args.scope)[0], args.media_dir))
             elif args.action == "blind":
+                from verification.holdout.amendment import FILE
+
+                if (work / FILE).exists():
+                    raise ValueError("Use verification.holdout.amendment to freeze H02 leakage before labeling")
                 protocol, _ = read_document(work / "protocol.json")
                 _, dev_sha, dev_media_sha, dev = snapshot(args.development, args.dev_media, args.dev_media_dir)
                 if (protocol["source_sha256"]["development"] != dev_sha

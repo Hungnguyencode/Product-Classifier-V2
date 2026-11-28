@@ -10,6 +10,7 @@ from verification.c08.benchmark import read_document, write_document
 from verification.c08.media_snapshot import MEDIA_COHORTS
 from verification.c08.predictions import prediction_rows
 from verification.c08.scoring import outcome, ratio, values
+from verification.holdout.amendment import LEAKAGE
 from verification.holdout.blind import LABELS
 from verification.holdout.prepare import verify_lock
 from verification.holdout.sampling import ARMS, validate_design
@@ -79,6 +80,26 @@ def estimates(report):
     measures["B_minus_V2"] = {key: b - a if a is not None and b is not None else None
                              for key, a in measures["v2"].items() for b in [measures["v2-B"][key]]}
     return measures
+
+
+def amended_sections(rows, labels, predictions, leakage):
+    products = leakage["products"]
+    groups = {"screened_descriptive": [], "no_detected_overlap": [], "confirmed_overlap": [],
+              "insufficient_media": [], "within_holdout_duplicate": []}
+    for i, row in enumerate(rows):
+        evidence = products[row["sample_id"]]
+        groups[evidence["status"]].append(i)
+        if evidence["within_holdout_duplicate"]:
+            groups["within_holdout_duplicate"].append(i)
+        elif evidence["status"] == "no_detected_overlap":
+            groups["screened_descriptive"].append(i)
+    result = {}
+    for name, indices in groups.items():
+        subset = [rows[i] for i in indices]
+        metrics = section(subset, [labels[i] for i in indices], [[arm[i] for i in indices] for arm in predictions])
+        result[name] = {"rows": len(indices), "original_weight_mass": math.fsum(row["weight"] for row in subset),
+                        "interpretation": "descriptive_only_original_weights_not_renormalized", "metrics": metrics}
+    return result
 
 
 def replicate_weights(rows, groups, strata, rng):
@@ -178,7 +199,9 @@ def evaluate(docs, lock_sha, bundle, bundle_sha, artifacts):
                    "inference_failure_rate": rate <= target["failure_rate"], "processing_speed": speed}
     research = {key: b[key] is not None and b[key] >= value for key, value in protocol["research_targets"].items()}
     research["processing_speed"] = speed
-    return {"scope": "independent_holdout", "lock_sha256": lock_sha, "overall": report, **breakdowns,
+    amended = LEAKAGE in docs
+    result = {"scope": "full_operational_sample" if amended else "independent_holdout",
+            "lock_sha256": lock_sha, "overall": report, **breakdowns,
             "timing": timing, "unlabelable": labels.count(LABELS[2]), "agreement": labels_doc["agreement"],
             "intervals": intervals(rows, labels, predictions, protocol),
             "coverage_change": {scale: report["v2-B"][scale]["submitted_coverage"]
@@ -187,6 +210,13 @@ def evaluate(docs, lock_sha, bundle, bundle_sha, artifacts):
             "operational_screen_pass": all(operational.values()), "research_point_estimates": research,
             "denominators": "conditional: known and classified; all_cohort: all known; submitted_coverage: all submitted",
             "uncertainty": "stratified rescaled bootstrap, SRSWOR FPC, paired draws; point-estimate screens only"}
+    if amended:
+        result["leakage_domains"] = amended_sections(rows, labels, predictions, docs[LEAKAGE][0])
+        result["generalization_limit"] = ("Screened results are descriptive; availability and exact-match detection "
+                                          "do not establish population domain membership or independence.")
+        result["uncertainty"] += ("; applies to the full operational sample with observed contamination and media "
+                                  "availability, not to the leakage-screened domains.")
+    return result
 
 
 def main():

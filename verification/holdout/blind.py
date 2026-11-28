@@ -38,26 +38,57 @@ def fingerprints(media):
     return result
 
 
-def inspect_media(holdout, dev_media, media):
-    previous = fingerprints(dev_media)
-    previous_bytes = {byte for byte, _ in previous.values()}
-    previous_pixels = {pixel for _, pixels in previous.values() for pixel in pixels}
+def leakage_report(holdout, dev_media, media, *, development_hashes=None):
+    if development_hashes is None:
+        previous = fingerprints(dev_media)
+        previous_bytes = {byte for byte, _ in previous.values()}
+        previous_pixels = {pixel for _, pixels in previous.values() for pixel in pixels}
+        development_count = len(previous)
+    else:
+        previous_bytes, previous_pixels = development_hashes
+        development_count = dev_media.coverage["unique_available"]
     current = fingerprints(media)
     users = defaultdict(set)
+    products = {}
     for row in holdout["entries"]:
         source = row["source"]
-        for url in split_urls(source["designs"]) + [source["thumbnail"].strip()]:
+        urls = dict.fromkeys(split_urls(source["designs"]) + ([source["thumbnail"].strip()]
+                                                              if source["thumbnail"].strip() else []))
+        product = products[row["sample_id"]] = {"references": len(urls), "verified": 0,
+                                                 "development_byte_matches": 0, "development_pixel_matches": 0}
+        for url in urls:
             if url not in current:
                 continue
             byte, pixels = current[url]
-            if byte in previous_bytes or previous_pixels.intersection(pixels):
-                raise ValueError("Media overlaps development; rebuild the eligible frame before drawing again")
+            product["verified"] += 1
+            product["development_byte_matches"] += byte in previous_bytes
+            product["development_pixel_matches"] += bool(previous_pixels.intersection(pixels))
             for key in [(0, byte), *((1, pixel) for pixel in pixels)]:
                 users[key].add(row["sample_id"])
-    if any(len(items) > 1 for items in users.values()):
+    duplicates = [{"kind": ("byte", "pixel")[kind], "sha256": digest, "products": sorted(ids)}
+                  for (kind, digest), ids in sorted(users.items()) if len(ids) > 1]
+    duplicate_ids = {key for group in duplicates for key in group["products"]}
+    for key, product in products.items():
+        if product["development_byte_matches"] or product["development_pixel_matches"]:
+            product["status"] = "confirmed_overlap"
+        elif not product["verified"] or product["verified"] != product["references"]:
+            product["status"] = "insufficient_media"
+        else:
+            product["status"] = "no_detected_overlap"
+        product["within_holdout_duplicate"] = key in duplicate_ids
+    return {"available_development_assets": development_count, "available_holdout_assets": len(current),
+            "pixel_fingerprint": "V1 image_key after EXIF, white composite and resize",
+            "products": products, "within_holdout_groups": duplicates,
+            "counts": dict(Counter(product["status"] for product in products.values()))}
+
+
+def inspect_media(holdout, dev_media, media):
+    report = leakage_report(holdout, dev_media, media)
+    if report["counts"].get("confirmed_overlap"):
+        raise ValueError("Media overlaps development; rebuild the eligible frame before drawing again")
+    if report["within_holdout_groups"]:
         raise ValueError("Media reveals a duplicate holdout group; rebuild the eligible frame before drawing again")
-    return {"available_development_assets": len(previous), "available_holdout_assets": len(current),
-            "pixel_fingerprint": "V1 image_key after EXIF, white composite and resize"}
+    return {key: report[key] for key in ("available_development_assets", "available_holdout_assets", "pixel_fingerprint")}
 
 
 def previews(holdout, media, directory):
@@ -155,6 +186,63 @@ def add_preview_sheet(path, records, images):
                 sheet.row_dimensions[sheet.max_row].height = 104
         sheet.freeze_panes = "C2"
         book.save(path)
+
+
+def verify_blind_books(cohort, preview_rows, directory):
+    expected = {row["id"]: row for row in records_for(cohort, preview_rows)}
+    orders, summaries = [], {}
+    from zipfile import ZipFile
+
+    for arm in ("A", "B"):
+        name = f"label-{arm}.xlsx"
+        path = directory / name
+        with ZipFile(path) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("Invalid workbook ZIP")
+        with closing(load_workbook(path, data_only=False, keep_links=False)) as book:
+            if book.sheetnames != ["Huong dan", "Nhan", "Xem nhanh"]:
+                raise ValueError("Unexpected blind workbook sheets")
+            sheet = book["Nhan"]
+            width = max((len(record["links"]) for record in expected.values()), default=0)
+            headers = ["Holdout_ID", "title", "product_type", "size", "label", "notes"]
+            headers += [f"image_{i+1}" for i in range(width)]
+            if [c.value for c in sheet[1]] != headers:
+                raise ValueError("Unexpected labeling columns")
+            validators = sheet.data_validations.dataValidation
+            if (len(validators) != 1 or validators[0].type != "list" or validators[0].allow_blank
+                    or validators[0].formula1 != '"' + ",".join(LABELS) + '"'
+                    or str(validators[0].sqref) != f"E2:E{sheet.max_row}"):
+                raise ValueError("Invalid label dropdown")
+            order, display = [], []
+            for cells in list(sheet.rows)[1:]:
+                key = cells[0].value
+                order.append(key)
+                record = expected.get(key)
+                if record is None or [c.value or "" for c in cells[1:4]] != [
+                    record[field] for field in ("title", "product_type", "size")
+                ] or any(c.data_type == "f" for c in cells) or any(c.value is not None for c in cells[4:6]):
+                    raise ValueError("Invalid or pre-labeled workbook row")
+                for index, cell in enumerate(cells[6:]):
+                    if index < len(record["links"]):
+                        ref = record["links"][index]
+                        if (cell.value != ref["source"] or cell.hyperlink is None
+                                or cell.hyperlink.target != f"images/{ref['file']}"
+                                or sha256((directory / "images" / ref["file"]).read_bytes()) != ref["sha256"]):
+                            raise ValueError("Workbook artwork link differs from the frozen preview")
+                        display.append((key, ref["source"], None))
+                    elif cell.value is not None or cell.hyperlink is not None:
+                        raise ValueError("Unexpected extra artwork link")
+            view = book["Xem nhanh"]
+            if (len(order) != len(expected) or set(order) != expected.keys()
+                    or list(view.values) != [("Holdout_ID", "Nguon", "Anh xem nhanh"), *display]
+                    or len(view._images) != len(display)):
+                raise ValueError("Incomplete identifiers or embedded previews")
+            orders.append(order)
+            summaries[name] = {"products": len(order), "embedded_previews": len(display),
+                               "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes())}
+    if len(expected) > 1 and orders[0] == orders[1]:
+        raise ValueError("Blind workbooks must use different row orders")
+    return summaries
 
 
 def read_labels(path, preview_rows, *, require_notes=False):
