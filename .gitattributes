@@ -1,0 +1,2 @@
+# Generated verification notebooks are compared byte for byte.
+/verification/**/*.ipynb text eol=lf

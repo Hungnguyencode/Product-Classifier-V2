@@ -1051,6 +1051,10 @@ def test_a06_vietnamese_error_guidance_and_responsive_status_ui(tmp_path: Path) 
         assert "metric-status" in html
         assert "adminDiagLog" in html
         assert "Chưa có số dòng xác minh" in html
+        assert 'statusText.textContent = data.user_message_vi || data.error ||' in html
+        assert 'statusText.textContent = err.user_message_vi || err.error ||' in html
+        assert "raw_error: data.error || null" in html
+        assert "raw_error: err.error || null" in html
 
         # 503 error includes understandable Vietnamese guidance alongside raw error
         artifacts = generate_all(tmp_path / "fx")
@@ -1062,6 +1066,7 @@ def test_a06_vietnamese_error_guidance_and_responsive_status_ui(tmp_path: Path) 
         status, err = _post_json(f"{base_url}/api/engine/start", {"upload_job_id": upload["job_id"]})
         assert status == 503
         assert "cấu hình quản trị viên" in err.get("user_message_vi", "").lower()
+        assert err["error"] != err["user_message_vi"]
     finally:
         server.shutdown()
         server.server_close()

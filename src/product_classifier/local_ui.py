@@ -1397,7 +1397,8 @@ INDEX_HTML = """<!doctype html>
       });
       const data = await resp.json();
       if (!resp.ok) {
-        statusText.textContent = data.error || "Chưa thể khởi chạy hệ thống AI thật.";
+        statusText.textContent = data.user_message_vi || data.error || "Chưa thể khởi chạy hệ thống AI thật.";
+        updateAdminDiag({ raw_error: data.error || null });
         startBtn.disabled = false;
         if (engineAvailable) startEngineBtn.disabled = false;
         return;
@@ -1421,7 +1422,7 @@ INDEX_HTML = """<!doctype html>
               ? `Phiên tạm dừng với kết quả một phần đã xác minh (${d.processed}/${d.row_count}). Nhấn Tiếp tục phiên để chạy phần còn lại.`
               : d.state === "UNKNOWN"
                 ? `Trạng thái không xác định (UNKNOWN). Không gửi lại phiên mới; hãy nhấn Theo dõi để kiểm tra phiên cũ.`
-                : `Lỗi xử lý: ${d.error_message || "Lỗi hệ thống"}`;
+                : `Lỗi xử lý: ${d.user_message_vi || d.error_message || "Lỗi hệ thống"}`;
         }
       }, 500);
     });
@@ -1438,7 +1439,8 @@ INDEX_HTML = """<!doctype html>
       });
       if (!resp.ok) {
         const err = await resp.json();
-        statusText.textContent = err.error || "Không thể tiếp tục phiên.";
+        statusText.textContent = err.user_message_vi || err.error || "Không thể tiếp tục phiên.";
+        updateAdminDiag({ job_id: currentEngineJobId, raw_error: err.error || null });
         if (engineAvailable) startEngineBtn.disabled = false;
         return;
       }

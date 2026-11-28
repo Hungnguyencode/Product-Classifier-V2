@@ -16,15 +16,32 @@ from product_classifier import production_media, production_worker
 from product_classifier.config import SOURCE_FIELDS
 from product_classifier.io import InputValidationError, ResultValidationError
 from product_classifier.production import ProductionBackend, ProductionConfig
-from product_classifier.production_artifacts import SQLITE, publish
+from product_classifier.production_artifacts import SQLITE, engine_config, publish
 from product_classifier.remote import KaggleBackend, RemoteError
 from product_classifier.remote_artifacts import RESULT_FILE
 from product_classifier.runtime_v2 import Runtime
+from product_classifier.ui_backend import AdminRemoteConfig
 from tests.parity.test_engine_v2 import helpers, model, row as basic_row, verdict
 from tests.parity.test_remote_backend import staged_script
 
 HOST = "images.example.invalid"
 ADMIN = ProductionConfig("fixture-owner", "fixture-run", True, "fixture-data", (HOST,), (0, 1))
+
+
+def test_admin_configuration_cannot_select_experimental_policy(tmp_path):
+    path = tmp_path / "admin.json"
+    data = dict(kaggle_owner="fixture-owner", written_approval="fixture-run", provider_permitted=True,
+                data_approval="fixture-data", media_hosts=[HOST], qwen_devices=[0])
+    for candidate in ("A", "B", "C", "B2"):
+        path.write_text(json.dumps(dict(data, candidate=candidate)), encoding="utf-8")
+        with pytest.raises(ValueError, match="Unknown or missing production admin configuration fields"):
+            ProductionConfig.load(path)
+
+        admin = AdminRemoteConfig.load(path).to_production_config()
+        assert admin is not None and admin.qwen_devices == (0,)
+        job = ProductionBackend(tmp_path / candidate, admin).prepare_rows(products())
+        assert "candidate" not in job
+        assert engine_config(job, "").candidate is None
 
 
 def products():
