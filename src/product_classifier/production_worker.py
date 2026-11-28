@@ -5,6 +5,7 @@ import platform
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import closing
 from importlib.metadata import PackageNotFoundError, version
@@ -29,7 +30,25 @@ YUNET_REV = "d4938dfc9d4ec5d098bfa33e98b3f3345a236586"
 OCR_BASE = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/onnx/PP-OCRv4/"
 
 
-def prepare_runtime(work, job):
+def _ocr_bytes(request_get, stage, name, expected, helper_cache):
+    cached = helper_cache / name if helper_cache is not None else None
+    if cached is not None and cached.exists():
+        data = cached.read_bytes()
+    else:
+        response = request_get(OCR_BASE + stage.lower() + "/" + name, timeout=(10, 60))
+        response.raise_for_status()
+        data = response.content
+    if sha256(data) != expected:
+        raise ValueError("RapidOCR model checksum mismatch")
+    if cached is not None and not cached.exists():
+        with tempfile.TemporaryDirectory(dir=helper_cache) as temporary:
+            staged = Path(temporary) / name
+            staged.write_bytes(data)
+            staged.replace(cached)
+    return data
+
+
+def prepare_runtime(work, job, *, helper_cache=None):
     torch_version = version("torch")
     try:
         already_pinned = all(version(name) == pin for name, pin in PACKAGES.items())
@@ -65,16 +84,14 @@ def prepare_runtime(work, job):
     face = Path(hf_hub_download("opencv/opencv_zoo", f"models/face_detection_yunet/{YUNET_FILE}", revision=YUNET_REV))
     checked_file(face, YUNET_SHA)
     (root / YUNET_FILE).write_bytes(face.read_bytes())
+    if helper_cache is not None:
+        helper_cache.mkdir(parents=True, exist_ok=True)
     for stage, (name, expected) in OCR_FILES.items():
-        response = requests.get(OCR_BASE + stage.lower() + "/" + name, timeout=(10, 60))
-        response.raise_for_status()
-        if sha256(response.content) != expected:
-            raise ValueError("RapidOCR model checksum mismatch")
-        (root / name).write_bytes(response.content)
+        (root / name).write_bytes(_ocr_bytes(requests.get, stage, name, expected, helper_cache))
     return runtime
 
 
-def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None):
+def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None, helper_cache=None):
     if job["scope"] != SCOPE or sha256(data) != job["input_sha256"]:
         raise ValueError("Input snapshot does not match job")
     rows = json.loads(data)["rows"]
@@ -98,7 +115,8 @@ def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None):
         raise ValueError("Unexpected resume database")
 
     configuration = engine_config(job, work / "models")
-    runtime = prepare_runtime(work, job)
+    runtime = (prepare_runtime(work, job) if helper_cache is None
+               else prepare_runtime(work, job, helper_cache=helper_cache))
     if load_row is None:
         config = V1Config()
         media = MediaLoader(config)
