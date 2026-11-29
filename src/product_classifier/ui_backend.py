@@ -38,6 +38,22 @@ def humanize_error_vi(error_text: str | None) -> str:
     if not error_text:
         return ""
     low = error_text.lower()
+    if any(tok in low for tok in ("modal", "deployment", "function", "sdk")):
+        if any(tok in low for tok in ("could not be confirmed", "monitor this existing attempt", "unknown")):
+            return (
+                "Không thể xác nhận phản hồi từ Modal. "
+                "Không gửi lại phiên mới; vui lòng nhấn Theo dõi để kiểm tra trạng thái phiên hiện có."
+            )
+        if any(tok in low for tok in ("artifact unavailable", "hash mismatch")):
+            return (
+                "Chưa tải hoặc xác minh được gói kết quả từ Modal. "
+                "Vui lòng nhấn Theo dõi để thử tải lại kết quả đã lưu."
+            )
+        if any(tok in low for tok in ("sdk", "install")):
+            return (
+                "Môi trường cục bộ thiếu phiên bản Modal SDK yêu cầu. "
+                "Vui lòng liên hệ quản trị viên kiểm tra cài đặt Modal."
+            )
     if any(tok in low for tok in ("401", "403", "unauthorized", "account access", "kaggle cli", "credential", "token", "auth")):
         return (
             "Xác thực Kaggle đã hết hạn hoặc chưa được cấu hình. "
@@ -203,14 +219,20 @@ class AdminRemoteConfig:
             "engine_available": engine_available,
             "production_authorized": prod_cfg is not None,
             "remote_configured": self.is_authorized(),
+            "provider": self.provider,
+            "modal_configured": bool(self.modal_app.strip() and self.modal_environment.strip()),
+            "modal_app": self.modal_app.strip() if self.provider == "modal" else "",
+            "modal_environment": self.modal_environment.strip() if self.provider == "modal" else "",
             "owner_configured": bool(self.kaggle_owner.strip()),
             "approval_configured": bool(self.written_approval.strip()),
             "data_approval_configured": bool(self.data_approval.strip()),
             "provider_permitted": self.provider_permitted is True,
             "media_hosts_count": len(self.media_hosts),
+            "media_hosts": list(self.media_hosts),
             "gpu_mode": "dual" if len(self.qwen_devices) > 1 else "single",
             "auto_resume": self.auto_resume,
             "poll_interval_seconds": self.poll_interval_seconds,
+            "max_seconds": self.max_seconds,
             "supported_scope": (
                 "C05 general V2 classification"
                 if engine_available
@@ -322,6 +344,7 @@ def _format_c05_status(
         "state": ui_state,
         "remote_state": remote_state,
         "last_known_state": last_known,
+        "provider": snap.get("provider") or "kaggle",
         "attempt": snap.get("attempt", 0),
         "remote_ref": snap.get("remote_ref") or snap.get("modal_call_id"),
         "row_count": snap.get("row_count"),
@@ -329,7 +352,8 @@ def _format_c05_status(
         "pending": result.get("pending") if has_result else None,
         "counts": counts,
         "devices": snap.get("qwen_devices") or devices,
-        "setup_seconds": None,
+        "setup_seconds": result.get("setup_seconds") if has_result else None,
+        "artifact_elapsed_seconds": result.get("elapsed_seconds") if has_result else None,
         "elapsed_seconds": elapsed_seconds,
         "error": error_msg,
         "created_at": snap.get("created_at"),

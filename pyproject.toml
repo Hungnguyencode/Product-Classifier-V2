@@ -25,5 +25,8 @@ modal = ["modal==1.6.4"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+product_classifier = ["ui_assets/*"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
