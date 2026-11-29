@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from .linux_worker import bounded_read, run_attempt, validate_attempt
 from .modal_backend import TARGET, attempt_key
+from .modal_response import validate_json_values
 from .production import INPUT_LIMIT, ProductionConfig
 from .production_artifacts import ARTIFACT_LIMIT, engine_config, publish, read_artifact
 from .production_worker import prepare_runtime
@@ -19,7 +20,8 @@ from .remote_artifacts import json_bytes, sha256
 from .runtime_v2 import MODEL_REVISIONS, load_runtime
 
 
-PREFLIGHT_KEYS = ("preflight", "preflight-hf03")
+PREFLIGHT_KEYS = ("preflight", "preflight-hf03", "preflight-hf04")
+PREFLIGHT_TORCH_VERSION = "2.11.0+cu130"
 STAGES = {
     "cache_reload": "Could not reload the model Volume.",
     "claim": "Could not reserve the diagnostic attempt.",
@@ -77,7 +79,7 @@ def preflight(cache, *, stage=nullcontext):
         import torch
 
         device = torch.cuda.get_device_name(0) if torch.cuda.is_available() and torch.cuda.device_count() == 1 else ""
-        if (platform.python_version() != "3.13.16" or torch.__version__ != "2.11.0+cu130"
+        if (platform.python_version() != "3.13.16" or torch.__version__ != PREFLIGHT_TORCH_VERSION
                 or torch.version.cuda != "13.0" or "T4" not in device):
             raise RuntimeError("Expected the pinned single T4 CUDA runtime")
     with stage("cuda_smoke"):
@@ -92,7 +94,15 @@ def preflight(cache, *, stage=nullcontext):
             if loaded.devices != (0,) or loaded.fallback or len(loaded.helpers) != 3 or any(h is None for h in loaded.helpers):
                 raise RuntimeError("All four pinned models must initialize")
     with stage("result"):
+        runtime = preflight_runtime_values(runtime)
         return {"status": "PASS", "device": device, "runtime": runtime, "models": MODEL_REVISIONS}
+
+
+def preflight_runtime_values(runtime):
+    # TorchVersion is a str subclass. Publish the checked pin, never the runtime object.
+    if str.__eq__(PREFLIGHT_TORCH_VERSION, runtime["torch"]) is not True:
+        raise ValueError("PyTorch metadata differs from the preflight pin")
+    return dict(runtime, torch=PREFLIGHT_TORCH_VERSION)
 
 
 def run_preflight(key, call_id, cache, volume, ledger):
@@ -110,6 +120,7 @@ def run_preflight(key, call_id, cache, volume, ledger):
 
     try:
         result = preflight(cache, stage=stage)
+        validate_json_values(result)
     except Exception as exc:
         result = (diagnostics.steps[-1] if diagnostics.steps[-1]["status"] == "FAILED"
                   else diagnostics.failure("preflight", exc))
@@ -150,7 +161,7 @@ def execute(key, call_id, root, jobs, cache, ledger, config):
     job = json.loads(bounded_read(folder / "attempt.json", INPUT_LIMIT))
     identity = {"key": key, "input_sha256": job["input_sha256"], "call_id": call_id,
                 "function_id": job["modal_function_id"]}
-    running = dict(identity, state="RUNNING")
+    running = validate_json_values(dict(identity, state="RUNNING"))
     if (folder / "started.json").exists() or not ledger.put(f"run:{key}", running, skip_if_exists=True):
         return {"status": "duplicate_blocked"}
     (folder / "started.json").write_bytes(json_bytes(running))
@@ -183,7 +194,7 @@ def execute(key, call_id, root, jobs, cache, ledger, config):
         receipt.update(state="OUTPUT_READY", artifact_sha256=sha256(artifact))
     except Exception as exc:
         receipt["error_type"] = type(exc).__name__
-    (folder / "receipt.json").write_bytes(json_bytes(receipt))
+    (folder / "receipt.json").write_bytes(json_bytes(validate_json_values(receipt)))
     jobs.commit()
     ledger.put(f"run:{key}", receipt)
     return {"status": receipt["state"]}

@@ -7,6 +7,7 @@ from pathlib import Path
 import modal
 
 from product_classifier.modal_backend import EXECUTION_LIMIT, STARTUP_LIMIT
+from product_classifier.modal_response import validate_json_values
 from product_classifier.modal_worker import PREFLIGHT_KEYS, execute, run_preflight
 from product_classifier.production import ProductionConfig
 from product_classifier.production_worker import PACKAGES
@@ -39,13 +40,13 @@ image = (modal.Image.debian_slim(python_version="3.13.16")
 def run_gpu(key):
     os.umask(0o077)
     if key in PREFLIGHT_KEYS:
-        return run_preflight(key, modal.current_function_call_id(), CACHE, cache, ledger)
+        return validate_json_values(run_preflight(key, modal.current_function_call_id(), CACHE, cache, ledger))
     cache.reload()
     try:
         config = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
         if (config.modal_app, config.modal_environment) != (NAME, ENVIRONMENT):
             raise ValueError("Wrong deployment scope")
-        return execute(key, modal.current_function_call_id(), JOB_ROOT, jobs, CACHE, ledger, config)
+        return validate_json_values(execute(key, modal.current_function_call_id(), JOB_ROOT, jobs, CACHE, ledger, config))
     except Exception as exc:
         # Return only an exception type. Never log credential, private input or provider error bodies.
         return {"status": "FAILED", "error_type": type(exc).__name__}

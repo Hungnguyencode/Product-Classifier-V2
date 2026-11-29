@@ -87,7 +87,7 @@ if ($LASTEXITCODE) { throw 'Modal deploy failed' }
 
 **HF02 trên Windows.** Log đọc từ image `im-uQ82DbVVZzFQksZ5tW3Vq1` xác nhận lớp ngay sau `im-WwA7VKfygHs71osGuKnn4Z` (`pip check` đã đạt) bị lỗi giải mã escape. SDK 1.6.4 trên Windows sinh `ENV HF_HOME='\c05-models\hf'` cho đúng lớp kế tiếp. Chuỗi có escape `\c` không hợp lệ. Log dịch vụ chỉ ghi lỗi chung, còn lệnh cụ thể được tái tạo bằng SDK cục bộ. HF02 xuất `HF_HOME=/c05-models/hf` và chuẩn hóa hai mount Volume sang POSIX. Tám định nghĩa lớp đã được kiểm cục bộ. Các lớp từ Debian/Python đến `pip check` giữ nguyên; SDK sinh `COPY . /` với file nguồn dưới `/root/product_classifier/`. Dấu xuống dòng trong constraints vẫn do `printf` ghi khi chạy shell. Build cloud sau HF02 vẫn **NOT TESTED**. Sau khi deploy, kiểm log xác nhận cả lớp ENV và lớp COPY hoàn tất trước khi tiếp tục preflight. [Modal Image SDK](https://modal.com/docs/sdk/py/latest/Image)
 
-## HF03 · Một lần thử chẩn đoán
+## HF03 · Lỗi cache và lượt chẩn đoán đã hoàn tất
 
 Lượt gốc ngày 29/11/2026 trả `{"status":"FAILED","error_type":"ValueError"}` dù Modal ghi FunctionCall `Succeeded`. Đọc lại kết quả khớp với bản local. Cả log FunctionCall và log Function trong khoảng chạy có 13 mục, hai nhóm tải đạt 100%, không có traceback hay nội dung ngoại lệ. Thứ tự trong mã và snapshot đúng revision trên Volume đối chiếu **11 tệp cho Qwen/Qwen3.5-4B** và **8 tệp cho openai/clip-vit-base-patch32**. Không có cache YuNet hoặc thư mục helper khi kiểm. Cảnh báo truy cập Hugging Face không xác thực không giải thích lỗi sau khi hai lượt tải đã xong.
 
@@ -103,7 +103,27 @@ Volume liệt kê shared blobs và manifest tham chiếu Xet cho cả hai repo, 
 | Khởi tạo Qwen NF4, RapidOCR, YuNet và CLIP | Thư viện có thể từ chối cấu hình, dữ liệu model hoặc thiết bị. Kiểm số helper, fallback và 4-bit có các guard `RuntimeError`. Chưa có bằng chứng các model đã khởi tạo. |
 | Tạo kết quả, commit Volume | Kết quả cũ chỉ tạo dict từ runtime, tên GPU và pins; không có guard `ValueError` riêng. Commit chạy trong `finally` ngoài bộ lọc lỗi cũ nên nếu nó ném lỗi thì transport không thể trả đúng dict đã thấy. Dữ liệu snapshot đọc được từ Volume sau lượt gốc. |
 
-Trước khi chạy, PO xác nhận không có call đang chạy hoặc container bận, đúng app `pc-c05-r03-v1` và environment `main`, còn credit, và duyệt đúng một lần. Operator deploy commit HF03 bằng lệnh deploy phía trên, giữ secret và Volume hiện tại. Chỉ sau khi deploy thành công mới gọi preflight. Lệnh dưới đây dùng key riêng `preflight-hf03`, không sửa key `preflight` hoặc tệp gốc `preflight-call.txt` và `preflight-observed.json`.
+Lượt HF03 dùng key riêng `preflight-hf03`. Kết quả đã được khôi phục ở HF04. Giữ hai ticket cũ và cả hai bản quan sát; không dùng lại `start-once` để kiểm kết quả HF03.
+
+## HF04 · Kết quả GPU đã khôi phục
+
+FunctionCall HF03 đã có trạng thái transport `Succeeded`. Đọc lại bằng SDK thường cho chuỗi đã lọc `DeserializationError → ModuleNotFoundError [missing module: torch]`. Log của đúng call có 64 mục, gồm tải weights và khởi tạo RapidOCR, không có traceback. Payload được khôi phục chứa đúng tham chiếu pickle `torch.torch_version.TorchVersion` ở `runtime.torch`. Trường này trước đây nhận trực tiếp `torch.__version__`, vốn có thể là lớp con của `str`. Các giá trị nested khác đã qua kiểm kiểu nguyên thủy sau khi khôi phục. [Modal FunctionCall](https://modal.com/docs/sdk/py/latest/FunctionCall)
+
+Ứng dụng HF03 đã **PASS** sau khi đối chiếu Tesla T4, Python 3.13.16, PyTorch 2.11.0+cu130, CUDA 13.0, gói, revision/hash và 14 bước OK, gồm `model_initialize` và `cache_commit`. Lưu riêng `C:/private/r03/modal/preflight-hf03-observed.json`, SHA-256 `2cf4b288dd1d0d93e03c3b79fdca3f22260eae2effcddf20f0931907635ec050`. Khôi phục chỉ đọc ticket cũ qua SDK 1.6.4 bằng bộ giải mã giới hạn, từ chối mọi global ngoài alias trên và không giải mã ngoại lệ remote. Không cài PyTorch ở máy nhân viên và không gọi lại GPU để có bằng chứng này.
+
+```powershell
+Set-Location 'C:/Users/Admin/Product-Classifier-V2-Codex'
+$env:PYTHONPATH = "$PWD/src"
+$p = 'C:/private/r03/modal'
+python -X utf8 -m verification.r03.modal_preflight verify-hf03 --root $p
+if ($LASTEXITCODE) { throw 'Saved HF03 evidence did not verify' }
+```
+
+Trên máy chưa có observation, dùng `recover-hf03` thay cho `verify-hf03` để lấy đúng call đã tồn tại. Lệnh từ chối ghi đè observation. Nếu chưa tìm thấy kết quả từ call cũ, đối chiếu Dashboard và ticket trước khi quyết định tiếp.
+
+HF04 trả chuỗi pin PyTorch sau khi đã đối chiếu chính xác với phiên bản ghi từ runtime. Validator kiểm đệ quy giá trị trả về, bước chẩn đoán và receipt của Modal; kiểu lạ bị từ chối. Production FunctionCall trả trạng thái bằng chuỗi. Receipt lưu ID, trạng thái và hash. ZIP dùng `summary.json`, `rows.json` và SQLite. Worker/client vẫn đối chiếu SHA-256, checkpoint cha, runtime và kết quả C05; không cần torch để đọc các artifact này. HF04 không thay đổi metadata trong ZIP hoặc đường Kaggle.
+
+**Bước kế tiếp** là operator deploy HF04 bằng khối lệnh deploy phía trên với cùng app, environment, cache và secret. Bản HF04 chưa được nghiệm thu trên cloud. Không cần một preflight trả phí mới để xác nhận kết quả HF03 đã lưu. Nếu PO cần xác minh chính bản HF04 trên cloud trước G5-A, chỉ sau khi deploy và duyệt thêm một lần mới dùng lệnh sau. Key và tệp riêng mang tên `preflight-hf04`. Trước khi chạy, kiểm tra Usage & Billing và không có call đang chạy hoặc container bận.
 
 ```powershell
 $p = 'C:/private/r03/modal'
@@ -111,11 +131,13 @@ python -X utf8 -m verification.r03.modal_preflight start-once --root $p
 if ($LASTEXITCODE) { throw 'Inspect the HF03 ticket and observation before any further action' }
 ```
 
-Nếu đã lưu ID nhưng chưa có quan sát, chỉ lấy lại kết quả với `python -X utf8 -m verification.r03.modal_preflight retrieve --root $p`. Nếu ticket rỗng, đối chiếu Calls trong Dashboard và phục hồi đúng ID theo bằng chứng trước khi dùng `retrieve`. Không xóa ticket để gọi lại. Script lưu `preflight-hf03-observed.json` trước kiểm tra, kể cả khi ứng dụng trả FAILED. Chỉ tiếp tục G5-A nếu có application PASS và các pin, model, cache commit đều khớp. Diagnostic ghi riêng CUDA, runtime, download và verify từng snapshot, chuẩn bị YuNet/RapidOCR, khởi tạo bốn model, kết quả và commit Volume. Nội dung lỗi thô không được trả về. [FunctionCall](https://modal.com/docs/sdk/py/latest/FunctionCall)
+Nếu đã lưu ID nhưng chưa có quan sát, chỉ lấy lại kết quả với `python -X utf8 -m verification.r03.modal_preflight retrieve --root $p`. Nếu ticket rỗng, đối chiếu Calls trong Dashboard và phục hồi đúng ID theo bằng chứng trước khi dùng `retrieve`. Không xóa ticket để gọi lại. Script lưu `preflight-hf04-observed.json` trước kiểm tra, kể cả khi ứng dụng trả FAILED. Không tiếp tục G5-A sau lỗi runtime hoặc kiểm chứng artifact. Nội dung lỗi thô không được trả về.
 
-Chi phí compute tăng thêm tham chiếu khoảng **$0,02** theo lượt gốc do PO quan sát, hoặc khoảng **$0,18** nếu chạy đủ 120 giây startup, 720 giây thực thi và 10 giây scaledown theo đơn giá bảng trên. Không tính build image, lưu trữ, egress hoặc việc Modal cấp lại container. PO báo credit còn **$29,97**, zero live containers và zero running calls sau lượt gốc. Kiểm lại Usage & Billing trước và sau lần thử. Dừng nếu stage fail hoặc dữ liệu chi phí bất thường. [Modal Pricing](https://modal.com/pricing)
+Khôi phục hiện tại không gọi GPU. Nếu có lượt thêm, chi phí compute tham chiếu khoảng **$0,02** theo lượt trước hoặc khoảng **$0,18** nếu chạy đủ deadline, chưa tính build, storage, egress hoặc việc Modal cấp lại container. PO báo hai call, usage **$0,04**, credit còn **$29,95**, không có container còn chạy và không có call đang xử lý. Kiểm lại Usage & Billing trước và sau thao tác trả phí. [Modal Pricing](https://modal.com/pricing)
 
-HF03 offline đạt **32 ca tập trung** trong 11,50 s và **265 ca toàn bộ** trong 70,42 s, không lỗi hay bỏ qua. Đã kiểm cú pháp runbook và import định nghĩa app với SDK 1.6.4. HF03 chưa deploy hoặc chạy GPU.
+HF03 offline đạt **32 ca tập trung** trong 11,50 s và **265 ca toàn bộ** trong 70,42 s, không lỗi hay bỏ qua. Đã kiểm cú pháp runbook và import định nghĩa app với SDK 1.6.4. Lượt cloud do PO thực hiện sau bàn giao đã được xác minh ở trên.
+
+HF04 offline đạt **42 ca tập trung** trong 10,32 s và **275 ca toàn bộ** trong 55,30 s, không lỗi hay bỏ qua. Bộ giải mã cuối đã đọc lại FunctionCall HF03 và cho kết quả khớp bản đã lưu. HF04 chưa deploy hoặc chạy GPU.
 
 ## G5-A · đúng một job mới, hai lượt
 
