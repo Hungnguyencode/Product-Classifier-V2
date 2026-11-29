@@ -74,7 +74,7 @@ modal.Secret.objects.create(
 if ($LASTEXITCODE) { throw 'Modal scope secret creation failed' }
 ```
 
-Để triển khai hoặc thử lại build HF01 từ repo root, dùng cùng app, environment và profile. Lệnh dùng cache build mặc định.
+Để thử lại build HF02 từ PowerShell tại repo root, dùng Modal SDK 1.6.4, cùng app, environment, profile và scope secret đã tạo. Bỏ qua bước tạo secret ở trên. Lệnh dùng cache build mặc định. Không bật tùy chọn ép rebuild hoặc thay builder version trong lần retry.
 
 ```powershell
 Set-Location 'C:/Users/Admin/Product-Classifier-V2-Codex'
@@ -84,6 +84,8 @@ $env:MODAL_ENVIRONMENT = 'main'
 python -m modal deploy --env $env:MODAL_ENVIRONMENT verification/r03/modal_app.py
 if ($LASTEXITCODE) { throw 'Modal deploy failed' }
 ```
+
+**HF02 trên Windows.** Log đọc từ image `im-uQ82DbVVZzFQksZ5tW3Vq1` xác nhận lớp ngay sau `im-WwA7VKfygHs71osGuKnn4Z` (`pip check` đã đạt) bị lỗi giải mã escape. SDK 1.6.4 trên Windows sinh `ENV HF_HOME='\c05-models\hf'` cho đúng lớp kế tiếp. Chuỗi có escape `\c` không hợp lệ. Log dịch vụ chỉ ghi lỗi chung, còn lệnh cụ thể được tái tạo bằng SDK cục bộ. HF02 xuất `HF_HOME=/c05-models/hf` và chuẩn hóa hai mount Volume sang POSIX. Tám định nghĩa lớp đã được kiểm cục bộ. Các lớp từ Debian/Python đến `pip check` giữ nguyên; SDK sinh `COPY . /` với file nguồn dưới `/root/product_classifier/`. Dấu xuống dòng trong constraints vẫn do `printf` ghi khi chạy shell. Build cloud sau HF02 vẫn **NOT TESTED**. Sau khi deploy, kiểm log xác nhận cả lớp ENV và lớp COPY hoàn tất trước khi tiếp tục preflight. [Modal Image SDK](https://modal.com/docs/sdk/py/latest/Image)
 
 Preflight dùng ma trận tạo trong tiến trình và model công khai đã pin. Đây là lần gọi GPU có thể tính phí. Thao tác không cần file sản phẩm. Kết quả phải gồm T4, runtime pin và bốn đợt kiểm model thành công. Lệnh chỉ spawn một lần và lưu FunctionCall ID ngay khi có phản hồi.
 

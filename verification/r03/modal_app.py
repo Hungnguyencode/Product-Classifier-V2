@@ -27,14 +27,14 @@ image = (modal.Image.debian_slim(python_version="3.13.16")
          .pip_install("openpyxl==3.1.5", *(f"{name}=={version}" for name, version in PACKAGES.items()),
                       extra_options="--constraint /c05-constraints.txt")
          .run_commands("python -m pip check")
-         .env({"HF_HOME": str(CACHE / "hf"), "CUDA_VISIBLE_DEVICES": "0",
+         .env({"HF_HOME": (CACHE / "hf").as_posix(), "CUDA_VISIBLE_DEVICES": "0",
                "PC_MODAL_APP": NAME, "PC_MODAL_ENVIRONMENT": ENVIRONMENT})
          .add_local_python_source("product_classifier", copy=True))
 
 
 @app.function(image=image, gpu="T4", cpu=2.0, memory=8192, min_containers=0, max_containers=1,
               buffer_containers=0, scaledown_window=10, retries=0, timeout=EXECUTION_LIMIT,
-              startup_timeout=STARTUP_LIMIT, volumes={str(JOB_ROOT): jobs, str(CACHE): cache},
+              startup_timeout=STARTUP_LIMIT, volumes={JOB_ROOT.as_posix(): jobs, CACHE.as_posix(): cache},
               secrets=[modal.Secret.from_name(f"{NAME}-scope", environment_name=ENVIRONMENT)])
 def run_gpu(key):
     os.umask(0o077)
