@@ -242,6 +242,25 @@ def test_modal_g5a_receipts_and_downloads(modal_job, tmp_path):
     reconcile(work, job, admin, receipt, csv, xlsx, downloads)
 
 
+def test_modal_selection_snapshot_survives_restart(modal_job, tmp_path):
+    from product_classifier.input_selection import select_products
+
+    adapter, config, sdk = modal_job
+    source = write_input(tmp_path, "xlsx", products())
+    selected = select_products(source, {"start_row": 2, "end_row": 4})
+    job = adapter.start(selected.rows, selection=selected.selection, max_rows=2)
+    sdk.complete("fc-1")
+    assert adapter.status(job)["state"] == "INTERRUPTED"
+    reopened = C05ProductionEngineAdapter(adapter.jobs_root, config)
+    assert reopened.load_input_snapshot(job)["selection"] == selected.selection
+    committed = reopened.results(job)
+    reopened.resume(job)
+    sdk.complete("fc-2")
+    assert reopened.status(job)["state"] == "COMPLETED"
+    records = reopened.results(job)
+    assert records[:2] == committed and [record["row_index"] for record in records] == [0, 1, 2]
+
+
 @pytest.mark.parametrize("layout", ["repo", "shared-xet", "outside"])
 def test_hf_cache_verifies_weight_bytes(tmp_path, monkeypatch, layout):
     revision = "a" * 40

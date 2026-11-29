@@ -35,15 +35,18 @@ from urllib.parse import urlparse
 
 from .io import (
     ExportSummary,
+    source_trace,
     InputValidationError,
     LoadedInput,
     ResultValidationError,
     export_results,
     read_products,
 )
+from .input_selection import inspect_table, select_products
 from .ui_backend import (
     AdminRemoteConfig,
     BackendFactoryFn,
+    C05ProductionEngineAdapter,
     ClassificationEngineProtocol,
     PrepareSyntheticFn,
     build_c05_engine_if_authorized,
@@ -143,6 +146,7 @@ class LocalDemoJob:
             "counts": self.counts(),
             "error_message": self.error_message,
             "preview_rows": self.loaded.rows[:5],
+            "selection": self.loaded.selection,
             "export_ready": self.export_summary is not None,
             "export_files": (
                 {k: EXPORT_KEY_TO_FILENAME[k] for k in self.export_summary.files}
@@ -287,6 +291,7 @@ class EngineManagedJob:
             "mode_notice": "Phân loại bằng AI thật (C04/C05) — Số liệu chỉ phản ánh checkpoint đã xác minh.",
             "filename": self.filename,
             "row_count": self.status_snapshot.get("row_count", len(self.loaded.rows)),
+            **({"selection": self.loaded.selection} if self.loaded.selection is not None else {}),
             "state": self.status_snapshot.get("state", "STARTING"),
             "remote_state": self.status_snapshot.get("remote_state"),
             "attempt": self.status_snapshot.get("attempt"),
@@ -345,7 +350,7 @@ class LocalUIApp:
 
     # --- Demo Mode workflow (explicitly separated from real backend) ---
 
-    def validate_upload(self, filename: str, raw_bytes: bytes) -> LocalDemoJob:
+    def validate_upload(self, filename: str, raw_bytes: bytes, *, selection=None) -> LocalDemoJob:
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
             raise PayloadTooLargeError(
                 f"Uploaded file exceeds maximum allowed size of {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB."
@@ -364,7 +369,12 @@ class LocalUIApp:
         input_path = job_dir / f"input{suffix}"
         input_path.write_bytes(raw_bytes)
 
-        loaded = read_products(input_path)
+        try:
+            loaded = read_products(input_path) if selection is None else select_products(input_path, selection)
+        except Exception:
+            input_path.unlink()
+            job_dir.rmdir()
+            raise
         job = LocalDemoJob(job_id=job_id, filename=safe_name, loaded=loaded, job_dir=job_dir)
         with self._lock:
             self._demo_jobs[job_id] = job
@@ -404,7 +414,8 @@ class LocalUIApp:
                     job.results.append(res)
                     job.processed = len(job.results)
 
-            summary = export_results(job.loaded.rows, job.results, job.job_dir / "exports")
+            summary = export_results(job.loaded.rows, job.results, job.job_dir / "exports",
+                                     selection=job.loaded.selection)
             with self._lock:
                 job.export_summary = summary
                 job.state = "COMPLETED"
@@ -454,6 +465,7 @@ class LocalUIApp:
         job_dir: Path,
         rows: list[dict[str, str]],
         snap: dict[str, Any],
+        selection=None,
     ) -> ExportSummary | None:
         state = snap.get("state")
         if state not in ("COMPLETED", "INTERRUPTED"):
@@ -495,6 +507,7 @@ class LocalUIApp:
                 res_rows,
                 export_dir,
                 allow_partial=(state == "INTERRUPTED"),
+                selection=selection,
             )
             self._write_export_manifest(export_dir, expected_fp)
             return summary
@@ -519,17 +532,20 @@ class LocalUIApp:
             snap = dict(entry["status"])
             filename = str(entry.get("filename") or job_dir.name)
             try:
-                rows = engine.load_input_rows(jid)
+                payload = (engine.load_input_snapshot(jid) if hasattr(engine, "load_input_snapshot")
+                           else {"rows": engine.load_input_rows(jid)})
             except Exception:
-                rows = []
+                payload = {"rows": []}
+            rows = payload["rows"]
 
             loaded = LoadedInput(
                 source_path=job_dir / "input.json",
                 input_sha256="",
                 format="c05_persisted",
                 rows=rows,
+                selection=payload.get("selection"),
             )
-            exp = self._hydrate_recovered_export(jid, job_dir, rows, snap) if rows else None
+            exp = self._hydrate_recovered_export(jid, job_dir, rows, snap, loaded.selection) if rows else None
             managed = EngineManagedJob(
                 job_id=jid,
                 engine_job_id=jid,
@@ -568,12 +584,19 @@ class LocalUIApp:
         upload = self.get_demo_job(upload_job_id)
 
         # Pass filename if adapter supports persisting UI metadata alongside C05 job_dir
-        try:
+        if upload.loaded.selection is not None:
+            if not isinstance(self._classification_engine, C05ProductionEngineAdapter):
+                raise ValueError("The configured backend does not support selected input.")
             engine_job_id = self._classification_engine.start(
-                upload.loaded.rows, max_rows=max_rows, filename=upload.filename
-            )  # type: ignore[call-arg]
-        except TypeError:
-            engine_job_id = self._classification_engine.start(upload.loaded.rows, max_rows=max_rows)
+                upload.loaded.rows, max_rows=max_rows, filename=upload.filename, selection=upload.loaded.selection
+            )
+        else:
+            try:
+                engine_job_id = self._classification_engine.start(
+                    upload.loaded.rows, max_rows=max_rows, filename=upload.filename
+                )  # type: ignore[call-arg]
+            except TypeError:
+                engine_job_id = self._classification_engine.start(upload.loaded.rows, max_rows=max_rows)
 
         if hasattr(self._classification_engine, "local_status"):
             initial_snap = self._classification_engine.local_status(engine_job_id)  # type: ignore[attr-defined]
@@ -730,6 +753,7 @@ class LocalUIApp:
                             partial_rows,
                             managed.job_dir / "exports",
                             allow_partial=True,
+                            selection=managed.loaded.selection,
                         )
                         self._write_export_manifest(
                             managed.job_dir / "exports",
@@ -752,6 +776,7 @@ class LocalUIApp:
                         final_rows,
                         managed.job_dir / "exports",
                         allow_partial=False,
+                        selection=managed.loaded.selection,
                     )
                     self._write_export_manifest(
                         managed.job_dir / "exports",
@@ -1321,7 +1346,7 @@ INDEX_HTML = """<!doctype html>
       }
       currentDemoJobId = data.job_id;
       validationFeedback.innerHTML = `<div class="ok-box"><strong>Tệp hợp lệ:</strong> ${escapeHtml(data.filename)} (${escapeHtml(data.format)}) — Đã sẵn sàng <strong>${data.row_count} sản phẩm</strong>.</div>`;
-      renderPreview(data.preview_rows);
+      renderPreview(data.preview_rows, data.selection?.source_data_rows);
       updateDemoMetrics(data);
       startBtn.disabled = false;
       if (engineAvailable) startEngineBtn.disabled = false;
@@ -1330,11 +1355,12 @@ INDEX_HTML = """<!doctype html>
         : `Sẵn sàng Chạy thử nghiệm (giả lập) trên ${data.row_count} sản phẩm.`;
     }
 
-    function renderPreview(rows) {
+    function renderPreview(rows, sourceRows) {
       if (!rows || !rows.length) return;
-      let html = "<table><thead><tr><th>#</th><th>Nhà cung cấp (provider)</th><th>Tiêu đề (title)</th><th>Loại SP (product_type)</th><th>Kích thước (size)</th></tr></thead><tbody>";
+      const rowHeading = sourceRows ? "Dòng dữ liệu nguồn" : "Thứ tự bản ghi";
+      let html = `<table><thead><tr><th>${rowHeading}</th><th>Nhà cung cấp (provider)</th><th>Tiêu đề (title)</th><th>Loại SP (product_type)</th><th>Kích thước (size)</th></tr></thead><tbody>`;
       rows.forEach((r, i) => {
-        html += `<tr><td>${i}</td><td>${escapeHtml(r.provider)}</td><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.product_type)}</td><td>${escapeHtml(r.size)}</td></tr>`;
+        html += `<tr><td>${escapeHtml(sourceRows?.[i] ?? (i + 1))}</td><td>${escapeHtml(r.provider)}</td><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.product_type)}</td><td>${escapeHtml(r.size)}</td></tr>`;
       });
       html += "</tbody></table>";
       previewContainer.innerHTML = html;
@@ -1605,7 +1631,10 @@ def create_server(
                     f"Request body exceeds limit ({MAX_BODY_BYTES // (1024 * 1024)} MiB)."
                 )
             raw = self.rfile.read(length) if length > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a JSON object.")
+            return payload
 
         def do_GET(self) -> None:
             if not self._validate_local_request():
@@ -1631,6 +1660,25 @@ def create_server(
 
             if path == "/api/engine/jobs":
                 self._send_json(HTTPStatus.OK, {"jobs": app.list_engine_jobs()})
+                return
+
+            if path.startswith("/api/engine/results/"):
+                job_id = path.removeprefix("/api/engine/results/")
+                try:
+                    job = app.get_engine_job(job_id)
+                    if job.status_snapshot.get("state") not in ("INTERRUPTED", "COMPLETED"):
+                        self._send_json(HTTPStatus.CONFLICT, {"error": "Verified results are not available."})
+                        return
+                    rows = app._classification_engine.results(job.engine_job_id)
+                    selection = job.loaded.selection
+                    results = [dict(row, **source_trace(selection, row["row_index"])) for row in rows]
+                except KeyError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown classification job."})
+                    return
+                except (OSError, ValueError, RuntimeError):
+                    self._send_json(HTTPStatus.CONFLICT, {"error": "Could not read verified results."})
+                    return
+                self._send_json(HTTPStatus.OK, {"selection": selection, "results": results})
                 return
 
             if path.startswith("/api/engine/job/"):
@@ -1699,12 +1747,21 @@ def create_server(
                 return
             path = urlparse(self.path).path
 
-            if path == "/api/validate":
+            if path in ("/api/validate", "/api/input/inspect"):
                 try:
                     body = self._read_json_body()
                     filename = str(body.get("filename", ""))
-                    raw = base64.b64decode(body.get("content_b64", ""), validate=True)
-                    job = app.validate_upload(filename, raw)
+                    encoded = body.get("content_b64", "")
+                    if not isinstance(encoded, str):
+                        raise ValueError("content_b64 must be a base64 string.")
+                    raw = base64.b64decode(encoded, validate=True)
+                    if path == "/api/input/inspect":
+                        if len(raw) > MAX_UPLOAD_BYTES:
+                            raise PayloadTooLargeError("Uploaded file exceeds maximum allowed size.")
+                        table, _, _ = inspect_table(raw, filename, sheet=body.get("sheet"))
+                        self._send_json(HTTPStatus.OK, table)
+                        return
+                    job = app.validate_upload(filename, raw, selection=body.get("selection"))
                 except PayloadTooLargeError as exc:
                     self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": str(exc)})
                     return
@@ -1766,6 +1823,8 @@ def create_server(
                 job_id = path.removeprefix("/api/engine/resume/")
                 try:
                     body = self._read_json_body()
+                    if body.keys() - {"max_rows", "auto_resume"}:
+                        raise ValueError("Resume uses the original input selection. Only attempt controls are accepted.")
                     managed = app.resume_engine_job(
                         job_id,
                         max_rows=body.get("max_rows"),

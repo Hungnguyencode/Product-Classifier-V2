@@ -457,7 +457,8 @@ def test_c04_engine_adapter_fail_closed_and_full_resume_export(tmp_path: Path) -
         server.server_close()
 
 
-def test_real_c05_production_backend_end_to_end_offline(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("selected", [False, True])
+def test_real_c05_production_backend_end_to_end_offline(tmp_path: Path, monkeypatch, selected) -> None:
     """End-to-end offline UI test against the ACTUAL C05 ProductionBackend with mocked cloud transport.
 
     Verifies:
@@ -528,10 +529,13 @@ def test_real_c05_production_backend_end_to_end_offline(tmp_path: Path, monkeypa
         inputs_dir = tmp_path / "inputs"
         inputs_dir.mkdir(parents=True, exist_ok=True)
         csv_path = write_input(inputs_dir, "csv", products())
-        status, upload = _post_json(
-            f"{base_url}/api/validate",
-            {"filename": "products.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")},
-        )
+        upload_request = {"filename": "products.csv", "content_b64": base64.b64encode(csv_path.read_bytes()).decode("ascii")}
+        if selected:
+            status, table = _post_json(f"{base_url}/api/input/inspect", upload_request)
+            assert status == 200 and table["last_data_row"] == 4 and table["sheet"] is None
+            assert _post_json(f"{base_url}/api/validate", dict(upload_request, selection={"end_row": 5}))[0] == 400
+            upload_request["selection"] = {"start_row": 1, "end_row": 4}
+        status, upload = _post_json(f"{base_url}/api/validate", upload_request)
         assert status == 200 and upload["row_count"] == 4
 
         # Start real C05 job with max_rows=2 to exercise PARTIAL -> automatic resume -> COMPLETED
@@ -560,6 +564,14 @@ def test_real_c05_production_backend_end_to_end_offline(tmp_path: Path, monkeypa
         assert cli.model_configs == [(0, 1), (0, 1)]
         assert final["export_ready"] is True
         assert final["is_partial_export"] is False
+        _, detailed = _get_json(f"{base_url}/api/engine/results/{ejob_id}")
+        assert detailed["selection"] == upload["selection"]
+        assert len(detailed["results"]) == 4
+        assert {"reason", "confidence", "source_used", "needs_review", "status", "errors"} <= detailed["results"][0].keys()
+        if selected:
+            assert [row["source_data_row"] for row in detailed["results"]] == [1, 2, 3, 4]
+            assert final["selection"] == upload["selection"]
+            assert _post_json(f"{base_url}/api/engine/resume/{ejob_id}", {"selection": {}})[0] == 400
 
         # Verify exported CSVs (Personalized, Fixed, Failed, Combined)
         with urllib.request.urlopen(f"{base_url}/api/export/v2_engine/{ejob_id}/failed_csv", timeout=5) as resp:
@@ -570,6 +582,7 @@ def test_real_c05_production_backend_end_to_end_offline(tmp_path: Path, monkeypa
         with urllib.request.urlopen(f"{base_url}/api/export/v2_engine/{ejob_id}/combined_csv", timeout=5) as resp:
             comb_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
         assert len(comb_rows) == 4
+        assert ("source_data_row" in comb_rows[0]) == selected
 
         # Unapproved media host in uploaded CSV must be rejected by C05 (HTTP 400)
         bad_rows = [dict(products()[0], designs="https://unapproved.example.invalid/x.png")]

@@ -46,6 +46,7 @@ EXPORT_RESULT_COLUMNS: tuple[str, ...] = (
     "errors",
 )
 EXPORT_COLUMNS: tuple[str, ...] = REQUIRED_COLUMNS + EXPORT_RESULT_COLUMNS
+TRACE_COLUMNS = ("source_sheet", "source_data_row")
 
 
 class InputValidationError(ValueError):
@@ -62,6 +63,7 @@ class LoadedInput:
     input_sha256: str
     format: str
     rows: list[dict[str, str]]
+    selection: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -308,33 +310,33 @@ def prepare_export_rows(
     }
 
 
-def _write_csv_atomic(path: Path, rows: list[dict[str, Any]], *, delimiter: str = ";") -> None:
+def _write_csv_atomic(path: Path, rows: list[dict[str, Any]], *, delimiter: str = ";", columns=EXPORT_COLUMNS) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=EXPORT_COLUMNS, delimiter=delimiter, lineterminator="\n")
+        writer = csv.DictWriter(stream, fieldnames=columns, delimiter=delimiter, lineterminator="\n")
         writer.writeheader()
         for row in rows:
             safe_row = {
                 col: (row[col] if col in ("row_index", "needs_review", "confidence") and not isinstance(row[col], str) else sanitize_cell(row[col]))
-                for col in EXPORT_COLUMNS
+                for col in columns
             }
             writer.writerow(safe_row)
     os.replace(tmp, path)
 
 
-def _write_xlsx_atomic(path: Path, rows: list[dict[str, Any]]) -> None:
+def _write_xlsx_atomic(path: Path, rows: list[dict[str, Any]], *, columns=EXPORT_COLUMNS) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     wb = Workbook()
     ws = wb.active
     ws.title = "results"
-    ws.append(list(EXPORT_COLUMNS))
+    ws.append(list(columns))
     for row in rows:
         ws.append(
             [
                 row[col]
-                if col in ("row_index", "needs_review", "confidence") and not isinstance(row[col], str)
+                if col in ("row_index", "needs_review", "confidence", "source_data_row") and not isinstance(row[col], str)
                 else sanitize_cell(row[col])
-                for col in EXPORT_COLUMNS
+                for col in columns
             ]
         )
     fixed_ts = datetime.datetime(2026, 1, 1, 0, 0, 0)
@@ -350,10 +352,16 @@ def export_results(
     output_dir: Path,
     *,
     allow_partial: bool = False,
+    selection: dict[str, Any] | None = None,
 ) -> ExportSummary:
     """Export Personalized.csv, Fixed.csv, Failed.csv, Combined.csv, and Combined.xlsx."""
     buckets = prepare_export_rows(input_rows, results)
     total = len(input_rows)
+    columns = EXPORT_COLUMNS
+    if selection is not None:
+        columns += TRACE_COLUMNS
+        for row in buckets["combined"]:
+            row.update(source_trace(selection, row["row_index"]))
     processed = len(buckets["combined"])
     pending = total - processed
 
@@ -373,11 +381,9 @@ def export_results(
         "combined_xlsx": out_dir / "Combined.xlsx",
     }
 
-    _write_csv_atomic(files["personalized_csv"], buckets["personalized"])
-    _write_csv_atomic(files["fixed_csv"], buckets["fixed"])
-    _write_csv_atomic(files["failed_csv"], buckets["failed"])
-    _write_csv_atomic(files["combined_csv"], buckets["combined"])
-    _write_xlsx_atomic(files["combined_xlsx"], buckets["combined"])
+    for key in ("personalized", "fixed", "failed", "combined"):
+        _write_csv_atomic(files[f"{key}_csv"], buckets[key], columns=columns)
+    _write_xlsx_atomic(files["combined_xlsx"], buckets["combined"], columns=columns)
 
     return ExportSummary(
         files=files,
@@ -389,3 +395,9 @@ def export_results(
         failed=len(buckets["failed"]),
         is_partial=pending > 0,
     )
+
+
+def source_trace(selection, index):
+    if selection is None:
+        return {}
+    return {"source_sheet": selection["sheet"], "source_data_row": selection["source_data_rows"][index]}

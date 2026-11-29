@@ -391,9 +391,11 @@ class C05ProductionEngineAdapter:
         return self._job_dirs[job_id]
 
     def load_input_rows(self, job_id: str) -> list[dict[str, str]]:
-        input_path = self.get_job_dir(job_id) / "input.json"
-        payload = json.loads(input_path.read_text(encoding="utf-8"))
-        return list(payload.get("rows", []))
+        return self.load_input_snapshot(job_id)["rows"]
+
+    def load_input_snapshot(self, job_id: str) -> dict[str, Any]:
+        backend = self._get_backend(job_id)
+        return json.loads(backend._input(backend.status()))
 
     def load_ui_metadata(self, job_id: str) -> dict[str, Any]:
         meta_path = self.get_job_dir(job_id) / "ui_meta.json"
@@ -502,6 +504,7 @@ class C05ProductionEngineAdapter:
         *,
         max_rows: int | None = None,
         filename: str = "",
+        selection: dict[str, Any] | None = None,
     ) -> str:
         with _submission_lock(self.jobs_root):
             active = self.find_active_or_unknown_job()
@@ -514,7 +517,7 @@ class C05ProductionEngineAdapter:
 
             job_dir = self.jobs_root / f"c05_{uuid.uuid4().hex[:12]}"
             backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)
-            prepared = backend.prepare_rows(rows)
+            prepared = backend.prepare_rows(rows, selection=selection)
             job_id = str(prepared["job_id"])
             self._backends[job_id] = backend
             self._job_dirs[job_id] = job_dir
@@ -602,9 +605,10 @@ def export_c04_engine_results(
     export_dir: Path,
     *,
     allow_partial: bool = False,
+    selection: dict[str, Any] | None = None,
 ) -> ExportSummary:
     """Export C04/C05 public PER/FIX/failed results using `product_classifier.io.export_results`."""
-    return export_results(input_rows, engine_results, export_dir, allow_partial=allow_partial)
+    return export_results(input_rows, engine_results, export_dir, allow_partial=allow_partial, selection=selection)
 
 
 def export_c03_synthetic_results(

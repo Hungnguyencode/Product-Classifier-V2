@@ -100,7 +100,7 @@ class ProductionBackend(KaggleBackend):
             raise ValueError("Modal transport requires a Modal production configuration")
         self.transport = transport
 
-    def prepare_rows(self, rows):
+    def prepare_rows(self, rows, *, selection=None):
         if not isinstance(rows, (list, tuple)) or not rows:
             raise ValueError("At least one validated product row is required")
         prepared = []
@@ -115,7 +115,13 @@ class ProductionBackend(KaggleBackend):
                 except ValueError:
                     raise ValueError(f"Row {index} contains an invalid or unapproved media URL") from None
             prepared.append(product)
-        snapshot = json_bytes({"rows": prepared})
+        snapshot = {"rows": prepared}
+        if selection is not None:
+            from .input_selection import validate_selection
+
+            validate_selection(selection, len(prepared))
+            snapshot["selection"] = selection
+        snapshot = json_bytes(snapshot)
         if len(snapshot) > INPUT_LIMIT:
             raise ValueError("Input exceeds the private-script transport limit")
         provider = {"provider": self.admin.provider}
@@ -125,8 +131,13 @@ class ProductionBackend(KaggleBackend):
                         snapshot=snapshot, files=_worker_files(), media_hosts=list(self.admin.media_hosts),
                         qwen_devices=list(self.admin.qwen_devices), **provider)
 
-    def prepare_file(self, path):
-        return self.prepare_rows(read_products(Path(path)).rows)
+    def prepare_file(self, path, *, selection=None):
+        if selection is None:
+            return self.prepare_rows(read_products(Path(path)).rows)
+        from .input_selection import select_products
+
+        loaded = select_products(Path(path), selection)
+        return self.prepare_rows(loaded.rows, selection=loaded.selection)
 
     def status(self):
         job = super().status()
@@ -280,7 +291,8 @@ class ProductionBackend(KaggleBackend):
 
     def export(self, output_dir, *, allow_partial=False):
         data = json.loads(self._input(self.status()))
-        return export_results(data["rows"], self.results(), output_dir, allow_partial=allow_partial)
+        return export_results(data["rows"], self.results(), output_dir, allow_partial=allow_partial,
+                              selection=data.get("selection"))
 
 
 def main():
