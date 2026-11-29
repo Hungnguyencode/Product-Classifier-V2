@@ -7,7 +7,7 @@ from pathlib import Path
 import modal
 
 from product_classifier.modal_backend import EXECUTION_LIMIT, STARTUP_LIMIT
-from product_classifier.modal_worker import execute, preflight
+from product_classifier.modal_worker import PREFLIGHT_KEYS, execute, run_preflight
 from product_classifier.production import ProductionConfig
 from product_classifier.production_worker import PACKAGES
 
@@ -38,12 +38,10 @@ image = (modal.Image.debian_slim(python_version="3.13.16")
               secrets=[modal.Secret.from_name(f"{NAME}-scope", environment_name=ENVIRONMENT)])
 def run_gpu(key):
     os.umask(0o077)
+    if key in PREFLIGHT_KEYS:
+        return run_preflight(key, modal.current_function_call_id(), CACHE, cache, ledger)
     cache.reload()
     try:
-        if key == "preflight":
-            if not ledger.put("preflight", modal.current_function_call_id(), skip_if_exists=True):
-                return {"status": "duplicate_blocked"}
-            return preflight(CACHE)
         config = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
         if (config.modal_app, config.modal_environment) != (NAME, ENVIRONMENT):
             raise ValueError("Wrong deployment scope")

@@ -14,6 +14,7 @@ from product_classifier.ui_backend import AdminRemoteConfig, C05ProductionEngine
 from tests.parity.test_production_backend import HOST, OfflineKaggle, products, write_input
 from verification.c07.smoke import check_exports
 from verification.r03.modal_acceptance import reconcile
+from verification.r03.modal_preflight import KEY, collect, save_and_validate
 
 
 class Deadline(Exception):
@@ -241,21 +242,106 @@ def test_modal_g5a_receipts_and_downloads(modal_job, tmp_path):
     reconcile(work, job, admin, receipt, csv, xlsx, downloads)
 
 
-def test_hf_cache_verifies_weight_bytes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("layout", ["repo", "shared-xet", "outside"])
+def test_hf_cache_verifies_weight_bytes(tmp_path, monkeypatch, layout):
     revision = "a" * 40
-    snapshot = tmp_path / "snapshots" / revision
+    repo = tmp_path / "models--example"
+    snapshot = repo / "snapshots" / revision
     snapshot.mkdir(parents=True)
-    blobs = tmp_path / "blobs"
+    blobs = repo / "blobs"
     blobs.mkdir()
-    blob = blobs / sha256(b"weights")
+    repo_blob = blobs / sha256(b"weights")
+    # Xet's hash is not the SHA-256 ETag of the file bytes.
+    shared = tmp_path / "blobs"
+    shared.mkdir()
+    (shared / ".huggingface-shared-blobs").write_text("1", encoding="ascii")
+    xet_hash = "ab" * 32
+    blob = {"repo": repo_blob, "shared-xet": shared / "ab" / xet_hash,
+            "outside": tmp_path / "outside" / "ab" / xet_hash}[layout]
+    blob.parent.mkdir(parents=True, exist_ok=True)
     blob.write_bytes(b"weights")
     weight = snapshot / "model.safetensors"
     weight.touch()
-    # Simulate the Linux HF symlink on Windows accounts without symlink privileges.
-    resolve = Path.resolve
+    # Simulate Linux link operations where the Windows runner cannot create symlinks.
+    resolve, readlink, is_symlink = Path.resolve, Path.readlink, Path.is_symlink
+    links = {weight: Path("../../blobs") / repo_blob.name}
+    if layout != "repo":
+        links[repo_blob] = Path("../..") / blob.relative_to(tmp_path)
+    monkeypatch.setattr(Path, "readlink", lambda path: links[path] if path in links else readlink(path))
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path in links or is_symlink(path))
     monkeypatch.setattr(Path, "resolve", lambda path, *args, **kwargs:
                         resolve(blob) if path == weight else resolve(path, *args, **kwargs))
-    production_worker._verify_hf_snapshot(Path(snapshot), revision)
+    if layout == "outside":
+        with pytest.raises(ValueError, match="Unexpected shared"):
+            production_worker._verify_hf_snapshot(snapshot, revision)
+        return
+    production_worker._verify_hf_snapshot(snapshot, revision)
     blob.write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="checksum"):
         production_worker._verify_hf_snapshot(snapshot, revision)
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("Model cache checksum mismatch", "Model cache checksum mismatch"),
+    ("secret-token https://private.invalid/path", modal_worker.STAGES["qwen_cache_verify"]),
+])
+def test_diagnostic_failure_is_sanitized_and_cache_commit_is_recorded(monkeypatch, tmp_path, message, expected):
+    def fail(cache, *, stage):
+        with stage("qwen_download"):
+            pass
+        with stage("qwen_cache_verify"):
+            raise ValueError(message)
+
+    monkeypatch.setattr(modal_worker, "preflight", fail)
+    volume, ledger = FakeVolume(tmp_path), FakeLedger({"preflight": "fc-old"})
+    result = modal_worker.run_preflight(KEY, "fc-new", tmp_path, volume, ledger)
+    assert result["status"] == "FAILED" and result["error_type"] == "ValueError"
+    assert result["stage"] == "qwen_cache_verify" and result["message"] == expected
+    assert "secret-token" not in json.dumps(result) and "private.invalid" not in json.dumps(result)
+    assert result["stages"][-1]["stage"] == "cache_commit" and volume.commits == 1
+    assert all(step["elapsed_seconds"] >= 0 for step in result["stages"])
+    assert modal_worker.run_preflight(KEY, "fc-repeat", tmp_path, volume, ledger)["status"] == "duplicate_blocked"
+    assert ledger == {"preflight": "fc-old", KEY: "fc-new"} and volume.commits == 1
+
+
+def test_preflight_commit_failure_cannot_report_pass(monkeypatch, tmp_path):
+    def fail_commit():
+        raise OSError("private content")
+
+    monkeypatch.setattr(modal_worker, "preflight", lambda *a, **k: {"status": "PASS"})
+    volume = FakeVolume(tmp_path)
+    volume.commit = fail_commit
+    result = modal_worker.run_preflight(KEY, "fc-new", tmp_path, volume, FakeLedger())
+    assert result["status"] == "FAILED" and result["stage"] == "cache_commit"
+    assert "private content" not in json.dumps(result)
+
+
+def test_failed_observation_is_written_before_rejection_and_preserved(tmp_path):
+    observed = tmp_path / "observed.json"
+    failed = {"status": "FAILED", "error_type": "ValueError"}
+    with pytest.raises(ValueError, match="application PASS"):
+        save_and_validate(failed, observed)
+    assert json.loads(observed.read_bytes()) == failed
+    with pytest.raises(FileExistsError):
+        save_and_validate({"status": "PASS"}, observed)
+    assert json.loads(observed.read_bytes()) == failed
+
+
+def test_preflight_lost_spawn_cannot_create_second_call(monkeypatch, tmp_path):
+    monkeypatch.setenv("PC_MODAL_APP", "pilot-v1")
+    monkeypatch.setenv("MODAL_ENVIRONMENT", "main")
+    calls = []
+
+    def lost(key):
+        calls.append(key)
+        raise OSError("lost response")
+
+    sdk = SimpleNamespace(Function=SimpleNamespace(
+        from_name=lambda *a, **k: SimpleNamespace(spawn=lost)))
+    with pytest.raises(OSError):
+        collect(tmp_path, sdk, start=True)
+    with pytest.raises(FileExistsError):
+        collect(tmp_path, sdk, start=True)
+    with pytest.raises(ValueError, match="no confirmed call ID"):
+        collect(tmp_path, sdk)
+    assert calls == [KEY]

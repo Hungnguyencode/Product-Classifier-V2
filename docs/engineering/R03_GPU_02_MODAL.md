@@ -87,28 +87,35 @@ if ($LASTEXITCODE) { throw 'Modal deploy failed' }
 
 **HF02 trên Windows.** Log đọc từ image `im-uQ82DbVVZzFQksZ5tW3Vq1` xác nhận lớp ngay sau `im-WwA7VKfygHs71osGuKnn4Z` (`pip check` đã đạt) bị lỗi giải mã escape. SDK 1.6.4 trên Windows sinh `ENV HF_HOME='\c05-models\hf'` cho đúng lớp kế tiếp. Chuỗi có escape `\c` không hợp lệ. Log dịch vụ chỉ ghi lỗi chung, còn lệnh cụ thể được tái tạo bằng SDK cục bộ. HF02 xuất `HF_HOME=/c05-models/hf` và chuẩn hóa hai mount Volume sang POSIX. Tám định nghĩa lớp đã được kiểm cục bộ. Các lớp từ Debian/Python đến `pip check` giữ nguyên; SDK sinh `COPY . /` với file nguồn dưới `/root/product_classifier/`. Dấu xuống dòng trong constraints vẫn do `printf` ghi khi chạy shell. Build cloud sau HF02 vẫn **NOT TESTED**. Sau khi deploy, kiểm log xác nhận cả lớp ENV và lớp COPY hoàn tất trước khi tiếp tục preflight. [Modal Image SDK](https://modal.com/docs/sdk/py/latest/Image)
 
-Preflight dùng ma trận tạo trong tiến trình và model công khai đã pin. Đây là lần gọi GPU có thể tính phí. Thao tác không cần file sản phẩm. Kết quả phải gồm T4, runtime pin và bốn đợt kiểm model thành công. Lệnh chỉ spawn một lần và lưu FunctionCall ID ngay khi có phản hồi.
+## HF03 · Một lần thử chẩn đoán
+
+Lượt gốc ngày 29/11/2026 trả `{"status":"FAILED","error_type":"ValueError"}` dù Modal ghi FunctionCall `Succeeded`. Đọc lại kết quả khớp với bản local. Cả log FunctionCall và log Function trong khoảng chạy có 13 mục, hai nhóm tải đạt 100%, không có traceback hay nội dung ngoại lệ. Thứ tự trong mã và snapshot đúng revision trên Volume đối chiếu **11 tệp cho Qwen/Qwen3.5-4B** và **8 tệp cho openai/clip-vit-base-patch32**. Không có cache YuNet hoặc thư mục helper khi kiểm. Cảnh báo truy cập Hugging Face không xác thực không giải thích lỗi sau khi hai lượt tải đã xong.
+
+Volume liệt kê shared blobs và manifest tham chiếu Xet cho cả hai repo, gồm ba blob Qwen và một blob CLIP. Verifier cũ dùng `resolve()` rồi yêu cầu tệp đích nằm trong `models--…/blobs/`. Layout này đưa tệp đích sang `hub/blobs/<prefix>/<xet_hash>`, làm guard cũ ném `ValueError("Unexpected model cache object")` tại bước verify Qwen, bước verify đầu tiên sau hai download. Đây là lỗi logic tái hiện được với cấu trúc cache đã ghi nhận. Log cũ chỉ có loại ngoại lệ nên không xác nhận trực tiếp exception frame hay tên tệp đầu tiên bị từ chối. Bản sửa kiểm đúng hai layout, giới hạn đích link dùng chung vào thư mục Xet có marker, và băm byte theo SHA-256 ETag gốc của repo. Không dùng hash Xet thay ETag, không xóa cache hay nới điều kiện hash. [Layout cache của Hugging Face Hub 1.33.0](https://huggingface.co/docs/huggingface_hub/v1.33.0/guides/manage-cache)
+
+| Thứ tự | Nguồn lỗi đã rà soát |
+|---|---|
+| Reload Volume, claim | SDK có thể ném lỗi. Trong bản cũ reload nằm ngoài khối bắt lỗi nên reload lỗi sẽ không tạo kết quả ứng dụng đã quan sát. Claim phải hoàn tất để có log tải model. |
+| Runtime, CUDA, chuẩn bị dependency | Kiểm Python/PyTorch/CUDA/T4, CUDA matmul và ràng buộc runtime đã qua đủ để bắt đầu download. Nhánh mismatch chủ động dùng `RuntimeError`; parse version, config và lời gọi thư viện vẫn có thể ném lỗi. |
+| Hai download Hub | SDK có thể ném lỗi revision, transport hoặc cache. Cả hai thanh tiến độ đã đến 100% và hai snapshot đúng pin có trên Volume. |
+| Verify Qwen, rồi CLIP | `ValueError` có thể do đường dẫn revision, thiếu weights, layout blob, thiếu ETag SHA-256 cho weights hoặc digest khác. Layout Xet đã quan sát khớp lỗi verifier cũ. |
+| YuNet, RapidOCR | Download, đọc file, staging và checksum. Hai guard checksum chủ động dùng `ValueError`. Không có dấu vết cache của các bước này trong lượt gốc. |
+| Khởi tạo Qwen NF4, RapidOCR, YuNet và CLIP | Thư viện có thể từ chối cấu hình, dữ liệu model hoặc thiết bị. Kiểm số helper, fallback và 4-bit có các guard `RuntimeError`. Chưa có bằng chứng các model đã khởi tạo. |
+| Tạo kết quả, commit Volume | Kết quả cũ chỉ tạo dict từ runtime, tên GPU và pins; không có guard `ValueError` riêng. Commit chạy trong `finally` ngoài bộ lọc lỗi cũ nên nếu nó ném lỗi thì transport không thể trả đúng dict đã thấy. Dữ liệu snapshot đọc được từ Volume sau lượt gốc. |
+
+Trước khi chạy, PO xác nhận không có call đang chạy hoặc container bận, đúng app `pc-c05-r03-v1` và environment `main`, còn credit, và duyệt đúng một lần. Operator deploy commit HF03 bằng lệnh deploy phía trên, giữ secret và Volume hiện tại. Chỉ sau khi deploy thành công mới gọi preflight. Lệnh dưới đây dùng key riêng `preflight-hf03`, không sửa key `preflight` hoặc tệp gốc `preflight-call.txt` và `preflight-observed.json`.
 
 ```powershell
-@'
-import json, os, sys
-from pathlib import Path
-import modal
-from product_classifier.runtime_v2 import MODEL_REVISIONS
-r = Path(sys.argv[1])
-with (r / "preflight-call.txt").open("x") as ticket:
-    call = modal.Function.from_name(os.environ["PC_MODAL_APP"], "run_gpu",
-                                    environment_name=os.environ["MODAL_ENVIRONMENT"]).spawn("preflight")
-    ticket.write(call.object_id)
-result = call.get(timeout=1000)
-if result.get("models") != MODEL_REVISIONS or "T4" not in result.get("device", ""):
-    raise SystemExit("Preflight did not validate the four pinned models and T4")
-(r / "preflight.json").write_text(json.dumps(result, indent=2))
-print("Preflight verified. Check Usage & Billing before G5-A.")
-'@ | python -X utf8 - $p
+$p = 'C:/private/r03/modal'
+python -X utf8 -m verification.r03.modal_preflight start-once --root $p
+if ($LASTEXITCODE) { throw 'Inspect the HF03 ticket and observation before any further action' }
 ```
 
-Nếu mất phản hồi, kiểm trang Calls của app hoặc dùng `modal.FunctionCall.from_id(id).get()` với ID đã lưu. File ticket rỗng báo chưa có biên nhận local. Không chạy lại spawn để dò trạng thái. [Function](https://modal.com/docs/sdk/py/latest/Function) · [FunctionCall](https://modal.com/docs/sdk/py/latest/FunctionCall)
+Nếu đã lưu ID nhưng chưa có quan sát, chỉ lấy lại kết quả với `python -X utf8 -m verification.r03.modal_preflight retrieve --root $p`. Nếu ticket rỗng, đối chiếu Calls trong Dashboard và phục hồi đúng ID theo bằng chứng trước khi dùng `retrieve`. Không xóa ticket để gọi lại. Script lưu `preflight-hf03-observed.json` trước kiểm tra, kể cả khi ứng dụng trả FAILED. Chỉ tiếp tục G5-A nếu có application PASS và các pin, model, cache commit đều khớp. Diagnostic ghi riêng CUDA, runtime, download và verify từng snapshot, chuẩn bị YuNet/RapidOCR, khởi tạo bốn model, kết quả và commit Volume. Nội dung lỗi thô không được trả về. [FunctionCall](https://modal.com/docs/sdk/py/latest/FunctionCall)
+
+Chi phí compute tăng thêm tham chiếu khoảng **$0,02** theo lượt gốc do PO quan sát, hoặc khoảng **$0,18** nếu chạy đủ 120 giây startup, 720 giây thực thi và 10 giây scaledown theo đơn giá bảng trên. Không tính build image, lưu trữ, egress hoặc việc Modal cấp lại container. PO báo credit còn **$29,97**, zero live containers và zero running calls sau lượt gốc. Kiểm lại Usage & Billing trước và sau lần thử. Dừng nếu stage fail hoặc dữ liệu chi phí bất thường. [Modal Pricing](https://modal.com/pricing)
+
+HF03 offline đạt **32 ca tập trung** trong 11,50 s và **265 ca toàn bộ** trong 70,42 s, không lỗi hay bỏ qua. Đã kiểm cú pháp runbook và import định nghĩa app với SDK 1.6.4. HF03 chưa deploy hoặc chạy GPU.
 
 ## G5-A · đúng một job mới, hai lượt
 

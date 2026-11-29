@@ -5,6 +5,8 @@ import os
 import platform
 import re
 import tempfile
+import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,23 +19,107 @@ from .remote_artifacts import json_bytes, sha256
 from .runtime_v2 import MODEL_REVISIONS, load_runtime
 
 
-def preflight(cache):
-    import torch
+PREFLIGHT_KEYS = ("preflight", "preflight-hf03")
+STAGES = {
+    "cache_reload": "Could not reload the model Volume.",
+    "claim": "Could not reserve the diagnostic attempt.",
+    "runtime_check": "Pinned Python, PyTorch, CUDA or single T4 check failed.",
+    "cuda_smoke": "The CUDA:0 matrix check failed.",
+    "runtime_dependencies": "C05 dependency check or setup failed.",
+    "qwen_download": "Could not obtain the pinned Qwen snapshot.",
+    "clip_download": "Could not obtain the pinned CLIP snapshot.",
+    "qwen_cache_verify": "Qwen snapshot layout, revision or checksum check failed.",
+    "clip_cache_verify": "CLIP snapshot layout, revision or checksum check failed.",
+    "yunet_prepare": "YuNet download, checksum or staging failed.",
+    "rapidocr_prepare": "RapidOCR download, checksum or staging failed.",
+    "model_initialize": "Qwen NF4 or one of the three CPU helpers did not initialize.",
+    "result": "Could not assemble the preflight result.",
+    "cache_commit": "Could not commit the model Volume.",
+    "preflight": "Preflight failed outside a timed step.",
+}
+SAFE_DETAILS = {
+    "Unexpected model revision cache path", "Expected pinned weight files",
+    "Unexpected model cache object", "Unexpected shared model cache object",
+    "Model weights require SHA-256 cache objects", "Model cache checksum mismatch",
+    "Model artifact checksum mismatch", "RapidOCR model checksum mismatch",
+    "Qwen did not load in 4-bit mode", "YuNet initialization failed",
+}
 
-    if (platform.python_version() != "3.13.16" or torch.__version__ != "2.11.0+cu130" or torch.version.cuda != "13.0"
-            or not torch.cuda.is_available() or torch.cuda.device_count() != 1
-            or "T4" not in torch.cuda.get_device_name(0)):
-        raise RuntimeError("Expected the pinned single T4 CUDA runtime")
-    tile = torch.ones((8, 8), device="cuda:0", dtype=torch.float16)
-    if (tile @ tile).sum().item() != 512:
-        raise RuntimeError("CUDA smoke check failed")
+
+class PreflightDiagnostics:
+    def __init__(self):
+        self.steps = []
+
+    @contextmanager
+    def stage(self, name):
+        begin = time.monotonic()
+        step = {"stage": name, "status": "OK"}
+        try:
+            yield
+        except Exception as exc:
+            step.update(self.failure(name, exc))
+            raise
+        finally:
+            step["elapsed_seconds"] = round(time.monotonic() - begin, 3)
+            self.steps.append(step)
+
+    @staticmethod
+    def failure(name, exc):
+        kind = type(exc).__name__
+        detail = exc.args[0] if len(exc.args) == 1 else None
+        return {"stage": name, "status": "FAILED",
+                "error_type": kind if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", kind) else "Exception",
+                "message": detail if type(detail) is str and detail in SAFE_DETAILS else STAGES[name]}
+
+
+def preflight(cache, *, stage=nullcontext):
+    with stage("runtime_check"):
+        import torch
+
+        device = torch.cuda.get_device_name(0) if torch.cuda.is_available() and torch.cuda.device_count() == 1 else ""
+        if (platform.python_version() != "3.13.16" or torch.__version__ != "2.11.0+cu130"
+                or torch.version.cuda != "13.0" or "T4" not in device):
+            raise RuntimeError("Expected the pinned single T4 CUDA runtime")
+    with stage("cuda_smoke"):
+        tile = torch.ones((8, 8), device="cuda:0", dtype=torch.float16)
+        if (tile @ tile).sum().item() != 512:
+            raise RuntimeError("CUDA smoke check failed")
     with tempfile.TemporaryDirectory() as folder:
         job = {"qwen_devices": [0], "input_sha256": "preflight"}
-        runtime = prepare_runtime(Path(folder), job, helper_cache=cache / "helpers", verify_hf_cache=True)
-        loaded = load_runtime(engine_config(job, Path(folder) / "models").runtime)
-        if loaded.devices != (0,) or loaded.fallback or len(loaded.helpers) != 3 or any(h is None for h in loaded.helpers):
-            raise RuntimeError("All four pinned models must initialize")
-    return {"device": torch.cuda.get_device_name(0), "runtime": runtime, "models": MODEL_REVISIONS}
+        runtime = prepare_runtime(Path(folder), job, helper_cache=cache / "helpers", verify_hf_cache=True, stage=stage)
+        with stage("model_initialize"):
+            loaded = load_runtime(engine_config(job, Path(folder) / "models").runtime)
+            if loaded.devices != (0,) or loaded.fallback or len(loaded.helpers) != 3 or any(h is None for h in loaded.helpers):
+                raise RuntimeError("All four pinned models must initialize")
+    with stage("result"):
+        return {"status": "PASS", "device": device, "runtime": runtime, "models": MODEL_REVISIONS}
+
+
+def run_preflight(key, call_id, cache, volume, ledger):
+    diagnostics = PreflightDiagnostics()
+    stage = diagnostics.stage
+    try:
+        with stage("cache_reload"):
+            volume.reload()
+        with stage("claim"):
+            claimed = ledger.put(key, call_id, skip_if_exists=True)
+        if not claimed:
+            return {"status": "duplicate_blocked", "stages": diagnostics.steps}
+    except Exception:
+        return dict(diagnostics.steps[-1], stages=diagnostics.steps)
+
+    try:
+        result = preflight(cache, stage=stage)
+    except Exception as exc:
+        result = (diagnostics.steps[-1] if diagnostics.steps[-1]["status"] == "FAILED"
+                  else diagnostics.failure("preflight", exc))
+    try:
+        with stage("cache_commit"):
+            volume.commit()
+    except Exception:
+        if result["status"] == "PASS":
+            result = diagnostics.steps[-1]
+    return dict(result, stages=diagnostics.steps)
 
 
 def verify_seed(root, job, data, checkpoint):

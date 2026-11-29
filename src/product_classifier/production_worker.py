@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import platform
 import re
 import sqlite3
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -52,17 +53,28 @@ def _ocr_bytes(request_get, stage, name, expected, helper_cache):
 
 def _verify_hf_snapshot(snapshot, revision):
     # HF stores LFS files under their SHA-256, and Git files under their blob SHA-1.
-    root = Path(snapshot)
+    root = Path(os.path.abspath(snapshot))
     if root.name != revision or root.parent.name != "snapshots":
         raise ValueError("Unexpected model revision cache path")
     blobs = root.parent.parent / "blobs"
+    shared = blobs.parent.parent / "blobs"
     files = [path for path in root.rglob("*") if path.is_file()]
     if not any(path.suffix in (".bin", ".safetensors") for path in files):
         raise ValueError("Expected pinned weight files")
     for path in files:
-        blob = path.resolve()
-        token = blob.name
-        if blob.parent != blobs.resolve() or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", token):
+        # Preserve the repo ETag. resolve() alone loses it on Hub's two-link Xet layout.
+        repo_blob = Path(os.path.abspath(path.parent / path.readlink()))
+        token = repo_blob.name
+        if repo_blob.parent != blobs or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", token):
+            raise ValueError("Unexpected model cache object")
+        blob = path.resolve(strict=True)
+        if repo_blob.is_symlink():
+            link = Path(os.path.abspath(repo_blob.parent / repo_blob.readlink()))
+            if (len(token) != 64 or link.parent.parent != shared or not re.fullmatch(r"[0-9a-f]{64}", link.name)
+                    or link.parent.name != link.name[:2] or blob != link
+                    or not (shared / ".huggingface-shared-blobs").is_file()):
+                raise ValueError("Unexpected shared model cache object")
+        elif blob != repo_blob:
             raise ValueError("Unexpected model cache object")
         if len(token) == 40 and path.suffix in (".bin", ".safetensors"):
             raise ValueError("Model weights require SHA-256 cache objects")
@@ -76,7 +88,35 @@ def _verify_hf_snapshot(snapshot, revision):
             raise ValueError("Model cache checksum mismatch")
 
 
-def prepare_runtime(work, job, *, helper_cache=None, verify_hf_cache=False):
+def prepare_runtime(work, job, *, helper_cache=None, verify_hf_cache=False, stage=nullcontext):
+    with stage("runtime_dependencies"):
+        runtime = _prepare_dependencies(work, job)
+        import requests
+        from huggingface_hub import hf_hub_download, snapshot_download
+
+    root = work / "models"
+    with stage("qwen_download"):
+        qwen = snapshot_download(MODEL_ID, revision=QWEN_REV, allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
+    with stage("clip_download"):
+        clip = snapshot_download(CLIP_ID, revision=CLIP_REV, allow_patterns=["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"])
+    if verify_hf_cache:
+        with stage("qwen_cache_verify"):
+            _verify_hf_snapshot(qwen, QWEN_REV)
+        with stage("clip_cache_verify"):
+            _verify_hf_snapshot(clip, CLIP_REV)
+    with stage("yunet_prepare"):
+        face = Path(hf_hub_download("opencv/opencv_zoo", f"models/face_detection_yunet/{YUNET_FILE}", revision=YUNET_REV))
+        checked_file(face, YUNET_SHA)
+        (root / YUNET_FILE).write_bytes(face.read_bytes())
+    with stage("rapidocr_prepare"):
+        if helper_cache is not None:
+            helper_cache.mkdir(parents=True, exist_ok=True)
+        for role, (name, expected) in OCR_FILES.items():
+            (root / name).write_bytes(_ocr_bytes(requests.get, role, name, expected, helper_cache))
+    return runtime
+
+
+def _prepare_dependencies(work, job):
     torch_version = version("torch")
     try:
         already_pinned = all(version(name) == pin for name, pin in PACKAGES.items())
@@ -88,9 +128,7 @@ def prepare_runtime(work, job, *, helper_cache=None, verify_hf_cache=False):
         subprocess.run([sys.executable, "-m", "pip", "--isolated", "install", "-q", "--disable-pip-version-check",
                         "--constraint", str(constraints), *[f"{name}=={pin}" for name, pin in PACKAGES.items()]], check=True)
     import cv2
-    import requests
     import torch
-    from huggingface_hub import hf_hub_download, snapshot_download
     from packaging.version import Version
 
     actual = {name: version(name) for name in PACKAGES}
@@ -105,20 +143,7 @@ def prepare_runtime(work, job, *, helper_cache=None, verify_hf_cache=False):
 
     config = engine_config(job, work / "models")
     select_devices(config.runtime, torch.cuda.device_count())
-    root = Path(config.runtime.model_dir)
-    root.mkdir()
-    qwen = snapshot_download(MODEL_ID, revision=QWEN_REV, allow_patterns=["*.json", "*.jinja", "*.txt", "*.safetensors"])
-    clip = snapshot_download(CLIP_ID, revision=CLIP_REV, allow_patterns=["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"])
-    if verify_hf_cache:
-        _verify_hf_snapshot(qwen, QWEN_REV)
-        _verify_hf_snapshot(clip, CLIP_REV)
-    face = Path(hf_hub_download("opencv/opencv_zoo", f"models/face_detection_yunet/{YUNET_FILE}", revision=YUNET_REV))
-    checked_file(face, YUNET_SHA)
-    (root / YUNET_FILE).write_bytes(face.read_bytes())
-    if helper_cache is not None:
-        helper_cache.mkdir(parents=True, exist_ok=True)
-    for stage, (name, expected) in OCR_FILES.items():
-        (root / name).write_bytes(_ocr_bytes(requests.get, stage, name, expected, helper_cache))
+    Path(config.runtime.model_dir).mkdir()
     return runtime
 
 
