@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 REQUIRED_COLUMNS: tuple[str, ...] = (
     "provider",
@@ -339,6 +341,28 @@ def _write_xlsx_atomic(path: Path, rows: list[dict[str, Any]], *, columns=EXPORT
                 for col in columns
             ]
         )
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    header_fill = PatternFill("solid", fgColor="0F766E")
+    header_font = Font(bold=True, color="FFFFFF")
+    label_fills = {"PER": PatternFill("solid", fgColor="CCFBF1"),
+                   "FIX": PatternFill("solid", fgColor="DBEAFE")}
+    widths = {"title": 38, "reason": 48, "errors": 44, "thumbnail": 32, "designs": 36,
+              "source_data_row": 21, "source_sheet": 22, "classification": 19}
+    for index, name in enumerate(columns, 1):
+        ws.column_dimensions[get_column_letter(index)].width = widths.get(name, max(14, len(name) + 3))
+        ws.cell(1, index).fill = header_fill
+        ws.cell(1, index).font = header_font
+    wrap = Alignment(wrap_text=True, vertical="top")
+    for index in range(2, ws.max_row + 1):
+        for name in ("reason", "errors"):
+            ws.cell(index, columns.index(name) + 1).alignment = wrap
+        label = ws.cell(index, columns.index("classification") + 1)
+        if label.value in label_fills:
+            label.fill = label_fills[label.value]
+        confidence = ws.cell(index, columns.index("confidence") + 1)
+        if type(confidence.value) in (float, int):
+            confidence.number_format = "0.0%"
     fixed_ts = datetime.datetime(2026, 1, 1, 0, 0, 0)
     wb.properties.created = fixed_ts
     wb.properties.modified = fixed_ts

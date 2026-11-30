@@ -23,6 +23,7 @@ import base64
 import json
 import mimetypes
 import re
+import socket
 import threading
 import time
 import uuid
@@ -44,7 +45,7 @@ from .io import (
     export_results,
     read_products,
 )
-from .input_selection import inspect_table, select_products
+from .input_selection import inspect_table, select_products, validate_selection
 from .ui_backend import (
     AdminRemoteConfig,
     BackendFactoryFn,
@@ -153,8 +154,11 @@ class LocalDemoJob:
     results: list[dict[str, Any]] = field(default_factory=list)
     export_summary: ExportSummary | None = None
     error_message: str | None = None
+    saved_elapsed: float | None = None
 
     def elapsed_seconds(self) -> float:
+        if self.saved_elapsed is not None:
+            return self.saved_elapsed
         if self.started_at is None:
             return 0.0
         end = self.finished_at if self.finished_at is not None else time.monotonic()
@@ -403,6 +407,7 @@ class LocalUIApp:
         self._demo_jobs: dict[str, LocalDemoJob] = {}
         self._engine_jobs: dict[str, EngineManagedJob] = {}
         self._remote_jobs: dict[str, RemoteManagedJob] = {}
+        self._recover_demo_jobs()
         self.recover_persisted_jobs()
 
     # --- Demo Mode workflow (explicitly separated from real backend) ---
@@ -446,11 +451,46 @@ class LocalUIApp:
             return self._demo_jobs[job_id]
 
     def list_demo_jobs(self) -> list[dict[str, Any]]:
-        """List started/completed/failed in-session demo jobs (excludes unstarted upload drafts)."""
+        """List started and recovered Demo jobs, excluding unstarted upload drafts."""
         with self._lock:
             jobs = [j for j in self._demo_jobs.values() if j.state != "VALIDATED"]
         jobs.sort(key=lambda j: j.created_at, reverse=True)
         return [j.to_dict() for j in jobs]
+
+    def _recover_demo_jobs(self) -> None:
+        for path in self.work_dir.glob("demo_*/demo-result.json"):
+            try:
+                snapshot = json.loads(path.read_bytes())
+                job_id = path.parent.name.removeprefix("demo_")
+                if not SAFE_JOB_ID_RE.fullmatch(job_id):
+                    continue
+                suffix = Path(snapshot["filename"]).suffix.lower()
+                if suffix not in ALLOWED_UPLOAD_EXTS:
+                    continue
+                source = path.parent / ("input" + suffix)
+                scope = snapshot["selection"]
+                if scope is None:
+                    loaded = read_products(source)
+                else:
+                    loaded = select_products(source, {k: scope[k] for k in ("sheet", "mapping", "start_row", "end_row")})
+                    validate_selection(scope, len(loaded.rows))
+                    if loaded.selection != scope:
+                        continue
+                results = snapshot["results"]
+                if loaded.input_sha256 != snapshot["input_sha256"] or len(results) != len(loaded.rows):
+                    continue
+                exports = {k: path.parent / "exports" / name for k, name in EXPORT_KEY_TO_FILENAME.items()}
+                if any(not export.is_file() for export in exports.values()):
+                    continue
+                job = LocalDemoJob(job_id, snapshot["filename"], loaded, path.parent, state="COMPLETED",
+                                   created_at=snapshot["created_at"], processed=len(results), results=results,
+                                   saved_elapsed=snapshot["elapsed_seconds"])
+                counts = job.counts()
+                job.export_summary = ExportSummary(exports, len(results), len(results), 0,
+                                                   counts["PER"], counts["FIX"], counts["failed"], False)
+                self._demo_jobs[job_id] = job
+            except (OSError, TypeError, ValueError, KeyError):
+                continue
 
     def get_demo_results(self, job_id: str) -> dict[str, Any]:
         job = self.get_demo_job(job_id)
@@ -469,7 +509,7 @@ class LocalUIApp:
     def start_demo_job(self, job_id: str) -> LocalDemoJob:
         job = self.get_demo_job(job_id)
         with self._lock:
-            if job.state == "RUNNING":
+            if job.state in ("RUNNING", "COMPLETED"):
                 return job
             job.state = "RUNNING"
             job.started_at = time.monotonic()
@@ -494,10 +534,19 @@ class LocalUIApp:
 
             summary = export_results(job.loaded.rows, job.results, job.job_dir / "exports",
                                      selection=job.loaded.selection)
+            duration = job.elapsed_seconds()
+            destination = job.job_dir / "demo-result.json"
+            temp = destination.with_suffix(".tmp")
+            temp.write_text(json.dumps({"filename": job.filename, "created_at": job.created_at,
+                                        "selection": job.loaded.selection, "input_sha256": job.loaded.input_sha256,
+                                        "results": job.results, "elapsed_seconds": duration},
+                                       ensure_ascii=False), encoding="utf-8")
+            temp.replace(destination)
             with self._lock:
                 job.export_summary = summary
                 job.state = "COMPLETED"
                 job.finished_at = time.monotonic()
+                job.saved_elapsed = duration
         except Exception as exc:
             with self._lock:
                 job.state = "FAILED"
@@ -1385,7 +1434,14 @@ def create_server(
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
-    return ThreadingHTTPServer((host, port), Handler)
+    class LoopbackServer(ThreadingHTTPServer):
+        def server_bind(self) -> None:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.allow_reuse_address = False
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+    return LoopbackServer((host, port), Handler)
 
 
 def main(argv: list[str] | None = None) -> None:
