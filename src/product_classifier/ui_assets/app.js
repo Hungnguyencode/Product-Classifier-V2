@@ -158,6 +158,15 @@
 
   // --- Utilities ---
   const $ = (id) => document.getElementById(id);
+  let draftRevision = 0;
+  let resultRevision = 0;
+
+  function invalidateDraft() {
+    state.importDraft.validated = null;
+    $("draftPreviewCard").classList.add("hidden");
+    updateStartButtonsAvailability();
+    return ++draftRevision;
+  }
 
   function escapeHtml(value) {
     return String(value == null ? "" : value)
@@ -223,10 +232,10 @@
   function formatProviderLabel(job) {
     if (!job) return "—";
     if (job.mode === "demo" || job.is_demo) return "Giả lập cục bộ (Demo)";
-    const p = (job.provider || (state.config && state.config.provider) || "kaggle").toLowerCase();
+    const p = (job.provider || "").toLowerCase();
     if (p === "modal") return "Modal (AI thật · C05)";
     if (p === "kaggle") return "Kaggle (AI thật · C05)";
-    return p;
+    return p || "Nhà cung cấp chưa xác định";
   }
 
   function formatSelectionRange(sel, rowCount) {
@@ -248,21 +257,6 @@
   function updateAdminDiag(info) {
     const el = $("adminDiagLog");
     if (el) el.textContent = JSON.stringify(info, null, 2);
-  }
-
-  function extractSafeHostnames(text) {
-    if (!text) return [];
-    const urls = String(text).split("|").map((s) => s.trim()).filter(Boolean);
-    const hosts = [];
-    urls.forEach((u) => {
-      try {
-        const parsed = new URL(u);
-        if (parsed.hostname && !hosts.includes(parsed.hostname)) hosts.push(parsed.hostname);
-      } catch (_) {
-        if (!hosts.includes("đường dẫn không chuẩn")) hosts.push("đường dẫn không chuẩn");
-      }
-    });
-    return hosts;
   }
 
   function describeEvidence(reasonStr) {
@@ -372,13 +366,7 @@
     const all = allHistoryJobs();
     $("navHistoryCount").textContent = String(all.length);
 
-    // Sync viewedJob if present in refreshed list
-    if (state.viewedJob.jobId) {
-      const found = all.find(
-        (j) => j.job_id === state.viewedJob.jobId && j.mode === state.viewedJob.mode
-      );
-      if (found) state.viewedJob.data = found;
-    } else if (all.length > 0) {
+    if (!state.viewedJob.jobId && all.length > 0) {
       // Pre-select the latest job for Dashboard/History context without polluting New Classification draft
       state.viewedJob.mode = all[0].mode;
       state.viewedJob.jobId = all[0].job_id;
@@ -441,7 +429,7 @@
     let sumPer = 0;
     let sumFix = 0;
     let sumFail = 0;
-    all.forEach((j) => {
+    realJobs.forEach((j) => {
       const c = j.counts || {};
       if (typeof c.PER === "number") sumPer += c.PER;
       if (typeof c.FIX === "number") sumFix += c.FIX;
@@ -457,12 +445,12 @@
     let dPer = sumPer;
     let dFix = sumFix;
     let dFail = sumFail;
-    let scopeLabel = all.length ? `Tổng hợp ${all.length} phiên` : "Chưa có dữ liệu";
+    let scopeLabel = realJobs.length ? `Tổng hợp ${realJobs.length} phiên AI thật` : "Chưa có kết quả AI thật";
     if (vj && vj.counts && typeof vj.counts.PER === "number") {
       dPer = vj.counts.PER || 0;
       dFix = vj.counts.FIX || 0;
       dFail = vj.counts.failed || 0;
-      scopeLabel = `Phiên: ${vj.filename}`;
+      scopeLabel = `${formatProviderLabel(vj)} · ${vj.filename}`;
     }
     const dTotal = dPer + dFix + dFail;
     $("dashDistScope").textContent = scopeLabel;
@@ -583,14 +571,24 @@
     $("draftConfigCard").classList.add("hidden");
     $("draftPreviewCard").classList.add("hidden");
     $("resetDraftBtn").classList.add("hidden");
-    updateStartButtonsAvailability();
+    invalidateDraft();
   }
 
   async function handleFileSelected(file) {
     if (!file) return;
+    const revision = invalidateDraft();
     $("draftErrorBox").innerHTML = "";
     $("startActionError").innerHTML = "";
-    const buf = await file.arrayBuffer();
+    $("draftConfigCard").classList.add("hidden");
+    $("resetDraftBtn").classList.remove("hidden");
+    let buf;
+    try {
+      buf = await file.arrayBuffer();
+    } catch (_) {
+      if (revision === draftRevision) $("draftErrorBox").textContent = "Không thể đọc tệp đã chọn.";
+      return;
+    }
+    if (revision !== draftRevision) return;
     const b64 = arrayBufferToBase64(buf);
     state.importDraft = {
       filename: file.name,
@@ -610,6 +608,9 @@
 
   async function inspectCurrentDraft(sheetOverride) {
     const draft = state.importDraft;
+    const revision = invalidateDraft();
+    draft.inspect = null;
+    $("mappingGrid").replaceChildren();
     const payload = { filename: draft.filename, content_b64: draft.content_b64 };
     if (sheetOverride) payload.sheet = sheetOverride;
 
@@ -621,6 +622,7 @@
         body: JSON.stringify(payload)
       });
       const data = await resp.json();
+      if (revision !== draftRevision) return;
       if (!resp.ok) {
         draft.inspect = null;
         draft.validated = null;
@@ -649,6 +651,7 @@
           `<div class="banner banner-warn"><div>Một số cột bắt buộc chưa thể tự động khớp. Vui lòng chọn cột tương ứng ở Bước 2 rồi nhấn <strong>Cập nhật xem trước &amp; Xác thực</strong>.</div></div>`;
       }
     } catch (err) {
+      if (revision !== draftRevision) return;
       $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div>Lỗi kết nối máy chủ cục bộ khi khảo sát tệp.</div></div>`;
     }
   }
@@ -720,9 +723,8 @@
       sel.addEventListener("change", () => {
         const key = sel.getAttribute("data-map-field");
         draft.mapping[key] = sel.value ? sel.value : null;
-        draft.validated = null;
+        invalidateDraft();
         renderDraftConfig();
-        updateStartButtonsAvailability();
       });
     });
   }
@@ -730,13 +732,14 @@
   async function validateCurrentDraft() {
     const draft = state.importDraft;
     if (!draft.inspect) return;
+    const revision = invalidateDraft();
     $("draftErrorBox").innerHTML = "";
     $("startActionError").innerHTML = "";
 
-    const startRow = draft.rangeMode === "custom" ? parseInt($("startRowInput").value, 10) : 1;
+    const startRow = draft.rangeMode === "custom" ? $("startRowInput").valueAsNumber : 1;
     const endRow =
       draft.rangeMode === "custom"
-        ? parseInt($("endRowInput").value, 10)
+        ? $("endRowInput").valueAsNumber
         : draft.inspect.last_data_row;
 
     draft.startRow = startRow;
@@ -765,6 +768,7 @@
         })
       });
       const data = await resp.json();
+      if (revision !== draftRevision) return;
       if (!resp.ok) {
         draft.validated = null;
         $("draftPreviewCard").classList.add("hidden");
@@ -776,6 +780,7 @@
       renderDraftPreview();
       updateStartButtonsAvailability();
     } catch (_) {
+      if (revision !== draftRevision) return;
       $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div>Lỗi xác thực lựa chọn với máy chủ cục bộ.</div></div>`;
     }
   }
@@ -848,13 +853,14 @@
   async function handleStartEngineJob() {
     const val = state.importDraft.validated;
     if (!val || state.submitting) return;
+    const budget = $("advMaxRowsInput");
+    if (!budget.reportValidity()) return;
     state.submitting = true;
     updateStartButtonsAvailability();
     $("startActionError").innerHTML = "";
 
     const body = { upload_job_id: val.job_id };
-    const maxRowsRaw = $("advMaxRowsInput").value.trim();
-    if (maxRowsRaw) body.max_rows = parseInt(maxRowsRaw, 10);
+    if (budget.value) body.max_rows = budget.valueAsNumber;
     const autoRes = $("advAutoResumeSelect").value;
     if (autoRes === "true") body.auto_resume = true;
     if (autoRes === "false") body.auto_resume = false;
@@ -869,7 +875,7 @@
       const data = await resp.json();
       if (!resp.ok) {
         statusText.textContent = data.user_message_vi || data.error || "Chưa thể khởi chạy hệ thống AI thật.";
-        updateAdminDiag({ action: "start_engine", status: resp.status, raw_error: data.error || null });
+        updateAdminDiag({ action: "start_engine", status: resp.status });
         $("startActionError").innerHTML = `<div class="banner banner-fail"><div>${escapeHtml(statusText.textContent)}</div></div>`;
         showToast(statusText.textContent, "fail");
         return;
@@ -947,7 +953,9 @@
     const { mode, jobId } = state.viewedJob;
     if (!mode || !jobId) return;
     const intervalMs = mode === "demo" ? 250 : 900;
-    state.pollTimer = setInterval(async () => {
+    let pending = false;
+    const timer = setInterval(async () => {
+      if (pending || state.pollTimer !== timer) return;
       if (state.viewedJob.jobId !== jobId || state.viewedJob.mode !== mode) {
         stopPolling();
         return;
@@ -955,21 +963,29 @@
       const url = mode === "v2_engine"
         ? `/api/engine/job/${encodeURIComponent(jobId)}`
         : `/api/job/${encodeURIComponent(jobId)}`;
+      pending = true;
       try {
         const resp = await fetch(url);
         if (!resp.ok) return;
         const snap = await resp.json();
+        if (state.pollTimer !== timer || state.viewedJob.jobId !== jobId || state.viewedJob.mode !== mode) return;
         state.viewedJob.data = snap;
         renderProcessing();
         if (["COMPLETED", "FAILED", "INTERRUPTED", "UNKNOWN", "CANCELLED"].includes(snap.state)) {
           stopPolling();
           await refreshJobs();
-          if (["COMPLETED", "INTERRUPTED"].includes(snap.state)) {
+          if (state.viewedJob.jobId === jobId && state.viewedJob.mode === mode &&
+              state.viewedJob.data === snap && ["COMPLETED", "INTERRUPTED"].includes(snap.state)) {
             await loadResultsForJob(mode, jobId);
           }
         }
-      } catch (_) {}
+      } catch (_) {
+        if (state.pollTimer === timer) $("statusText").textContent = "Mất kết nối cục bộ. Đang thử đọc lại trạng thái.";
+      } finally {
+        pending = false;
+      }
     }, intervalMs);
+    state.pollTimer = timer;
   }
 
   function renderProcessing() {
@@ -992,12 +1008,11 @@
     // Honest Stepper
     const st = job.state;
     const rst = job.remote_state || st;
-    const steps = ["prepare", "queue", "run", "transfer", "done"];
     let activeIdx = 0;
     if (rst === "PREPARED") activeIdx = 0;
     else if (["STARTING", "SUBMITTING", "QUEUED"].includes(rst) || st === "STARTING") activeIdx = 1;
-    else if (rst === "RUNNING" || st === "RUNNING") activeIdx = 2;
     else if (rst === "OUTPUT_READY") activeIdx = 3;
+    else if (rst === "RUNNING" || st === "RUNNING") activeIdx = 2;
     else if (st === "COMPLETED") activeIdx = 5;
     else if (st === "INTERRUPTED") activeIdx = 3;
     else activeIdx = 2;
@@ -1032,19 +1047,17 @@
     $("procProgressBarWrap").setAttribute("aria-valuenow", String(pct));
 
     // Honest ETA — NEVER fabricate when remote worker doesn't stream per-row checkpoints
-    let etaText = "Ước tính còn lại: Chưa khả dụng (chờ checkpoint xác minh)";
+    let etaText = "Ước tính còn lại: Chưa có tốc độ xử lý trực tiếp";
     if (st === "COMPLETED") {
       etaText = "Đã hoàn tất toàn bộ dòng đã chọn";
-    } else if (hasVerified && job.processed > 0 && job.row_count > job.processed && job.elapsed_seconds > 0) {
-      const rate = job.processed / job.elapsed_seconds;
-      const etaSec = (job.row_count - job.processed) / rate;
-      etaText = `Ước tính còn lại: ~${formatDuration(etaSec)} (từ tốc độ đã xác minh)`;
     }
     $("procEtaLabel").textContent = etaText;
 
     // Metrics
     $("mState").innerHTML = formatStateHtml(job.state, job.remote_state);
-    $("mElapsed").textContent = formatDuration(Number(job.elapsed_seconds || 0));
+    const measured = isDemo ? job.elapsed_seconds : job.artifact_elapsed_seconds;
+    $("mElapsedLabel").textContent = isDemo ? "Thời gian Demo" : "Thời gian lượt đã xác minh";
+    $("mElapsed").textContent = typeof measured === "number" ? formatDuration(measured) : "—";
     const counts = job.counts || {};
     $("mPer").textContent = counts.PER == null ? "—" : String(counts.PER);
     $("mFix").textContent = counts.FIX == null ? "—" : String(counts.FIX);
@@ -1120,8 +1133,7 @@
         remote_ref: job.remote_ref,
         devices: job.devices,
         processed: job.processed,
-        row_count: job.row_count,
-        raw_error: job.error_message || null
+        row_count: job.row_count
       });
     }
   }
@@ -1140,7 +1152,7 @@
       const err = await resp.json();
       if (!resp.ok) {
         statusText.textContent = err.user_message_vi || err.error || "Không thể tiếp tục phiên.";
-        updateAdminDiag({ action: "resume_engine", job_id: jobId, raw_error: err.error || null });
+        updateAdminDiag({ action: "resume_engine", job_id: jobId, status: resp.status });
         showToast(statusText.textContent, "fail");
         return;
       }
@@ -1280,6 +1292,9 @@
   }
 
   async function loadResultsForJob(mode, jobId) {
+    const revision = ++resultRevision;
+    const isCurrent = () => revision === resultRevision && state.viewedJob.jobId === jobId && state.viewedJob.mode === mode;
+    if (!isCurrent()) return;
     state.viewedJob.resultsError = "";
     state.viewedJob.results = null;
     state.viewedJob.selectedRowIndex = null;
@@ -1293,6 +1308,7 @@
     try {
       const resp = await fetch(url);
       const data = await resp.json();
+      if (!isCurrent()) return;
       if (!resp.ok) {
         state.viewedJob.resultsError = data.error || "Kết quả đã xác minh chưa sẵn sàng cho phiên này.";
         renderResults();
@@ -1308,6 +1324,7 @@
       badge.classList.remove("hidden");
       renderResults();
     } catch (_) {
+      if (!isCurrent()) return;
       state.viewedJob.resultsError = "Không thể đọc chi tiết kết quả từ máy chủ cục bộ.";
       renderResults();
     }
@@ -1426,9 +1443,7 @@
     const errBadges = (row.errors && row.errors.length)
       ? row.errors.map((e) => `<span class="badge badge-fail mono" style="margin:2px 4px 2px 0;">${escapeHtml(e)}</span>`).join("")
       : `<span style="color:var(--text-muted);">Không có lỗi kỹ thuật</span>`;
-    const designUrls = (src.designs || "").split("|").map((s) => s.trim()).filter(Boolean);
-    const thumbPresent = Boolean((src.thumbnail || "").trim());
-    const hosts = extractSafeHostnames([src.designs || "", src.thumbnail || ""].join("|"));
+    const { design_count: designCount = 0, has_thumbnail: thumbPresent = false, hosts = [] } = row.media || {};
 
     body.innerHTML = `
       <div style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap;">
@@ -1458,7 +1473,7 @@
       </div>
       <div style="margin-top:12px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-canvas);font-size:0.77rem;">
         <strong style="color:var(--text-primary);display:block;margin-bottom:4px;">Thông tin media (đã bảo vệ)</strong>
-        <div>Số đường dẫn Design: <strong>${designUrls.length}</strong> · Thumbnail: <strong>${thumbPresent ? "Có" : "Không"}</strong></div>
+        <div>Số đường dẫn Design: <strong>${escapeHtml(designCount)}</strong> · Thumbnail: <strong>${thumbPresent ? "Có" : "Không"}</strong></div>
         <div>Tên miền: <span class="mono">${escapeHtml(hosts.length ? hosts.join(", ") : "Không có")}</span></div>
         <div style="color:var(--text-muted);margin-top:4px;">Không tải ảnh trực tiếp từ trình duyệt để bảo vệ ranh giới media được phê duyệt.</div>
       </div>`;
@@ -1602,10 +1617,12 @@
 
   // --- Open Saved Job Helper ---
   async function openJob(mode, jobId, targetView) {
+    stopPolling();
+    ++resultRevision;
     const found = allHistoryJobs().find((j) => j.mode === mode && j.job_id === jobId);
     state.viewedJob.mode = mode;
     state.viewedJob.jobId = jobId;
-    state.viewedJob.data = found || state.viewedJob.data;
+    state.viewedJob.data = found || null;
     state.viewedJob.results = null;
     state.viewedJob.resultsError = "";
     state.viewedJob.selectedRowIndex = null;
@@ -1710,14 +1727,25 @@
       if (sheet) inspectCurrentDraft(sheet);
     });
     $("rangeAllBtn").addEventListener("click", () => {
+      if (!state.importDraft.inspect) return;
+      invalidateDraft();
       state.importDraft.rangeMode = "all";
       renderDraftConfig();
       if (isDraftMappingComplete(state.importDraft.mapping)) validateCurrentDraft();
     });
     $("rangeCustomBtn").addEventListener("click", () => {
+      if (!state.importDraft.inspect) return;
+      invalidateDraft();
       state.importDraft.rangeMode = "custom";
       renderDraftConfig();
     });
+    for (const [id, key] of [["startRowInput", "startRow"], ["endRowInput", "endRow"]]) {
+      $(id).addEventListener("input", (event) => {
+        if (!state.importDraft.inspect) return;
+        state.importDraft[key] = event.target.value;
+        invalidateDraft();
+      });
+    }
     $("validateSelectionBtn").addEventListener("click", validateCurrentDraft);
     $("startEngineBtn").addEventListener("click", handleStartEngineJob);
     $("startBtn").addEventListener("click", handleStartDemoJob);

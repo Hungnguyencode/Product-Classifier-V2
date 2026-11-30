@@ -215,20 +215,21 @@ class AdminRemoteConfig:
     def public_summary(self, *, engine_available: bool = False) -> dict[str, Any]:
         """Return safe non-secret readiness flags for the UI (no tokens or approval strings)."""
         prod_cfg = self.to_production_config()
+        modal_cfg = prod_cfg if prod_cfg is not None and prod_cfg.provider == "modal" else None
         return {
             "engine_available": engine_available,
             "production_authorized": prod_cfg is not None,
             "remote_configured": self.is_authorized(),
-            "provider": self.provider,
-            "modal_configured": bool(self.modal_app.strip() and self.modal_environment.strip()),
-            "modal_app": self.modal_app.strip() if self.provider == "modal" else "",
-            "modal_environment": self.modal_environment.strip() if self.provider == "modal" else "",
+            "provider": self.provider if self.provider in ("modal", "kaggle") else "",
+            "modal_configured": modal_cfg is not None,
+            "modal_app": modal_cfg.modal_app if modal_cfg is not None else "",
+            "modal_environment": modal_cfg.modal_environment if modal_cfg is not None else "",
             "owner_configured": bool(self.kaggle_owner.strip()),
             "approval_configured": bool(self.written_approval.strip()),
             "data_approval_configured": bool(self.data_approval.strip()),
             "provider_permitted": self.provider_permitted is True,
             "media_hosts_count": len(self.media_hosts),
-            "media_hosts": list(self.media_hosts),
+            "media_hosts": list(prod_cfg.media_hosts) if prod_cfg is not None else [],
             "gpu_mode": "dual" if len(self.qwen_devices) > 1 else "single",
             "auto_resume": self.auto_resume,
             "poll_interval_seconds": self.poll_interval_seconds,

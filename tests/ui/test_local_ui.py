@@ -185,6 +185,9 @@ def test_local_ui_demo_mode_and_server_protections(tmp_path: Path) -> None:
 
         status, unauth = _post_json(f"{base_url}/api/remote/start-synthetic", {})
         assert status == 403
+
+        status, _ = _post_json(f"{base_url}/api/validate", {}, headers={"Origin": f"http://localhost:{port}"})
+        assert status == 403
         assert "not authorized" in unauth["error"].lower()
 
         # 2. Cross-origin POST rejected with 403
@@ -1066,8 +1069,8 @@ def test_a06_vietnamese_error_guidance_and_responsive_status_ui(tmp_path: Path) 
         assert "Chưa có số dòng xác minh" in html
         assert 'statusText.textContent = data.user_message_vi || data.error ||' in html
         assert 'statusText.textContent = err.user_message_vi || err.error ||' in html
-        assert "raw_error: data.error || null" in html
-        assert "raw_error: err.error || null" in html
+        assert "raw_error:" not in html
+        assert 'action: "start_engine", status: resp.status' in html
 
         # 503 error includes understandable Vietnamese guidance alongside raw error
         artifacts = generate_all(tmp_path / "fx")

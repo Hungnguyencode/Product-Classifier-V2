@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -61,7 +62,7 @@ def _build_multisheet_xlsx_bytes() -> bytes:
         "Minimalist Mountain Sunset Poster",
         "Poster",
         "18x24",
-        "https://images.example.invalid/mountain.png",
+        "https://images.example.invalid/mountain.png?sig=fixture-private-value",
         "https://images.example.invalid/mountain-thumb.jpg",
     ])
     # Blank row preserved in 1-based source numbering (row 3)
@@ -208,8 +209,12 @@ def test_r03_ui_multisheet_xlsx_mapping_row_range_results_and_exports(tmp_path: 
         assert [r["source_data_row"] for r in detail["results"]] == [2, 4, 5]
         assert all(r["source_sheet"] == "SanPham" for r in detail["results"])
         assert detail["results"][0]["source_row"]["title"] == "Minimalist Mountain Sunset Poster"
+        assert detail["results"][0]["media"] == {"design_count": 1, "has_thumbnail": True,
+                                                    "hosts": ["images.example.invalid"]}
+        assert "fixture-private-value" not in json.dumps(detail)
         assert detail["results"][1]["classification"] == "PER"
         assert detail["results"][2]["status"] == "failed"
+        assert detail["results"][2]["classification"] is None
 
         # 7. All 5 exports are downloadable and preserve source_data_row
         for key in ("personalized_csv", "fixed_csv", "failed_csv", "combined_csv", "combined_xlsx"):
@@ -251,6 +256,9 @@ def test_r03_ui_config_modal_metadata_never_leaks_secrets_and_c05_results_includ
     serialized = json.dumps(summary)
     assert "SECRET-WRITTEN-APPROVAL" not in serialized
     assert "SECRET-DATA-APPROVAL" not in serialized
+    invalid = replace(modal_cfg, media_hosts=("https://example.invalid/path?sig=PRIVATE-FIXTURE",))
+    assert invalid.public_summary()["production_authorized"] is False
+    assert "PRIVATE-FIXTURE" not in json.dumps(invalid.public_summary())
 
     # 2. C05 results include source_row + export_counts cleanly
     admin_cfg = AdminRemoteConfig(

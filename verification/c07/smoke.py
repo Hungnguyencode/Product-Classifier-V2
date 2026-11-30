@@ -153,10 +153,10 @@ def export_cells(path):
         workbook.close()
 
 
-def cells_match(actual, expected):
-    if len(actual) != len(EXPORT_COLUMNS):
+def cells_match(actual, expected, columns=EXPORT_COLUMNS):
+    if len(actual) != len(columns):
         return False
-    for column, cell in zip(EXPORT_COLUMNS, actual):
+    for column, cell in zip(columns, actual):
         value = expected[column]
         if column == "confidence" and value != "":
             try:
@@ -169,7 +169,7 @@ def cells_match(actual, expected):
     return True
 
 
-def check_exports(files, buckets):
+def check_exports(files, buckets, *, columns=EXPORT_COLUMNS):
     names = {
         "personalized_csv": ("Personalized.csv", "personalized"), "fixed_csv": ("Fixed.csv", "fixed"),
         "failed_csv": ("Failed.csv", "failed"), "combined_csv": ("Combined.csv", "combined"),
@@ -182,9 +182,9 @@ def check_exports(files, buckets):
         path = files[key]
         cells = export_cells(path)
         expected = buckets[bucket]
-        if (path.name != filename or not cells or tuple(cells[0]) != EXPORT_COLUMNS
+        if (path.name != filename or not cells or tuple(cells[0]) != columns
                 or len(cells) != len(expected) + 1 or not all(
-                    cells_match(actual, row) for actual, row in zip(cells[1:], expected)
+                    cells_match(actual, row, columns) for actual, row in zip(cells[1:], expected)
                 )):
             raise ValueError(f"C07 export does not conserve verified data: {filename}")
         report[filename] = {"sha256": sha256(path.read_bytes()), "rows": len(expected)}

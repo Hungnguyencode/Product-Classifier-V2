@@ -216,7 +216,10 @@ def test_modal_bad_parent_checkpoint_does_not_run(modal_job):
     assert backend.status()["result"]["error_type"] == "ValueError"
 
 
-def test_modal_g5a_receipts_and_downloads(modal_job, tmp_path):
+@pytest.mark.parametrize("selected", [False, True])
+def test_modal_g5a_receipts_and_downloads(modal_job, tmp_path, selected):
+    from product_classifier.input_selection import select_products
+
     _, config, sdk = modal_job
     work = tmp_path / "ui"
     adapter = C05ProductionEngineAdapter(work / "c05_jobs", config)
@@ -229,17 +232,21 @@ def test_modal_g5a_receipts_and_downloads(modal_job, tmp_path):
     csv, xlsx = (write_input(tmp_path, kind, rows) for kind in ("csv", "xlsx"))
     admin, receipt = tmp_path / "admin.json", tmp_path / "first.json"
     admin.write_text(json.dumps(config.__dict__), encoding="utf-8")
-    job = adapter.start(rows, max_rows=2)
+    request = {"start_row": 2, "end_row": 4} if selected else None
+    if selected:
+        loaded = select_products(xlsx, request)
+        rows = loaded.rows
+    job = adapter.start(rows, max_rows=2, selection=loaded.selection if selected else None)
     sdk.complete("fc-1")
     assert adapter.status(job)["state"] == "INTERRUPTED"
-    reconcile(work, job, admin, receipt, csv, xlsx, None)
+    reconcile(work, job, admin, receipt, csv, xlsx, None, selection_request=request)
     reopened = C05ProductionEngineAdapter(adapter.jobs_root, config)
     reopened.resume(job)
     sdk.complete("fc-2")
     assert reopened.status(job)["state"] == "COMPLETED"
     downloads = tmp_path / "downloads"
     ProductionBackend(reopened.get_job_dir(job), config).export(downloads)
-    reconcile(work, job, admin, receipt, csv, xlsx, downloads)
+    reconcile(work, job, admin, receipt, csv, xlsx, downloads, selection_request=request)
 
 
 def test_modal_selection_snapshot_survives_restart(modal_job, tmp_path):

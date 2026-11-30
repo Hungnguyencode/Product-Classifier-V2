@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -89,11 +90,6 @@ def _is_loopback_netloc(host_header: str) -> bool:
     return (parsed.hostname or "").lower() in LOOPBACK_HOSTS
 
 
-def _is_loopback_origin(origin_header: str) -> bool:
-    parsed = urlparse(origin_header)
-    return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in LOOPBACK_HOSTS
-
-
 def _resolve_safe_subdir(root: Path, candidate: str) -> Path:
     """Resolve `candidate` and guarantee it stays strictly inside `root`."""
     resolved_root = Path(root).resolve()
@@ -118,11 +114,28 @@ def _build_export_counts(summary: ExportSummary | None) -> dict[str, int]:
 
 def _load_index_html() -> str:
     """Assemble the zero-CDN local desktop HTML shell from `ui_assets/`."""
-    assets_dir = Path(__file__).parent / "ui_assets"
+    assets_dir = files(__package__).joinpath("ui_assets")
     template = (assets_dir / "index.html").read_text(encoding="utf-8")
     styles = (assets_dir / "styles.css").read_text(encoding="utf-8")
     script = (assets_dir / "app.js").read_text(encoding="utf-8")
     return template.replace("/*__INLINE_STYLES__*/", styles).replace("/*__INLINE_SCRIPT__*/", script)
+
+
+def _result_source(row: dict[str, str]) -> dict[str, Any]:
+    designs = [url.strip() for url in row["designs"].split("|") if url.strip()]
+    thumbnail = row["thumbnail"].strip()
+    hosts = set()
+    for url in designs + ([thumbnail] if thumbnail else []):
+        try:
+            parsed = urlparse(url)
+            if parsed.scheme in ("http", "https") and parsed.hostname:
+                hosts.add(parsed.hostname)
+        except ValueError:
+            continue
+    return {
+        "source_row": {field: row[field] for field in ("provider", "title", "product_type", "size")},
+        "media": {"design_count": len(designs), "has_thumbnail": bool(thumbnail), "hosts": sorted(hosts)},
+    }
 
 
 @dataclass
@@ -247,7 +260,7 @@ def _demo_classify_row(idx: int, row: dict[str, str]) -> dict[str, Any]:
         return {
             "row_index": idx,
             "status": "failed",
-            "classification": "",
+            "classification": None,
             "needs_review": True,
             "confidence": "",
             "reason": "[DEMO SYNTHETIC] Simulated unreachable or missing media.",
@@ -332,6 +345,7 @@ class EngineManagedJob:
             "counts": safe_counts,
             "devices": self.status_snapshot.get("devices"),
             "setup_seconds": self.status_snapshot.get("setup_seconds"),
+            "artifact_elapsed_seconds": self.status_snapshot.get("artifact_elapsed_seconds"),
             "elapsed_seconds": self.elapsed_seconds(),
             "error_message": raw_error,
             "user_message_vi": humanize_error_vi(raw_error),
@@ -437,7 +451,7 @@ class LocalUIApp:
             idx = row["row_index"]
             item = dict(row, **source_trace(selection, idx))
             if 0 <= idx < len(job.loaded.rows):
-                item["source_row"] = dict(job.loaded.rows[idx])
+                item.update(_result_source(job.loaded.rows[idx]))
             enriched.append(item)
         return {"selection": selection, "results": enriched}
 
@@ -1039,11 +1053,15 @@ def create_server(
 
         def _validate_local_request(self) -> bool:
             host_hdr = self.headers.get("Host", "")
-            if host_hdr and not _is_loopback_netloc(host_hdr):
+            try:
+                valid_host = _is_loopback_netloc(host_hdr)
+            except ValueError:
+                valid_host = False
+            if not valid_host:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden Host header."})
                 return False
             origin_hdr = self.headers.get("Origin")
-            if origin_hdr is not None and not _is_loopback_origin(origin_hdr):
+            if origin_hdr is not None and origin_hdr.lower() != f"http://{host_hdr.lower()}":
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cross-origin requests are forbidden."})
                 return False
             return True
@@ -1121,7 +1139,7 @@ def create_server(
                         idx = row["row_index"]
                         item = dict(row, **source_trace(selection, idx))
                         if 0 <= idx < len(job.loaded.rows):
-                            item["source_row"] = dict(job.loaded.rows[idx])
+                            item.update(_result_source(job.loaded.rows[idx]))
                         results.append(item)
                 except KeyError:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown classification job."})
