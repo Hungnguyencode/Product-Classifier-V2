@@ -5,6 +5,7 @@ Unicode True
 Name "Product Classifier V2 ${VERSION}"
 OutFile "${SETUP}"
 InstallDir "$LOCALAPPDATA\Programs\ProductClassifierV2"
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ProductClassifierV2" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 VIProductVersion "${WINDOWS_VERSION}"
@@ -43,10 +44,6 @@ Function .onInit
         Abort
     ${EndIf}
     !insertmacro CheckAppStopped
-    ReadRegStr $2 HKCU "${ENTRY}" "InstallLocation"
-    ${If} $2 != ""
-        StrCpy $INSTDIR $2
-    ${EndIf}
 FunctionEnd
 
 Function un.onInit
@@ -87,13 +84,17 @@ Section "Install" SEC_APP
     Rename "$INSTDIR\app-next" "$INSTDIR\app"
     IfErrors restore_prior
     WriteUninstaller "$INSTDIR\Uninstall.exe"
+    SetOutPath "$INSTDIR\app"
     CreateShortcut "$DESKTOP\Product Classifier V2.lnk" "$INSTDIR\app\ProductClassifierV2.exe"
     CreateShortcut "$SMPROGRAMS\Product Classifier V2.lnk" "$INSTDIR\app\ProductClassifierV2.exe"
+    SetOutPath "$INSTDIR"
     WriteRegStr HKCU "${ENTRY}" "DisplayName" "Product Classifier V2"
+    WriteRegStr HKCU "${ENTRY}" "Publisher" "Product Classifier V2 contributors"
     WriteRegStr HKCU "${ENTRY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${ENTRY}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${ENTRY}" "DisplayIcon" "$INSTDIR\app\ProductClassifierV2.exe"
     WriteRegStr HKCU "${ENTRY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+    WriteRegStr HKCU "${ENTRY}" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
     WriteRegDWORD HKCU "${ENTRY}" "NoModify" 1
     WriteRegDWORD HKCU "${ENTRY}" "NoRepair" 1
     RMDir /r "$INSTDIR\app-backup"
@@ -101,6 +102,7 @@ Section "Install" SEC_APP
     restore_prior:
     Rename "$INSTDIR\app-backup" "$INSTDIR\app"
     install_failed:
+    RMDir /r "$INSTDIR\app-next"
     MessageBox MB_OK|MB_ICONSTOP "Installation failed. Close the application and check disk space and permissions." /SD IDOK
     SetErrorLevel 1
     Abort
@@ -110,7 +112,11 @@ SectionEnd
 Section "Uninstall"
     SetShellVarContext current
     SetOutPath "$LOCALAPPDATA"
-    IfFileExists "$INSTDIR\.pcv2-install" 0 uninstall_done
+    IfFileExists "$INSTDIR\.pcv2-install" owned_uninstall
+        MessageBox MB_OK|MB_ICONSTOP "Uninstall refused: target directory is not a Product Classifier V2 installation." /SD IDOK
+        SetErrorLevel 1
+        Abort
+    owned_uninstall:
     Delete "$DESKTOP\Product Classifier V2.lnk"
     Delete "$SMPROGRAMS\Product Classifier V2.lnk"
     RMDir /r "$INSTDIR\app"
@@ -120,5 +126,4 @@ Section "Uninstall"
     Delete "$INSTDIR\Uninstall.exe"
     Delete "$INSTDIR\.pcv2-install"
     RMDir "$INSTDIR"
-    uninstall_done:
 SectionEnd

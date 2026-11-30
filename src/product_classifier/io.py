@@ -345,8 +345,9 @@ def _write_xlsx_atomic(path: Path, rows: list[dict[str, Any]], *, columns=EXPORT
     ws.auto_filter.ref = ws.dimensions
     header_fill = PatternFill("solid", fgColor="0F766E")
     header_font = Font(bold=True, color="FFFFFF")
-    label_fills = {"PER": PatternFill("solid", fgColor="CCFBF1"),
+    label_fills = {"PER": PatternFill("solid", fgColor="DCFCE7"),
                    "FIX": PatternFill("solid", fgColor="DBEAFE")}
+    failed_fill = PatternFill("solid", fgColor="FEE2E2")
     widths = {"title": 38, "reason": 48, "errors": 44, "thumbnail": 32, "designs": 36,
               "source_data_row": 21, "source_sheet": 22, "classification": 19}
     for index, name in enumerate(columns, 1):
@@ -357,6 +358,9 @@ def _write_xlsx_atomic(path: Path, rows: list[dict[str, Any]], *, columns=EXPORT
     for index in range(2, ws.max_row + 1):
         for name in ("reason", "errors"):
             ws.cell(index, columns.index(name) + 1).alignment = wrap
+        status_cell = ws.cell(index, columns.index("status") + 1)
+        if status_cell.value == "failed":
+            status_cell.fill = failed_fill
         label = ws.cell(index, columns.index("classification") + 1)
         if label.value in label_fills:
             label.fill = label_fills[label.value]

@@ -43,6 +43,7 @@ from .io import (
     LoadedInput,
     ResultValidationError,
     export_results,
+    prepare_export_rows,
     read_products,
 )
 from .input_selection import inspect_table, select_products, validate_selection
@@ -461,10 +462,20 @@ class LocalUIApp:
         for path in self.work_dir.glob("demo_*/demo-result.json"):
             try:
                 snapshot = json.loads(path.read_bytes())
+                if not isinstance(snapshot, dict):
+                    continue
                 job_id = path.parent.name.removeprefix("demo_")
                 if not SAFE_JOB_ID_RE.fullmatch(job_id):
                     continue
-                suffix = Path(snapshot["filename"]).suffix.lower()
+                filename = snapshot["filename"]
+                if not isinstance(filename, str) or not filename or Path(filename).name != filename:
+                    continue
+                created_at = snapshot["created_at"]
+                elapsed = snapshot["elapsed_seconds"]
+                if (not isinstance(created_at, str) or isinstance(elapsed, bool)
+                        or not isinstance(elapsed, (int, float)) or elapsed < 0):
+                    continue
+                suffix = Path(filename).suffix.lower()
                 if suffix not in ALLOWED_UPLOAD_EXTS:
                     continue
                 source = path.parent / ("input" + suffix)
@@ -477,19 +488,21 @@ class LocalUIApp:
                     if loaded.selection != scope:
                         continue
                 results = snapshot["results"]
-                if loaded.input_sha256 != snapshot["input_sha256"] or len(results) != len(loaded.rows):
+                if (not isinstance(results, list) or loaded.input_sha256 != snapshot["input_sha256"]
+                        or len(results) != len(loaded.rows)):
                     continue
+                prepare_export_rows(loaded.rows, results)
                 exports = {k: path.parent / "exports" / name for k, name in EXPORT_KEY_TO_FILENAME.items()}
-                if any(not export.is_file() for export in exports.values()):
+                if any(not export.is_file() or export.stat().st_size == 0 for export in exports.values()):
                     continue
-                job = LocalDemoJob(job_id, snapshot["filename"], loaded, path.parent, state="COMPLETED",
-                                   created_at=snapshot["created_at"], processed=len(results), results=results,
-                                   saved_elapsed=snapshot["elapsed_seconds"])
+                job = LocalDemoJob(job_id, filename, loaded, path.parent, state="COMPLETED",
+                                   created_at=created_at, processed=len(results), results=results,
+                                   saved_elapsed=float(elapsed))
                 counts = job.counts()
                 job.export_summary = ExportSummary(exports, len(results), len(results), 0,
                                                    counts["PER"], counts["FIX"], counts["failed"], False)
                 self._demo_jobs[job_id] = job
-            except (OSError, TypeError, ValueError, KeyError):
+            except (OSError, TypeError, ValueError, KeyError, ResultValidationError):
                 continue
 
     def get_demo_results(self, job_id: str) -> dict[str, Any]:

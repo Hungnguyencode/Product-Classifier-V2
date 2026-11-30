@@ -32,17 +32,46 @@ def bind_local(app, preferred):
     raise RuntimeError("No local UI port available")
 
 
+def run_self_check():
+    """Verify frozen bundle assets, worker sources, openpyxl, and pinned Modal SDK offline."""
+    from importlib.metadata import version
+
+    import certifi
+    import modal
+    import openpyxl
+
+    from product_classifier.local_ui import INDEX_HTML
+    from product_classifier.modal_backend import SDK_VERSION
+    from product_classifier.production import WORKER_MODULES, _worker_files
+
+    assert '<html lang="vi">' in INDEX_HTML and 'id="view-dashboard"' in INDEX_HTML
+    worker_bundle = _worker_files()
+    expected = {f"product_classifier/{name}.py" for name in WORKER_MODULES} | {"c05_worker.py"}
+    assert set(worker_bundle) == expected and all(worker_bundle.values())
+    assert version("modal") == SDK_VERSION and hasattr(modal, "Function")
+    assert Path(certifi.where()).is_file()
+    assert openpyxl.__version__
+    if getattr(sys, "frozen", False):
+        assert (Path(sys._MEIPASS) / "app.ico").is_file()
+    return 0
+
+
 def desktop(root, data_dir, open_browser):
     config_path = data_dir / "config" / "admin.json"
-    config_path.parent.mkdir(exist_ok=True)
-    config = AdminRemoteConfig.load(config_path) if config_path.is_file() else AdminRemoteConfig()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config = AdminRemoteConfig()
+    if config_path.is_file():
+        try:
+            config = AdminRemoteConfig.load(config_path)
+        except (OSError, ValueError) as exc:
+            logging.warning("Invalid admin.json ignored (%s); falling back to Demo mode", type(exc).__name__)
     work = data_dir / "jobs"
     engine = build_c05_engine_if_authorized(config, work)
     app = LocalUIApp(work, admin_config=config, classification_engine=engine,
                      engine_poll_interval=config.poll_interval_seconds)
     port_path = data_dir / "port.txt"
     try:
-        preferred = int(port_path.read_text(encoding="ascii"))
+        preferred = int(port_path.read_text(encoding="ascii").strip())
     except (ValueError, FileNotFoundError):
         preferred = PORTS.start
     with bind_local(app, preferred) as server:
@@ -51,13 +80,16 @@ def desktop(root, data_dir, open_browser):
         root.title(TITLE)
         root.resizable(False, False)
         if getattr(sys, "frozen", False):
-            root.iconbitmap(str(Path(sys._MEIPASS) / "app.ico"))
+            ico = Path(sys._MEIPASS) / "app.ico"
+            if ico.is_file():
+                root.iconbitmap(str(ico))
         frame = ttk.Frame(root, padding=22)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=TITLE, font=("Segoe UI", 16, "bold")).pack(anchor="w")
         mode = "C05 đã cấu hình" if engine is not None else "Demo cục bộ"
         ttk.Label(frame, text=f"{mode}  ·  {url}").pack(anchor="w", pady=(8, 16))
-        ttk.Button(frame, text="Mở giao diện", command=lambda: webbrowser.open(url)).pack(side="left", padx=(0, 12))
+        ttk.Button(frame, text="Mở giao diện", command=lambda: webbrowser.open(url)).pack(side="left", padx=(0, 10))
+        ttk.Button(frame, text="Thư mục dữ liệu", command=lambda: os.startfile(str(data_dir))).pack(side="left", padx=(0, 10))
 
         def close():
             if any(job["state"] == "RUNNING" for job in app.list_demo_jobs()):
@@ -79,13 +111,21 @@ def desktop(root, data_dir, open_browser):
             root.mainloop()
         finally:
             server.shutdown()
-            worker.join()
+            worker.join(timeout=5)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-browser", action="store_true", help="Start the desktop host without opening a browser")
+    parser.add_argument("--data-dir", type=Path, default=None, help="Override writable runtime data directory")
+    parser.add_argument("--self-check", action="store_true", help="Run offline frozen bundle integrity check and exit")
     args = parser.parse_args()
+    if args.self_check:
+        try:
+            return run_self_check()
+        except Exception as exc:
+            sys.stderr.write(f"Self-check failed ({type(exc).__name__}): {exc}\n")
+            return 1
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
     kernel.CreateMutexW.restype = wintypes.HANDLE
@@ -103,7 +143,7 @@ def main():
             if not args.no_browser:
                 messagebox.showinfo(TITLE, "Ứng dụng đang chạy. Dùng cửa sổ Product Classifier V2 hiện có.")
             return 2
-        data = Path(os.environ["LOCALAPPDATA"]) / "ProductClassifierV2"
+        data = args.data_dir if args.data_dir is not None else Path(os.environ["LOCALAPPDATA"]) / "ProductClassifierV2"
         data.mkdir(parents=True, exist_ok=True)
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                             handlers=[RotatingFileHandler(data / "desktop.log", maxBytes=256_000,
