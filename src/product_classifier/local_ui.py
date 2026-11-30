@@ -308,6 +308,14 @@ class EngineManagedJob:
     error_message: str | None = None
     active: bool = False
 
+    def observe(self, snapshot: dict[str, Any]) -> None:
+        if snapshot.get("processed") is None and self.status_snapshot.get("processed") is not None:
+            previous = self.status_snapshot
+            snapshot = dict(snapshot, **{key: previous.get(key) for key in (
+                "processed", "pending", "counts", "artifact_elapsed_seconds", "attempt_elapsed_seconds", "setup_seconds",
+            )}, verified_attempt=previous.get("verified_attempt", previous.get("attempt")))
+        self.status_snapshot = snapshot
+
     def elapsed_seconds(self) -> float:
         snap_elapsed = self.status_snapshot.get("elapsed_seconds")
         if isinstance(snap_elapsed, (int, float)) and not isinstance(snap_elapsed, bool):
@@ -346,6 +354,9 @@ class EngineManagedJob:
             "devices": self.status_snapshot.get("devices"),
             "setup_seconds": self.status_snapshot.get("setup_seconds"),
             "artifact_elapsed_seconds": self.status_snapshot.get("artifact_elapsed_seconds"),
+            "attempt_elapsed_seconds": self.status_snapshot.get("attempt_elapsed_seconds"),
+            "verified_attempt": self.status_snapshot.get("verified_attempt", self.status_snapshot.get("attempt"))
+            if self.status_snapshot.get("processed") is not None else None,
             "elapsed_seconds": self.elapsed_seconds(),
             "error_message": raw_error,
             "user_message_vi": humanize_error_vi(raw_error),
@@ -765,6 +776,8 @@ class LocalUIApp:
                 raise ResultValidationError(
                     f"Only INTERRUPTED/PARTIAL jobs can be resumed (current state: {cur_state})."
                 )
+            previous = managed.status_snapshot
+            managed.observe(dict(previous, state="STARTING", remote_state="SUBMITTING", processed=None))
             managed.active = True
             managed.finished_at = None
             managed.error_message = None
@@ -772,7 +785,17 @@ class LocalUIApp:
         try:
             self._classification_engine.resume(managed.engine_job_id, max_rows=max_rows)
         except Exception:
+            snap = None
+            if hasattr(self._classification_engine, "local_status"):
+                try:
+                    snap = self._classification_engine.local_status(managed.engine_job_id)
+                except Exception:
+                    pass
             with self._lock:
+                if snap is not None and snap.get("state") == "INTERRUPTED" and snap.get("attempt") == previous.get("attempt"):
+                    managed.status_snapshot = previous
+                else:
+                    managed.observe(dict(snap or previous, state="UNKNOWN", remote_state="UNKNOWN", processed=None))
                 managed.active = False
             raise
 
@@ -801,14 +824,14 @@ class LocalUIApp:
 
                 if state in ("STARTING", "RUNNING"):
                     with self._lock:
-                        managed.status_snapshot = snap
+                        managed.observe(snap)
                     time.sleep(self.engine_poll_interval)
                     continue
 
                 if state == "UNKNOWN":
                     # Stop honestly without fabricating progress or auto-resubmitting
                     with self._lock:
-                        managed.status_snapshot = snap
+                        managed.observe(snap)
                     break
 
                 if state == "INTERRUPTED":
@@ -856,10 +879,13 @@ class LocalUIApp:
 
                 # FAILED or unknown terminal state
                 with self._lock:
-                    managed.status_snapshot = snap
+                    managed.observe(snap)
                 break
         except Exception as exc:
             with self._lock:
+                snap = managed.status_snapshot
+                if snap.get("state") in ("STARTING", "RUNNING"):
+                    managed.observe(dict(snap, state="UNKNOWN", remote_state="UNKNOWN", processed=None))
                 managed.error_message = str(exc)
         finally:
             with self._lock:

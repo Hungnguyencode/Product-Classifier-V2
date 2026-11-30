@@ -686,6 +686,14 @@ def test_a04_restart_recovery_partial_resume_and_completed_exports(tmp_path: Pat
     srv2 = create_server(app2, host="127.0.0.1", port=0)
     url2 = f"http://127.0.0.1:{srv2.server_address[1]}"
     threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    allow_poll = threading.Event()
+    run_lifecycle = app2._run_engine_lifecycle
+
+    def delayed_lifecycle(*args):
+        if allow_poll.wait(timeout=10):
+            run_lifecycle(*args)
+
+    monkeypatch.setattr(app2, "_run_engine_lifecycle", delayed_lifecycle)
     try:
         # Startup recovery must NOT call Kaggle CLI
         assert len(cli.calls) == calls_before_restart
@@ -709,6 +717,12 @@ def test_a04_restart_recovery_partial_resume_and_completed_exports(tmp_path: Pat
         # Resume recovered partial job -> COMPLETED (4/4)
         status, resumed = _post_json(f"{url2}/api/engine/resume/{job_id}", {})
         assert status == 200
+        assert resumed["state"] == "STARTING"
+        assert resumed["remote_state"] == "SUBMITTING"
+        assert (resumed["processed"], resumed["verified_attempt"]) == (2, 1)
+        assert resumed["artifact_elapsed_seconds"] == rec["artifact_elapsed_seconds"]
+        assert _post_json(f"{url2}/api/engine/resume/{job_id}", {})[0] == 409
+        allow_poll.set()
 
         snap2 = resumed
         for _ in range(150):
@@ -718,9 +732,13 @@ def test_a04_restart_recovery_partial_resume_and_completed_exports(tmp_path: Pat
             time.sleep(0.02)
         assert snap2["state"] == "COMPLETED"
         assert snap2["processed"] == 4
+        assert snap2["attempt_elapsed_seconds"] == pytest.approx(
+            snap2["artifact_elapsed_seconds"] - rec["artifact_elapsed_seconds"]
+        )
         assert snap2["counts"] == {"PER": 1, "FIX": 2, "failed": 1}
         assert cli.model_configs == [(0,), (0,)]
     finally:
+        allow_poll.set()
         srv2.shutdown()
         srv2.server_close()
 
@@ -737,6 +755,7 @@ def test_a04_restart_recovery_partial_resume_and_completed_exports(tmp_path: Pat
         assert rec3["state"] == "COMPLETED"
         assert rec3["export_ready"] is True
         assert rec3["is_partial_export"] is False
+        assert rec3["attempt_elapsed_seconds"] == snap2["attempt_elapsed_seconds"]
 
         with urllib.request.urlopen(f"{url3}/api/export/v2_engine/{job_id}/combined_csv", timeout=5) as resp:
             full_rows = list(csv.DictReader(resp.read().decode("utf-8-sig").splitlines(), delimiter=";"))
@@ -1068,7 +1087,7 @@ def test_a06_vietnamese_error_guidance_and_responsive_status_ui(tmp_path: Path) 
         assert "adminDiagLog" in html
         assert "Chưa có số dòng xác minh" in html
         assert 'statusText.textContent = data.user_message_vi || data.error ||' in html
-        assert 'statusText.textContent = err.user_message_vi || err.error ||' in html
+        assert 'showToast(err.user_message_vi || err.error ||' in html
         assert "raw_error:" not in html
         assert 'action: "start_engine", status: resp.status' in html
 

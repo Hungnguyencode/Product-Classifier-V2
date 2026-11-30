@@ -229,6 +229,15 @@
     return `${mins}p ${rem}s`;
   }
 
+  function jobDuration(job) {
+    const isDemo = job.mode === "demo" || job.is_demo;
+    const seconds = isDemo ? job.elapsed_seconds : job.attempt_elapsed_seconds;
+    const attempt = job.verified_attempt;
+    const label = isDemo ? "Thời gian Demo" :
+      `Thời gian lượt${attempt != null ? ` #${attempt}` : ""} đã xác minh`;
+    return { label, value: typeof seconds === "number" ? formatDuration(seconds) : "—" };
+  }
+
   function formatProviderLabel(job) {
     if (!job) return "—";
     if (job.mode === "demo" || job.is_demo) return "Giả lập cục bộ (Demo)";
@@ -513,14 +522,14 @@
         </div>
         <div style="font-size:0.81rem;margin-bottom:6px;display:flex;justify-content:space-between;">
           <span>${escapeHtml(progText)}</span>
-          <span style="color:var(--text-muted);">${escapeHtml(formatDuration(vj.elapsed_seconds))}</span>
+          <span style="color:var(--text-muted);">${escapeHtml(jobDuration(vj).label)}: ${escapeHtml(jobDuration(vj).value)}</span>
         </div>
         <div class="progress-track" style="margin-bottom:14px;">
           <div class="progress-fill ${isIndeterminate ? "indeterminate" : ""}" style="width:${pct}%;"></div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="processing">Xem tiến trình</button>
-          ${vj.state === "INTERRUPTED" ? `<button type="button" class="btn btn-warn btn-sm" data-resume-job="${escapeHtml(vj.job_id)}">Tiếp tục phiên</button>` : ""}
+          ${vj.state === "INTERRUPTED" ? `<button type="button" class="btn btn-warn btn-sm" data-resume-job="${escapeHtml(vj.job_id)}" ${state.submitting ? "disabled" : ""}>Tiếp tục phiên</button>` : ""}
           ${["COMPLETED", "INTERRUPTED"].includes(vj.state) ? `<button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="results">Kết quả chi tiết</button>` : ""}
           ${vj.export_ready ? `<button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="exports">Xuất 5 tệp</button>` : ""}
         </div>`;
@@ -948,7 +957,7 @@
     }
   }
 
-  function startPollingViewedJob() {
+  function startPollingViewedJob(minAttempt = null) {
     stopPolling();
     const { mode, jobId } = state.viewedJob;
     if (!mode || !jobId) return;
@@ -969,7 +978,9 @@
         if (!resp.ok) return;
         const snap = await resp.json();
         if (state.pollTimer !== timer || state.viewedJob.jobId !== jobId || state.viewedJob.mode !== mode) return;
-        state.viewedJob.data = snap;
+        if (snap.state === "INTERRUPTED" && minAttempt != null && snap.attempt < minAttempt) return;
+        if (mode === "v2_engine") updateEngineSnapshot(snap);
+        else state.viewedJob.data = snap;
         renderProcessing();
         if (["COMPLETED", "FAILED", "INTERRUPTED", "UNKNOWN", "CANCELLED"].includes(snap.state)) {
           stopPolling();
@@ -1055,9 +1066,10 @@
 
     // Metrics
     $("mState").innerHTML = formatStateHtml(job.state, job.remote_state);
-    const measured = isDemo ? job.elapsed_seconds : job.artifact_elapsed_seconds;
-    $("mElapsedLabel").textContent = isDemo ? "Thời gian Demo" : "Thời gian lượt đã xác minh";
-    $("mElapsed").textContent = typeof measured === "number" ? formatDuration(measured) : "—";
+    const duration = jobDuration(job);
+    $("mElapsedLabel").textContent = duration.label;
+    $("mElapsed").textContent = duration.value;
+    $("mElapsed").title = isDemo ? "" : "Tổng thời gian toàn phiên không được ghi nhận.";
     const counts = job.counts || {};
     $("mPer").textContent = counts.PER == null ? "—" : String(counts.PER);
     $("mFix").textContent = counts.FIX == null ? "—" : String(counts.FIX);
@@ -1069,6 +1081,8 @@
       statusText.textContent = isDemo
         ? `Hoàn tất Chế độ thử nghiệm trong ${formatDuration(job.elapsed_seconds)} (kết quả giả lập).`
         : `Phiên phân loại AI thật đã hoàn tất với ${job.processed}/${job.row_count} sản phẩm được xác minh.`;
+    } else if (state.submitting && st === "INTERRUPTED") {
+      statusText.textContent = "Đang gửi yêu cầu tiếp tục. Tiến độ hiện tại lấy từ checkpoint đã xác minh.";
     } else if (st === "INTERRUPTED") {
       statusText.textContent = `Phiên tạm dừng sạch ở checkpoint ${job.processed}/${job.row_count}. Có thể tải kết quả một phần hoặc nhấn Tiếp tục phiên.`;
     } else if (st === "UNKNOWN") {
@@ -1111,7 +1125,9 @@
       <dt>Lượt chạy</dt><dd>${job.attempt != null ? `Lượt #${escapeHtml(job.attempt)}` : "1"}</dd>
       <dt>Thiết bị GPU</dt><dd>${isDemo ? "CPU cục bộ (Giả lập)" : escapeHtml(devicesStr)}</dd>
       <dt>Tham chiếu từ xa</dt><dd class="mono">${escapeHtml(job.remote_ref || "—")}</dd>
-      <dt>Thời gian setup</dt><dd>${job.setup_seconds != null ? escapeHtml(formatDuration(job.setup_seconds)) : "Chưa có dữ liệu"}</dd>
+      <dt>Setup tích lũy đã xác minh</dt><dd>${job.setup_seconds != null ? escapeHtml(formatDuration(job.setup_seconds)) : "Chưa có dữ liệu"}</dd>
+      ${isDemo ? "" : `<dt>Thời gian worker tích lũy</dt><dd>${job.artifact_elapsed_seconds != null ? escapeHtml(formatDuration(job.artifact_elapsed_seconds)) : "Chưa có dữ liệu"}</dd>`}
+      ${isDemo ? "" : "<dt>Tổng thời gian toàn phiên</dt><dd>Không được ghi nhận</dd>"}
     `;
 
     const sel = job.selection;
@@ -1138,11 +1154,25 @@
     }
   }
 
+  function updateEngineSnapshot(snap) {
+    state.viewedJob.data = snap;
+    state.engineJobs = state.engineJobs.map(job => job.job_id === snap.job_id ? snap : job);
+    if (state.view === "dashboard") renderDashboard();
+    if (state.view === "history") renderHistory();
+    if (state.view === "exports") renderExportCenter();
+  }
+
   async function handleResumeEngineJob(jobId) {
-    if (!jobId || state.submitting) return;
+    const previous = state.engineJobs.find(job => job.job_id === jobId);
+    if (!previous || previous.state !== "INTERRUPTED" || state.submitting) return;
+    stopPolling();
+    ++resultRevision;
     state.submitting = true;
-    renderProcessing();
-    const statusText = $("statusText");
+    state.viewedJob.mode = "v2_engine";
+    state.viewedJob.jobId = jobId;
+    state.viewedJob.data = previous;
+    state.viewedJob.results = null;
+    switchView("processing");
     try {
       const resp = await fetch(`/api/engine/resume/${encodeURIComponent(jobId)}`, {
         method: "POST",
@@ -1151,21 +1181,27 @@
       });
       const err = await resp.json();
       if (!resp.ok) {
-        statusText.textContent = err.user_message_vi || err.error || "Không thể tiếp tục phiên.";
         updateAdminDiag({ action: "resume_engine", job_id: jobId, status: resp.status });
-        showToast(statusText.textContent, "fail");
+        showToast(err.user_message_vi || err.error || "Không thể tiếp tục phiên.", "fail");
+        if (state.viewedJob.jobId === jobId) {
+          updateEngineSnapshot({ ...previous, state: "UNKNOWN", remote_state: "UNKNOWN" });
+          startPollingViewedJob();
+        }
         return;
       }
-      state.viewedJob.mode = "v2_engine";
-      state.viewedJob.jobId = err.job_id;
-      state.viewedJob.data = err;
-      state.viewedJob.results = null;
+      if (state.viewedJob.jobId !== jobId || state.viewedJob.mode !== "v2_engine") return;
+      const snap = err.state === "INTERRUPTED" && err.attempt === previous.attempt
+        ? { ...err, state: "STARTING", remote_state: null }
+        : err;
+      updateEngineSnapshot(snap);
       showToast(`Đã tiếp tục phiên ${jobId} từ checkpoint đã xác minh.`, "");
-      await refreshJobs();
-      switchView("processing");
-      startPollingViewedJob();
+      startPollingViewedJob(previous.attempt == null ? null : previous.attempt + 1);
     } catch (_) {
-      showToast("Lỗi kết nối khi tiếp tục phiên.", "fail");
+      if (state.viewedJob.jobId === jobId) {
+        updateEngineSnapshot({ ...previous, state: "UNKNOWN", remote_state: "UNKNOWN" });
+        startPollingViewedJob();
+      }
+      showToast("Chưa xác nhận được yêu cầu tiếp tục. Hãy theo dõi phiên hiện có.", "fail");
     } finally {
       state.submitting = false;
       renderProcessing();
@@ -1238,7 +1274,7 @@
           <td>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(j.mode)}:${escapeHtml(j.job_id)}" data-target-view="processing">${canMonitor ? "Theo dõi" : "Mở lại"}</button>
-              ${canResume ? `<button type="button" class="btn btn-primary btn-sm" data-resume-job="${escapeHtml(j.job_id)}">Tiếp tục</button>` : ""}
+              ${canResume ? `<button type="button" class="btn btn-primary btn-sm" data-resume-job="${escapeHtml(j.job_id)}" ${state.submitting ? "disabled" : ""}>Tiếp tục</button>` : ""}
               ${canResults ? `<button type="button" class="btn btn-ghost btn-sm" data-open-job="${escapeHtml(j.mode)}:${escapeHtml(j.job_id)}" data-target-view="results">Kết quả</button>` : ""}
               ${j.export_ready ? `<button type="button" class="btn btn-ghost btn-sm" data-open-job="${escapeHtml(j.mode)}:${escapeHtml(j.job_id)}" data-target-view="exports">Xuất</button>` : ""}
             </div>

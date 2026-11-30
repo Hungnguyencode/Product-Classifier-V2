@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -304,6 +305,7 @@ def _format_c05_status(
     job_id: str,
     snap: dict[str, Any],
     *,
+    backend: ProductionBackend,
     devices: list[int],
     elapsed_seconds: float,
 ) -> dict[str, Any]:
@@ -325,6 +327,21 @@ def _format_c05_status(
 
     result = snap.get("result")
     has_result = isinstance(result, dict)
+    artifact_elapsed = result.get("elapsed_seconds") if has_result else None
+    attempt_elapsed = None
+    if type(artifact_elapsed) in (int, float) and math.isfinite(artifact_elapsed) and artifact_elapsed >= 0:
+        parent = snap.get("resume_from")
+        if parent is None and snap.get("attempt") == 1:
+            attempt_elapsed = artifact_elapsed
+        elif parent is not None:
+            try:
+                with zipfile.ZipFile(backend._parent_archive(parent)) as archive:
+                    prior_elapsed = json.loads(archive.read("summary.json"))["elapsed_seconds"]
+                if (type(prior_elapsed) in (int, float) and math.isfinite(prior_elapsed)
+                        and 0 <= prior_elapsed <= artifact_elapsed):
+                    attempt_elapsed = artifact_elapsed - prior_elapsed
+            except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+                pass  # Without a verified parent, only the published cumulative duration is known.
     counts = (
         result.get("counts")
         if has_result and isinstance(result.get("counts"), dict)
@@ -354,7 +371,8 @@ def _format_c05_status(
         "counts": counts,
         "devices": snap.get("qwen_devices") or devices,
         "setup_seconds": result.get("setup_seconds") if has_result else None,
-        "artifact_elapsed_seconds": result.get("elapsed_seconds") if has_result else None,
+        "artifact_elapsed_seconds": artifact_elapsed,
+        "attempt_elapsed_seconds": attempt_elapsed,
         "elapsed_seconds": elapsed_seconds,
         "error": error_msg,
         "created_at": snap.get("created_at"),
@@ -469,6 +487,7 @@ class C05ProductionEngineAdapter:
             status_dict = _format_c05_status(
                 jid,
                 snap,
+                backend=backend,
                 devices=list(self.production_config.qwen_devices),
                 elapsed_seconds=0.0,
             )
@@ -496,6 +515,7 @@ class C05ProductionEngineAdapter:
         return _format_c05_status(
             job_id,
             snap,
+            backend=backend,
             devices=list(self.production_config.qwen_devices),
             elapsed_seconds=elapsed,
         )
@@ -575,6 +595,7 @@ class C05ProductionEngineAdapter:
         return _format_c05_status(
             job_id,
             snap,
+            backend=backend,
             devices=list(self.production_config.qwen_devices),
             elapsed_seconds=elapsed,
         )
