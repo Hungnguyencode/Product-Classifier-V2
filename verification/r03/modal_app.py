@@ -2,11 +2,13 @@
 
 import json
 import os
+from hmac import compare_digest
 from pathlib import Path
 
 import modal
 
 from product_classifier.modal_backend import EXECUTION_LIMIT, STARTUP_LIMIT
+from product_classifier.modal_connection import scope_sha
 from product_classifier.modal_response import validate_json_values
 from product_classifier.modal_worker import PREFLIGHT_KEYS, execute, run_preflight
 from product_classifier.production import ProductionConfig
@@ -32,11 +34,26 @@ image = (modal.Image.debian_slim(python_version="3.13.16")
                "PC_MODAL_APP": NAME, "PC_MODAL_ENVIRONMENT": ENVIRONMENT})
          .add_local_python_source("product_classifier", copy=True))
 
+scope = modal.Secret.from_name(f"{NAME}-scope", environment_name=ENVIRONMENT)
+
+
+@app.function(image=image, timeout=20, retries=0, max_containers=1, secrets=[scope])
+def check_connection_scope(expected_sha256):
+    """Read-only CPU check; return no Secret contents and mount no customer data."""
+    try:
+        cfg = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
+        return (cfg.provider == "modal" and cfg.is_authorized()
+                and (cfg.modal_app, cfg.modal_environment) == (NAME, ENVIRONMENT)
+                and type(expected_sha256) is str and len(expected_sha256) == 64
+                and compare_digest(scope_sha(cfg), expected_sha256))
+    except (KeyError, TypeError, ValueError):
+        return False
+
 
 @app.function(image=image, gpu="T4", cpu=2.0, memory=8192, min_containers=0, max_containers=1,
               buffer_containers=0, scaledown_window=10, retries=0, timeout=EXECUTION_LIMIT,
               startup_timeout=STARTUP_LIMIT, volumes={JOB_ROOT.as_posix(): jobs, CACHE.as_posix(): cache},
-              secrets=[modal.Secret.from_name(f"{NAME}-scope", environment_name=ENVIRONMENT)])
+              secrets=[scope])
 def run_gpu(key):
     os.umask(0o077)
     if key in PREFLIGHT_KEYS:

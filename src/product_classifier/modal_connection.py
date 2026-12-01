@@ -1,0 +1,192 @@
+"""Administrator-provisioned Modal profiles and explicitly authenticated sessions."""
+
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from importlib.metadata import version
+from pathlib import Path
+
+from .modal_backend import ModalTransport, SDK_VERSION, SCOPE_FUNCTION
+from .production import ProductionConfig
+from .remote_artifacts import json_bytes, sha256
+
+
+PROFILE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
+OFFICIAL_API = "https://api.modal.com,https://api.modal2.com"
+
+
+class ConnectionError(RuntimeError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _json_object(path):
+    def object_pairs(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate JSON key")
+        return obj
+
+    value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=object_pairs)
+    if not isinstance(value, dict):
+        raise ValueError("Expected JSON object")
+    return value
+
+
+def scope_sha(config):
+    return sha256(json_bytes(asdict(config)))
+
+
+@dataclass(frozen=True)
+class Profile:
+    id: str
+    workspace: str
+    expires_at: datetime
+    config: ProductionConfig = field(repr=False)
+
+    def public(self):
+        return {"profile_id": self.id, "expected_workspace": self.workspace,
+                "app": self.config.modal_app, "environment": self.config.modal_environment,
+                "expires_at": self.expires_at.isoformat()}
+
+
+class ModalProfiles:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+
+    def profiles(self):
+        path = self.directory / "modal-profiles.json"
+        try:
+            if not path.exists():
+                return {}
+            result = {}
+            for key, raw in _json_object(path).items():
+                if (not PROFILE_ID.fullmatch(key) or raw.keys() != {"workspace", "scope", "expires_at"}
+                        or not PROFILE_ID.fullmatch(raw["workspace"])):
+                    raise ValueError("Invalid profile")
+                config = ProductionConfig(**raw["scope"])
+                expires = datetime.fromisoformat(raw["expires_at"])
+                if config.provider != "modal" or not config.is_authorized() or expires.tzinfo is None:
+                    raise ValueError("Unapproved profile")
+                result[key] = Profile(key, raw["workspace"], expires, config)
+            return result
+        except (OSError, AttributeError, KeyError, TypeError, ValueError):
+            raise ConnectionError("INVALID_PROFILE_CONFIG") from None
+
+    def credentials(self, profile):
+        try:
+            raw = _json_object(self.directory / "modal-credentials" / f"{profile.id}.json")
+        except FileNotFoundError:
+            raise ConnectionError("MISSING_CREDENTIALS") from None
+        except (OSError, TypeError, ValueError):
+            raise ConnectionError("INVALID_CREDENTIALS") from None
+        if (raw.keys() != {"token_id", "token_secret"}
+                or not all(type(x) is str and x and not any(c.isspace() for c in x) for x in raw.values())):
+            raise ConnectionError("INVALID_CREDENTIALS")
+        return raw["token_id"], raw["token_secret"]
+
+
+def lookup_workspace(client):
+    # SDK 1.6.4 Workspace.name uses `username`, not `workspace_name`.
+    from google.protobuf.empty_pb2 import Empty
+    from modal._utils.async_utils import synchronize_api
+
+    async def lookup(bound_client):
+        response = await bound_client._stub.WorkspaceNameLookup(Empty(), timeout=10)
+        return response.workspace_name
+
+    return synchronize_api(lookup)(client)
+
+
+def lookup_deployment(client, app, environment):
+    from modal._utils.async_utils import synchronize_api
+    from modal_proto import api_pb2
+
+    async def lookup(bound_client, name, env):
+        stub = bound_client._stub
+        response = await stub.AppGetByDeploymentName(
+            api_pb2.AppGetByDeploymentNameRequest(name=name, environment_name=env), timeout=10)
+        if (not response.app_id or response.environment_name != env
+                or response.lifecycle.app_state != api_pb2.APP_STATE_DEPLOYED):
+            raise ValueError("Wrong deployment environment")
+        history = await stub.AppDeploymentHistory(api_pb2.AppDeploymentHistoryRequest(app_id=response.app_id), timeout=10)
+        if history.production_app_version < 1:
+            raise ValueError("No production app version")
+        return response.app_id, history.production_app_version
+
+    return synchronize_api(lookup)(client, app, environment)
+
+
+def connect(profile, credentials, *, sdk=None, workspace_lookup=lookup_workspace, deployment_lookup=lookup_deployment):
+    if profile.expires_at <= datetime.now(timezone.utc):
+        raise ConnectionError("APPROVAL_EXPIRED")
+    if sdk is None:
+        import modal as sdk
+        from modal.config import config as sdk_config
+
+        if version("modal") != SDK_VERSION or sdk_config["server_url"] != OFFICIAL_API:
+            raise ConnectionError("UNSUPPORTED_SDK_CONFIG")
+
+    client = None
+    try:
+        try:
+            client = sdk.Client.from_credentials(*credentials)
+            workspace = workspace_lookup(client)
+        except Exception:
+            raise ConnectionError("AUTHENTICATION_FAILED") from None
+        if workspace != profile.workspace:
+            raise ConnectionError("WORKSPACE_MISMATCH")
+        cfg = profile.config
+        transport = ModalTransport(cfg.modal_app, cfg.modal_environment, sdk=sdk, client=client)
+        try:
+            identity = deployment_lookup(client, cfg.modal_app, cfg.modal_environment)
+            resources = transport.resources()
+            probe = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION, environment_name=cfg.modal_environment,
+                                           client=client, version=identity[1])
+            for handle in (*resources, probe):
+                handle.hydrate()
+            transport.binding = {"workspace": workspace, **transport.deployment,
+                                 "app_id": identity[0], "deployment_version": identity[1],
+                                 **{key: handle.object_id for handle, key in zip(
+                                     resources, ("function_id", "volume_id", "dict_id"))},
+                                 "scope_function_id": probe.object_id, "scope_sha256": scope_sha(cfg)}
+        except Exception:
+            raise ConnectionError("DEPLOYMENT_UNAVAILABLE") from None
+
+        def check():
+            if profile.expires_at <= datetime.now(timezone.utc):
+                raise ConnectionError("APPROVAL_EXPIRED")
+            try:
+                if workspace_lookup(client) != workspace:
+                    raise ConnectionError("WORKSPACE_MISMATCH")
+                if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
+                    raise ConnectionError("DEPLOYMENT_CHANGED")
+                transport.resources()
+                current = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION, environment_name=cfg.modal_environment,
+                                                 client=client, version=identity[1])
+                current.hydrate()
+                if current.object_id != transport.binding["scope_function_id"]:
+                    raise ConnectionError("DEPLOYMENT_CHANGED")
+                if current.remote(transport.binding["scope_sha256"]) is not True:
+                    raise ConnectionError("SCOPE_MISMATCH")
+            except ConnectionError:
+                raise
+            except Exception:
+                raise ConnectionError("CONNECTION_CHECK_FAILED") from None
+
+        transport.check = check
+        check()
+        return transport
+    except BaseException:
+        if client is not None:
+            close_client(client)
+        raise
+
+
+def close_client(client):
+    try:
+        client.close()
+    except Exception:
+        pass  # A discarded client is never cached or reused.

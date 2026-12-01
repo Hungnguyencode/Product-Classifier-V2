@@ -15,6 +15,7 @@ PROCESSING_LIMIT = 300
 TARGET = "modal"
 FUNCTION = "run_gpu"
 CONTROL_LIMIT = 8192
+SCOPE_FUNCTION = "check_connection_scope"
 
 
 def attempt_key(job):
@@ -45,9 +46,12 @@ def receipt_matches(job, receipt):
 
 
 class ModalTransport:
-    def __init__(self, app, environment, *, sdk=None):
+    def __init__(self, app, environment, *, sdk=None, client=None, binding=None, check=None):
         self.deployment = {"app": app, "environment": environment}
         self._sdk = sdk
+        self.client = client
+        self.binding = binding
+        self.check = check
 
     @property
     def sdk(self):
@@ -62,9 +66,25 @@ class ModalTransport:
 
     def resources(self):
         app, env = self.deployment["app"], self.deployment["environment"]
-        return (self.sdk.Function.from_name(app, FUNCTION, environment_name=env),
-                self.sdk.Volume.from_name(f"{app}-jobs", environment_name=env),
-                self.sdk.Dict.from_name(f"{app}-attempts", environment_name=env))
+        sdk = self.sdk
+        self.require_client()
+        kwargs = {"environment_name": env}
+        if self.client is not None:
+            kwargs["client"] = self.client
+        function_args = {"version": self.binding["deployment_version"]} if self.binding else {}
+        resources = (sdk.Function.from_name(app, FUNCTION, **kwargs, **function_args),
+                     sdk.Volume.from_name(f"{app}-jobs", **kwargs),
+                     sdk.Dict.from_name(f"{app}-attempts", **kwargs))
+        if self.binding:
+            for handle, field in zip(resources, ("function_id", "volume_id", "dict_id")):
+                handle.hydrate()
+                if handle.object_id != self.binding[field]:
+                    raise RemoteError("Modal deployment or storage changed")
+        return resources
+
+    def require_client(self):
+        if self.client is None:
+            raise RemoteError("An explicitly verified Modal connection is required")
 
     def submit_attempt(self, job, data, checkpoint):
         try:
@@ -113,7 +133,8 @@ class ModalTransport:
                     return dict(current, state=state)
             if call_id:
                 try:
-                    self.sdk.FunctionCall.from_id(call_id).get(timeout=0)
+                    kwargs = {"client": self.client} if self.client is not None else {}
+                    self.sdk.FunctionCall.from_id(call_id, **kwargs).get(timeout=0)
                 except self.sdk.exception.FunctionTimeoutError:
                     return dict(current, state="FAILED")
                 except (TimeoutError, self.sdk.exception.TimeoutError):

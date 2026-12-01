@@ -123,6 +123,7 @@ def modal_job(tmp_path, monkeypatch):
                               provider="modal", modal_app="pilot-v1", modal_environment="main")
     sdk = FakeModal(tmp_path, monkeypatch, config)
     monkeypatch.setattr(ModalTransport, "sdk", property(lambda self: sdk))
+    monkeypatch.setattr(ModalTransport, "require_client", lambda self: None)
     adapter = C05ProductionEngineAdapter(tmp_path / "jobs", config,
                                          cli=lambda *a: pytest.fail("Called Kaggle with Modal selected"))
     return adapter, config, sdk
@@ -247,6 +248,11 @@ def test_modal_g5a_receipts_and_downloads(modal_job, tmp_path, selected):
     downloads = tmp_path / "downloads"
     ProductionBackend(reopened.get_job_dir(job), config).export(downloads)
     reconcile(work, job, admin, receipt, csv, xlsx, downloads, selection_request=request)
+    from product_classifier.ui_backend import build_managed_modal_engine
+
+    disconnected = build_managed_modal_engine(work, tmp_path / "managed-config")
+    assert disconnected.results(job) == reopened.results(job)
+    assert disconnected.connection_status()["state"] == "DISCONNECTED"
 
 
 def test_modal_selection_snapshot_survives_restart(modal_job, tmp_path):

@@ -14,7 +14,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 from product_classifier.local_ui import LocalUIApp, create_server
-from product_classifier.ui_backend import AdminRemoteConfig, build_c05_engine_if_authorized
+from product_classifier.ui_backend import AdminRemoteConfig, build_managed_modal_engine
 
 
 MUTEX = r"Local\ProductClassifierV2-Desktop-cfa521"
@@ -57,18 +57,12 @@ def run_self_check():
 
 
 def desktop(root, data_dir, open_browser):
-    config_path = data_dir / "config" / "admin.json"
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config = AdminRemoteConfig()
-    if config_path.is_file():
-        try:
-            config = AdminRemoteConfig.load(config_path)
-        except (OSError, OverflowError, TypeError, ValueError) as exc:
-            logging.warning("Invalid admin.json ignored (%s); falling back to Demo mode", type(exc).__name__)
+    config_dir = data_dir / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
     work = data_dir / "jobs"
-    engine = build_c05_engine_if_authorized(config, work)
-    app = LocalUIApp(work, admin_config=config, classification_engine=engine,
-                     engine_poll_interval=config.poll_interval_seconds)
+    engine = build_managed_modal_engine(work, config_dir)
+    app = LocalUIApp(work, admin_config=AdminRemoteConfig(provider="modal", auto_resume=False),
+                     classification_engine=engine)
     port_path = data_dir / "port.txt"
     try:
         preferred = int(port_path.read_text(encoding="ascii").strip())
@@ -86,8 +80,7 @@ def desktop(root, data_dir, open_browser):
         frame = ttk.Frame(root, padding=22)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=TITLE, font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        mode = "C05 đã cấu hình" if engine is not None else "Demo cục bộ"
-        ttk.Label(frame, text=f"{mode}  ·  {url}").pack(anchor="w", pady=(8, 16))
+        ttk.Label(frame, text=url).pack(anchor="w", pady=(8, 16))
         ttk.Button(frame, text="Mở giao diện", command=lambda: webbrowser.open(url)).pack(side="left", padx=(0, 10))
         ttk.Button(frame, text="Thư mục dữ liệu", command=lambda: os.startfile(str(data_dir))).pack(side="left", padx=(0, 10))
 

@@ -47,6 +47,7 @@ from .io import (
     read_products,
 )
 from .input_selection import inspect_table, select_products, validate_selection
+from .modal_connection import ConnectionError as ModalConnectionError
 from .ui_backend import (
     AdminRemoteConfig,
     BackendFactoryFn,
@@ -54,6 +55,7 @@ from .ui_backend import (
     ClassificationEngineProtocol,
     PrepareSyntheticFn,
     build_c05_engine_if_authorized,
+    build_managed_modal_engine,
     default_backend_factory,
     default_prepare_synthetic,
     export_c03_synthetic_results,
@@ -344,6 +346,7 @@ class EngineManagedJob:
             "mode": "v2_engine",
             "is_demo": False,
             "provider": self.status_snapshot.get("provider"),
+            "modal_connection": self.status_snapshot.get("modal_connection"),
             "created_at": self.status_snapshot.get("created_at"),
             "mode_notice": "Phân loại bằng AI thật (C04/C05) — Số liệu chỉ phản ánh checkpoint đã xác minh.",
             "filename": self.filename,
@@ -801,6 +804,8 @@ class LocalUIApp:
             cur_state = managed.status_snapshot.get("state")
             if cur_state in ("COMPLETED", "FAILED"):
                 return managed
+            if isinstance(self._classification_engine, C05ProductionEngineAdapter):
+                self._classification_engine.require_remote_job(job_id)
             managed.active = True
             managed.finished_at = None
             managed.error_message = None
@@ -838,6 +843,8 @@ class LocalUIApp:
                 raise ResultValidationError(
                     f"Only INTERRUPTED/PARTIAL jobs can be resumed (current state: {cur_state})."
                 )
+            if isinstance(self._classification_engine, C05ProductionEngineAdapter):
+                self._classification_engine.require_remote_job(job_id)
             previous = managed.status_snapshot
             managed.observe(dict(previous, state="STARTING", remote_state="SUBMITTING", processed=None))
             managed.active = True
@@ -1127,6 +1134,9 @@ def create_server(
         )
 
     class Handler(BaseHTTPRequestHandler):
+        def _managed_modal(self):
+            engine = app._classification_engine
+            return engine if isinstance(engine, C05ProductionEngineAdapter) and engine.profiles is not None else None
         def log_message(self, format: str, *args: Any) -> None:
             return
 
@@ -1186,10 +1196,31 @@ def create_server(
                 return
 
             if path == "/api/config":
+                modal = self._managed_modal()
+                available = app._classification_engine is not None
+                if modal is not None:
+                    connection = modal.connection_status()
+                    available = connection["state"] == "CONNECTED"
+                summary = app.admin_config.public_summary(engine_available=available)
+                if modal is not None:
+                    binding = connection["binding"] or {}
+                    summary.update(provider="modal", production_authorized=available, auto_resume=False,
+                                   modal_configured=available, modal_app=binding.get("app", ""),
+                                   modal_environment=binding.get("environment", ""), approval_configured=available,
+                                   data_approval_configured=available, provider_permitted=available,
+                                   owner_configured=available)
                 self._send_json(
                     HTTPStatus.OK,
-                    app.admin_config.public_summary(engine_available=app._classification_engine is not None),
+                    summary,
                 )
+                return
+
+            if path == "/api/modal/connection":
+                engine = self._managed_modal()
+                if engine is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "UNAVAILABLE"})
+                else:
+                    self._send_json(HTTPStatus.OK, engine.connection_status())
                 return
 
             if path == "/api/engine/jobs":
@@ -1304,6 +1335,32 @@ def create_server(
                 return
             path = urlparse(self.path).path
 
+            modal_actions = {"/api/modal/connection/select": "select", "/api/modal/connection/check": "check",
+                             "/api/modal/connection/disconnect": "disconnect"}
+            if path in modal_actions:
+                engine = self._managed_modal()
+                if engine is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "UNAVAILABLE"})
+                    return
+                if not self.headers.get("Origin") or self.headers.get_content_type() != "application/json":
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "SAME_ORIGIN_JSON_REQUIRED"})
+                    return
+                operation = modal_actions[path]
+                try:
+                    body = self._read_json_body()
+                    required = {"profile_id"} if operation == "select" else set()
+                    if body.keys() != required or (required and type(body["profile_id"]) is not str):
+                        raise ValueError("Invalid connection request")
+                    self._send_json(HTTPStatus.OK, engine.change_connection(operation, body.get("profile_id")))
+                except ModalConnectionError as exc:
+                    status = HTTPStatus.CONFLICT if exc.code in ("JOB_ACTIVE_OR_UNKNOWN", "DISCONNECTED") else HTTPStatus.BAD_REQUEST
+                    self._send_json(status, {"error": exc.code})
+                except RuntimeError:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": "CONNECTION_BUSY"})
+                except (ValueError, OSError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "INVALID_CONNECTION_REQUEST"})
+                return
+
             if path in ("/api/validate", "/api/input/inspect"):
                 try:
                     body = self._read_json_body()
@@ -1346,6 +1403,9 @@ def create_server(
                         max_rows=body.get("max_rows"),
                         auto_resume=body.get("auto_resume"),
                     )
+                except PermissionError:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "No authorized Modal connection"})
+                    return
                 except RuntimeError as exc:
                     msg = str(exc)
                     code = (
@@ -1367,6 +1427,9 @@ def create_server(
                 try:
                     body = self._read_json_body()
                     managed = app.monitor_engine_job(job_id, auto_resume=body.get("auto_resume"))
+                except PermissionError:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Job belongs to a different or unverified Modal connection"})
+                    return
                 except RuntimeError as exc:
                     self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
                     return
@@ -1387,6 +1450,9 @@ def create_server(
                         max_rows=body.get("max_rows"),
                         auto_resume=body.get("auto_resume"),
                     )
+                except PermissionError:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Job belongs to a different or unverified Modal connection"})
+                    return
                 except RuntimeError as exc:
                     msg = str(exc)
                     code = (
@@ -1477,6 +1543,9 @@ def main(argv: list[str] | None = None) -> None:
 
     admin_cfg = AdminRemoteConfig.load(args.admin_config)
     c05_engine = build_c05_engine_if_authorized(admin_cfg, args.work_dir)
+    if c05_engine is None and not admin_cfg.is_authorized():
+        admin_cfg = AdminRemoteConfig(provider="modal", auto_resume=False)
+        c05_engine = build_managed_modal_engine(args.work_dir, args.admin_config.parent)
     app = LocalUIApp(
         args.work_dir,
         admin_config=admin_cfg,

@@ -34,6 +34,13 @@ ACTIVE_OR_UNKNOWN_REMOTE_STATES = frozenset(
 )
 
 
+def _public_binding(binding):
+    if not isinstance(binding, dict):
+        return None
+    fields = ("workspace", "environment", "app", "app_id", "deployment_version", "function_id")
+    return {key: binding[key] for key in fields if key in binding}
+
+
 def humanize_error_vi(error_text: str | None) -> str:
     """Translate technical backend/auth/quota errors into clear Vietnamese guidance for employees."""
     if not error_text:
@@ -366,6 +373,7 @@ def _format_c05_status(
         "remote_state": remote_state,
         "last_known_state": last_known,
         "provider": snap.get("provider") or "kaggle",
+        "modal_connection": _public_binding(snap.get("modal_connection")),
         "attempt": snap.get("attempt", 0),
         "remote_ref": snap.get("remote_ref") or snap.get("modal_call_id"),
         "row_count": snap.get("row_count"),
@@ -395,21 +403,113 @@ class C05ProductionEngineAdapter:
         production_config: ProductionConfig,
         *,
         cli: Callable[..., str] = kaggle_cli,
+        profiles=None,
     ) -> None:
         self.jobs_root = Path(jobs_root).resolve()
         self.jobs_root.mkdir(parents=True, exist_ok=True)
         self.production_config = production_config
         self._cli = cli
+        self.profiles = profiles
+        self._connection = None
+        self._connection_error = None
         self._backends: dict[str, ProductionBackend] = {}
         self._job_dirs: dict[str, Path] = {}
         self._started_at: dict[str, float] = {}
         self._last_observed_remote_state: dict[str, str] = {}
         self._scan_persisted_jobs()
 
-    def _scan_persisted_jobs(self) -> None:
+    def connection_status(self):
+        from .modal_connection import ConnectionError
+
+        try:
+            profiles = [profile.public() for profile in self.profiles.profiles().values()]
+            error = None
+        except ConnectionError as exc:
+            profiles, error = [], exc.code
+        session = self._connection
+        error = error or self._connection_error
+        if session and session[0].expires_at <= datetime.now(timezone.utc):
+            error = "APPROVAL_EXPIRED"
+        state = "INVALID" if session and error else "CONNECTED" if session else "DISCONNECTED"
+        return {"state": state, "profiles": profiles,
+                "profile_id": session[0].id if session else None,
+                "binding": _public_binding(session[1].binding) if session else None, "error": error}
+
+    def change_connection(self, operation, profile_id=None):
+        from .modal_connection import ConnectionError, close_client, connect
+
+        with _submission_lock(self.jobs_root):
+            previous = self._connection
+            active = self.find_active_or_unknown_job()
+            if operation == "check":
+                if previous is None:
+                    raise ConnectionError("DISCONNECTED")
+                self._check_connection()
+                return self.connection_status()
+            if active is not None:
+                if operation == "disconnect" or previous is not None or active[0] == "unreadable-local-job":
+                    raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+            if operation == "disconnect":
+                self._connection = None
+            else:
+                profile = self.profiles.profiles().get(profile_id)
+                if profile is None:
+                    raise ConnectionError("UNKNOWN_PROFILE")
+                if active is not None:
+                    snap = self._get_backend(active[0]).status()
+                    binding = snap.get("modal_connection")
+                    if (not isinstance(binding, dict) or binding.get("workspace") != profile.workspace
+                            or binding.get("app") != profile.config.modal_app
+                            or binding.get("environment") != profile.config.modal_environment):
+                        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+                credentials = self.profiles.credentials(profile)
+                transport = connect(profile, credentials)
+                if active is not None:
+                    if binding != transport.binding:
+                        close_client(transport.client)
+                        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+                self._connection = (profile, transport, self._credential_digest(credentials))
+            self._connection_error = None
+            if previous:
+                close_client(previous[1].client)
+        return self.connection_status()
+
+    @staticmethod
+    def _credential_digest(credentials):
+        return hashlib.sha256(json.dumps(credentials).encode("utf-8")).digest()
+
+    def _check_connection(self, *, remote=True):
+        from .modal_connection import ConnectionError
+
+        profile, transport, credential_digest = self._connection
+        try:
+            if (self.profiles.profiles().get(profile.id) != profile or
+                    self._credential_digest(self.profiles.credentials(profile)) != credential_digest):
+                raise ConnectionError("PROFILE_CHANGED")
+            if remote:
+                transport.check()
+                self._connection_error = None
+        except ConnectionError as exc:
+            self._connection_error = exc.code
+            raise
+
+    def require_remote_job(self, job_id):
+        if self.profiles is None:
+            return self._get_backend(job_id)
+        backend = self._get_backend(job_id)
+        session = self._connection
+        if session is None or backend.status().get("modal_connection") != session[1].binding:
+            raise PermissionError("Job belongs to a different or unverified Modal connection")
+        return ProductionBackend(backend.root, session[0].config, transport=session[1])
+
+    def _devices(self):
+        return list(self.production_config.qwen_devices) if self.production_config is not None else [0]
+
+    def _scan_persisted_jobs(self) -> bool:
         """Discover persisted C05 job directories on disk without making network calls."""
+        unreadable = False
         if not self.jobs_root.is_dir():
-            return
+            return unreadable
         for child in sorted(self.jobs_root.iterdir()):
             job_json = child / "job.json"
             if not child.is_dir() or not job_json.is_file():
@@ -419,11 +519,14 @@ class C05ProductionEngineAdapter:
                 if raw.get("scope") != "classification_v2":
                     continue
                 jid = str(raw["job_id"])
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, AttributeError, ValueError, KeyError, TypeError):
+                if child.name.startswith("c05_"):
+                    unreadable = True
                 continue
             self._job_dirs[jid] = child
             if jid not in self._backends:
                 self._backends[jid] = ProductionBackend(child, self.production_config, cli=self._cli)
+        return unreadable
 
     def _get_backend(self, job_id: str) -> ProductionBackend:
         if job_id not in self._backends:
@@ -464,11 +567,14 @@ class C05ProductionEngineAdapter:
 
     def find_active_or_unknown_job(self) -> tuple[str, str] | None:
         """Return (job_id, remote_state) if any persisted job is active or UNKNOWN."""
-        self._scan_persisted_jobs()
+        if self._scan_persisted_jobs() and self.profiles is not None:
+            return "unreadable-local-job", "UNKNOWN"
         for jid, backend in self._backends.items():
             try:
                 snap = backend.status()
             except Exception:
+                if self.profiles is not None:
+                    return jid, "UNKNOWN"
                 continue
             persisted_state = str(snap.get("state", "UNKNOWN"))
             observed_state = self._last_observed_remote_state.get(jid, persisted_state)
@@ -491,7 +597,7 @@ class C05ProductionEngineAdapter:
                 jid,
                 snap,
                 backend=backend,
-                devices=list(self.production_config.qwen_devices),
+                devices=self._devices(),
                 elapsed_seconds=0.0,
             )
             meta = self.load_ui_metadata(jid)
@@ -519,7 +625,7 @@ class C05ProductionEngineAdapter:
             job_id,
             snap,
             backend=backend,
-            devices=list(self.production_config.qwen_devices),
+            devices=self._devices(),
             elapsed_seconds=elapsed,
         )
 
@@ -564,15 +670,28 @@ class C05ProductionEngineAdapter:
                 )
 
             job_dir = self.jobs_root / f"c05_{uuid.uuid4().hex[:12]}"
-            backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)
+            if self.profiles is not None:
+                if self._connection is None:
+                    raise PermissionError("No authorized Modal connection")
+                self._check_connection(remote=False)
+                profile, transport, _ = self._connection
+                backend = ProductionBackend(job_dir, profile.config, transport=transport)
+            else:
+                backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)
             prepared = backend.prepare_rows(rows, selection=selection)
             job_id = str(prepared["job_id"])
-            self._backends[job_id] = backend
+            self._backends[job_id] = (ProductionBackend(job_dir, None) if self.profiles is not None else backend)
             self._job_dirs[job_id] = job_dir
             if filename:
                 self.save_ui_metadata(job_id, filename=filename)
 
-            backend.submit(max_rows=max_rows)
+            try:
+                backend.submit(max_rows=max_rows)
+                self._connection_error = None
+            except RuntimeError as exc:
+                if self.profiles is not None and hasattr(exc, "code"):
+                    self._connection_error = exc.code
+                raise
             self._started_at[job_id] = time.monotonic()
             self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
             return job_id
@@ -580,6 +699,8 @@ class C05ProductionEngineAdapter:
     def status(self, job_id: str) -> dict[str, Any]:
         backend = self._get_backend(job_id)
         snap = backend.status()
+        if self.profiles is not None and snap.get("state") in ACTIVE_OR_UNKNOWN_REMOTE_STATES:
+            backend = self.require_remote_job(job_id)
 
         if snap.get("state") in ("PREPARED", "SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN"):
             snap = backend.poll()
@@ -599,7 +720,7 @@ class C05ProductionEngineAdapter:
             job_id,
             snap,
             backend=backend,
-            devices=list(self.production_config.qwen_devices),
+            devices=self._devices(),
             elapsed_seconds=elapsed,
         )
 
@@ -616,8 +737,16 @@ class C05ProductionEngineAdapter:
                     "Monitor the existing attempt until it reaches PARTIAL/FAILED/CANCELLED before resuming."
                 )
 
-            backend = self._get_backend(job_id)
-            backend.resume(max_rows=max_rows)
+            backend = self.require_remote_job(job_id)
+            if self.profiles is not None:
+                self._check_connection(remote=False)
+            try:
+                backend.resume(max_rows=max_rows)
+                self._connection_error = None
+            except RuntimeError as exc:
+                if self.profiles is not None and hasattr(exc, "code"):
+                    self._connection_error = exc.code
+                raise
             self._started_at[job_id] = time.monotonic()
             self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
             return job_id
@@ -631,9 +760,15 @@ def build_c05_engine_if_authorized(
 ) -> C05ProductionEngineAdapter | None:
     """Initialize C05 production engine adapter ONLY when administrator authorization is complete."""
     prod_cfg = admin_config.to_production_config()
-    if prod_cfg is None:
+    if prod_cfg is None or prod_cfg.provider == "modal":
         return None
     return C05ProductionEngineAdapter(Path(work_dir) / "c05_jobs", prod_cfg, cli=cli)
+
+
+def build_managed_modal_engine(work_dir, config_dir):
+    from .modal_connection import ModalProfiles
+
+    return C05ProductionEngineAdapter(Path(work_dir) / "c05_jobs", None, profiles=ModalProfiles(config_dir))
 
 
 def default_prepare_synthetic(job_dir: Path, owner: str) -> dict[str, Any]:

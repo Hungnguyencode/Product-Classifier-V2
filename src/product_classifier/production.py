@@ -92,7 +92,7 @@ class ProductionBackend(KaggleBackend):
     def __init__(self, job_dir, admin, *, cli=kaggle_cli, transport=None):
         super().__init__(job_dir, cli=cli)
         self.admin = admin
-        if transport is None and admin.provider == "modal":
+        if transport is None and admin is not None and admin.provider == "modal":
             from .modal_backend import ModalTransport
 
             transport = ModalTransport(admin.modal_app, admin.modal_environment)
@@ -101,6 +101,8 @@ class ProductionBackend(KaggleBackend):
         self.transport = transport
 
     def prepare_rows(self, rows, *, selection=None):
+        if self.admin is None:
+            raise PermissionError("No authorized production connection")
         if not isinstance(rows, (list, tuple)) or not rows:
             raise ValueError("At least one validated product row is required")
         prepared = []
@@ -127,6 +129,8 @@ class ProductionBackend(KaggleBackend):
         provider = {"provider": self.admin.provider}
         if self.transport is not None:
             provider["modal_deployment"] = self.transport.deployment
+            if getattr(self.transport, "binding", None) is not None:
+                provider["modal_connection"] = self.transport.binding
         return _prepare(self.root, self.admin.kaggle_owner, SCOPE, len(prepared), sha256(snapshot),
                         snapshot=snapshot, files=_worker_files(), media_hosts=list(self.admin.media_hosts),
                         qwen_devices=list(self.admin.qwen_devices), **provider)
@@ -146,11 +150,12 @@ class ProductionBackend(KaggleBackend):
         return job
 
     def _authorize(self):
-        if not self.admin.is_authorized():
+        if self.admin is None or not self.admin.is_authorized():
             raise PermissionError("Administrator must confirm provider and data authorization")
         job = self.status()
         if (job.get("provider", "kaggle") != self.admin.provider
                 or (self.transport is not None and job.get("modal_deployment") != self.transport.deployment)
+                or (self.transport is not None and job.get("modal_connection") != getattr(self.transport, "binding", None))
                 or job["owner"] != self.admin.kaggle_owner or job["media_hosts"] != list(self.admin.media_hosts)
                 or job["qwen_devices"] != list(self.admin.qwen_devices)):
             raise PermissionError("Job scope does not match current administrator configuration")
@@ -181,6 +186,10 @@ class ProductionBackend(KaggleBackend):
         if sha256((self.root / "bundle.json").read_bytes()) != job["bundle_sha256"]:
             raise RemoteError("Runtime source bundle changed after preparation")
         data = self._input(job)
+        if hasattr(self.transport, "require_client"):
+            self.transport.require_client()
+        if getattr(self.transport, "check", None) is not None:
+            self.transport.check()
         job.update(attempt=job["attempt"] + 1, state="SUBMITTING", result=None,
                    modal_call_id=None, modal_artifact_sha256=None)
         self._save(job)

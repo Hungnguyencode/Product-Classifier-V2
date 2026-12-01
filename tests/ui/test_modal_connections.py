@@ -1,0 +1,205 @@
+import base64
+import json
+import threading
+from dataclasses import asdict
+from importlib.metadata import version
+from types import SimpleNamespace
+
+import pytest
+
+from product_classifier import modal_connection as mc
+from product_classifier.local_ui import LocalUIApp, create_server
+from product_classifier.production import ProductionBackend, ProductionConfig
+from product_classifier.ui_backend import build_managed_modal_engine
+from tests.parity.test_production_backend import HOST, products
+from tests.ui.test_local_ui import _get_json, _post_json
+
+
+def configuration():
+    return ProductionConfig("company", "fixture-approval", True, "fixture-data", (HOST,), (0,), 120,
+                            provider="modal", modal_app="pc-fixture", modal_environment="pilot")
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    cfg = configuration()
+    directory = tmp_path / "config"
+    (directory / "modal-credentials").mkdir(parents=True)
+    profiles = {n: dict(workspace=n, scope=asdict(cfg), expires_at="2099-01-01T00:00:00+00:00")
+                for n in ("company-a", "company-b")}
+    (directory / "modal-profiles.json").write_text(json.dumps(profiles), encoding="utf-8")
+
+    def token(profile, value=None):
+        path = directory / "modal-credentials" / f"{profile}.json"
+        path.write_text(json.dumps(value or {"token_id": profile, "token_secret": "PRIVATE-FIXTURE"}), encoding="utf-8")
+        return path
+
+    clients, scope_calls = [], []
+    checks = {"scope": True, "available": True, "version": 3}
+
+    class Client:
+        @classmethod
+        def from_credentials(cls, identity, secret):
+            if secret != "PRIVATE-FIXTURE":
+                raise RuntimeError("private provider error")
+            client = SimpleNamespace(workspace=identity, closed=False)
+            client.close = lambda: setattr(client, "closed", True)
+            clients.append(client)
+            return client
+
+    class Handle:
+        def __init__(self, name, client):
+            self.object_id = client.workspace + ":" + name
+            self.client = client
+
+        def hydrate(self):
+            assert not self.client.closed
+            if not checks["available"]:
+                raise OSError("PRIVATE-FIXTURE")
+
+        def remote(self, digest):
+            assert self.object_id.endswith(":check_connection_scope")
+            scope_calls.append(digest)
+            return checks["scope"] and digest == mc.scope_sha(cfg)
+
+    def lookup(name, *function, environment_name, client, version=None):
+        assert environment_name == "pilot" and client in clients
+        return Handle(function[0] if function else name, client)
+
+    sdk = SimpleNamespace(Client=Client, Function=SimpleNamespace(from_name=lookup),
+                          Dict=SimpleNamespace(from_name=lookup), Volume=SimpleNamespace(from_name=lookup))
+    real_connect = mc.connect
+    monkeypatch.setattr(mc, "connect", lambda profile, values: real_connect(
+        profile, values, sdk=sdk, workspace_lookup=lambda client: client.workspace,
+        deployment_lookup=lambda client, app, env: (client.workspace + ":app", checks["version"])))
+    return SimpleNamespace(engine=build_managed_modal_engine(tmp_path / "work", directory), cfg=cfg,
+                           clients=clients, checks=checks, token=token, scope_calls=scope_calls)
+
+
+def test_explicit_credentials_and_server_scope_fail_closed(setup, monkeypatch):
+    engine = setup.engine
+    for key in ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "MODAL_PROFILE", "MODAL_CONFIG_PATH"):
+        monkeypatch.setenv(key, "PERSONAL-FIXTURE")
+    with pytest.raises(mc.ConnectionError, match="MISSING_CREDENTIALS"):
+        engine.change_connection("select", "company-a")
+    assert not setup.clients
+    setup.token("company-a", dict(token_id="a", token_secret="s", profile="personal"))
+    with pytest.raises(mc.ConnectionError, match="INVALID_CREDENTIALS"):
+        engine.change_connection("select", "company-a")
+    setup.token("company-a", dict(token_id="company-a", token_secret="bad-token"))
+    with pytest.raises(mc.ConnectionError, match="^AUTHENTICATION_FAILED$"):
+        engine.change_connection("select", "company-a")
+    setup.token("company-a", dict(token_id="personal", token_secret="PRIVATE-FIXTURE"))
+    with pytest.raises(mc.ConnectionError, match="WORKSPACE_MISMATCH"):
+        engine.change_connection("select", "company-a")
+    assert setup.clients[-1].closed and not setup.scope_calls
+    setup.token("company-a")
+    setup.checks["available"] = False
+    with pytest.raises(mc.ConnectionError, match="DEPLOYMENT_UNAVAILABLE"):
+        engine.change_connection("select", "company-a")
+    setup.checks.update(available=True, scope=False)
+    with pytest.raises(mc.ConnectionError, match="SCOPE_MISMATCH"):
+        engine.change_connection("select", "company-a")
+    assert engine.connection_status()["state"] == "DISCONNECTED" and all(c.closed for c in setup.clients)
+
+
+def test_sdk_identity_uses_explicit_client_and_server_deployment(monkeypatch):
+    modal = pytest.importorskip("modal")
+    from modal.client import _Client
+    from modal_proto import api_pb2
+
+    assert version("modal") == "1.6.4"
+
+    class Stub:
+        async def WorkspaceNameLookup(self, _, *, timeout):
+            assert timeout == 10
+            return SimpleNamespace(workspace_name="company", username="developer")
+
+        async def AppGetByDeploymentName(self, request, *, timeout):
+            assert (request.name, request.environment_name, timeout) == ("pc-fixture", "pilot", 10)
+            return api_pb2.AppGetByDeploymentNameResponse(app_id="ap-fixture", environment_name="pilot",
+                lifecycle=api_pb2.AppLifecycle(app_state=api_pb2.APP_STATE_DEPLOYED))
+
+        async def AppDeploymentHistory(self, request, *, timeout):
+            assert (request.app_id, timeout) == ("ap-fixture", 10)
+            return api_pb2.AppDeploymentHistoryResponse(production_app_version=3)
+
+    async def mock_open(client):
+        assert client._credentials == ("company-token", "company-key")
+
+    monkeypatch.setenv("MODAL_TOKEN_ID", "personal-token")
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", "personal-key")
+    monkeypatch.setattr(_Client, "_open", mock_open)
+    monkeypatch.setattr(_Client, "_stub", property(lambda self: Stub()))
+    client = modal.Client.from_credentials("company-token", "company-key")
+    try:
+        assert mc.lookup_workspace(client) == "company"
+        assert mc.lookup_deployment(client, "pc-fixture", "pilot") == ("ap-fixture", 3)
+    finally:
+        client.close()
+
+
+def test_switch_binding_and_historical_snapshot(setup):
+    engine = setup.engine
+    setup.token("company-a")
+    setup.token("company-b")
+    assert engine.change_connection("select", "company-a")["binding"]["workspace"] == "company-a"
+    profile, transport, _ = engine._connection
+    backend = ProductionBackend(engine.jobs_root / "c05_fixture", profile.config, transport=transport)
+    job = backend.prepare_rows(products())
+    backend._save(dict(job, state="SUBMITTING", attempt=1))
+    for action in ("select", "disconnect"):
+        with pytest.raises(mc.ConnectionError, match="JOB_ACTIVE_OR_UNKNOWN"):
+            engine.change_connection(action, "company-b")
+    assert engine.change_connection("check")["state"] == "CONNECTED"
+    backend._save(dict(job, state="PARTIAL", attempt=1))
+    assert engine.change_connection("select", "company-b")["binding"]["workspace"] == "company-b"
+    assert setup.clients[0].closed
+    with pytest.raises(PermissionError, match="different or unverified"):
+        engine.resume(job["job_id"])
+    assert engine.load_input_rows(job["job_id"]) == products()
+    assert engine.change_connection("disconnect")["state"] == "DISCONNECTED" and all(c.closed for c in setup.clients)
+    assert engine.discover_jobs()[0]["status"]["modal_connection"]["workspace"] == "company-a"
+
+
+def test_scope_rechecked_before_submission_and_changed_credential_blocks(setup):
+    setup.token("company-a")
+    setup.engine.change_connection("select", "company-a")
+    setup.checks["scope"] = False
+    with pytest.raises(mc.ConnectionError, match="SCOPE_MISMATCH"):
+        setup.engine.start(products())
+    assert setup.engine.connection_status()["state"] == "INVALID"
+    job = setup.engine.discover_jobs()[0]
+    assert job["status"]["attempt"] == 0
+    setup.checks["version"] = 4
+    with pytest.raises(mc.ConnectionError, match="DEPLOYMENT_CHANGED"):
+        setup.engine.change_connection("check")
+    setup.token("company-a", dict(token_id="company-a", token_secret="changed"))
+    with pytest.raises(mc.ConnectionError, match="PROFILE_CHANGED"):
+        setup.engine.change_connection("check")
+
+
+def test_modal_connection_http_keeps_demo_and_redacts(setup, tmp_path):
+    setup.token("company-a")
+    app = LocalUIApp(tmp_path / "work", classification_engine=setup.engine)
+    with create_server(app, port=0) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            assert _get_json(url + "/api/config")[1]["engine_available"] is False
+            assert _post_json(url + "/api/modal/connection/select", {"profile_id": "company-a"})[0] == 403
+            headers = {"Origin": url}
+            status, data = _post_json(url + "/api/modal/connection/select", {"profile_id": "company-a"}, headers=headers)
+            assert status == 200 and data["binding"]["workspace"] == "company-a"
+            assert not any(s in json.dumps(data) for s in ("fixture-approval", "fixture-data", "PRIVATE-FIXTURE", "scope_sha256"))
+            assert _post_json(url + "/api/modal/connection/check", {}, headers=headers)[0] == 200
+            assert _post_json(url + "/api/modal/connection/disconnect", {}, headers=headers)[0] == 200
+            content = base64.b64encode(b"provider;title;product_type;size;thumbnail;designs\np;Mug;Mug;11;;fake\n").decode()
+            status, upload = _post_json(url + "/api/validate", {"filename": "fixture.csv", "content_b64": content})
+            assert status == 200
+            assert _post_json(url + "/api/engine/start", {"upload_job_id": upload["job_id"]})[0] == 403
+            assert _post_json(url + "/api/start-demo", {"job_id": upload["job_id"]})[0] == 200
+        finally:
+            server.shutdown()
+            worker.join()
