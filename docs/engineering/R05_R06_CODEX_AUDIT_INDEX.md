@@ -61,7 +61,7 @@ Tài liệu tổng hợp duy nhất để Codex thực hiện kiểm toán độ
 | 3 | `$env:PYTHONPATH = "src;."; python -X utf8 -m pytest -q tests/ui tests/io tests/fixture_checks tests/parity/test_engine_v2.py tests/parity/test_production_backend.py tests/parity/test_final_verification.py tests/parity/test_g5b_https.py tests/parity/test_independent_holdout.py tests/parity/test_quality_b2.py tests/parity/test_quality_benchmark.py tests/parity/test_quality_v21.py tests/parity/test_performance_qa.py tests/parity/test_linux_worker.py tests/parity/test_modal_backend.py tests/parity/test_modal_image.py tests/parity/test_modal_serialization.py -ra --tb=short` | **195 passed, 1 failed, 0 skipped** (`65.82s`) | Duy nhất 1 lỗi có sẵn từ trước: `test_notebook_is_reproducible_and_standalone` (xem Mục 4). |
 | 4 | `$env:PYTHONPATH = "src;."; python -X utf8 verification/r05/verify_r04_installed.py --dist-dir runtime/r04-dist/0.4.0-rc.1 --version 0.4.0-rc.1` | **12/12 PASS (`exit 0`)** *(thực thi ở cuối R04 trên đúng build `d35c288`)* | Xác minh toàn bộ cài đặt Unicode, `--self-check`, Mutex, Demo 5 export, Excel formatting, xung đột cổng, nâng cấp/backup, gỡ cài đặt, Portable ZIP. |
 | 5 | `$env:PYTHONPATH = "src;."; python -X utf8 verification/r05/verify_r05_lifecycle_gaps.py --dist-dir runtime/r04-dist/0.4.0-rc.1 --version 0.4.0-rc.1` | **6/6 PASS (`exit 0`)** | Xác minh dọn `app-next` dở dang, từ chối gỡ thư mục thiếu `.pcv2-install`, `admin.json` hỏng lùi về Demo không lộ bí mật vào log, bỏ qua snapshot Demo hỏng, chặn Cross-Origin/Host/traversal `403` trên `.exe` đóng băng, bảo toàn `admin.json` khi cài lại & gỡ. |
-| 6 | `powershell -ExecutionPolicy Bypass -File verification/r05/clean_machine_check.ps1 -DistDir runtime/r04-dist/0.4.0-rc.1 -Step VerifyHashes` | **PASS (`exit 0`)** | Khớp byte & SHA-256 của `Setup.exe` và `Portable.zip`, `source_dirty: False`. |
+| 6 | `& ./verification/r05/clean_machine_check.ps1 -DistDir runtime/r04-dist/0.4.0-rc.1 -Step VerifyHashes` | **PASS (`exit 0`)** | Khớp byte & SHA-256 của `Setup.exe` và `Portable.zip`, `source_dirty: False`. |
 
 ---
 
@@ -75,8 +75,8 @@ Tài liệu tổng hợp duy nhất để Codex thực hiện kiểm toán độ
 ### Chẩn đoán lỗi `tests/parity/test_performance_qa.py::test_notebook_is_reproducible_and_standalone`
 - **Triệu chứng:** `assert b'{\n "nbform...' == b'{\r\n "nbfo...'` (`At index 1 diff: b'\n' != b'\r'`).
 - **Chẩn đoán chính xác:**
-  - `.gitattributes` đã có luật `/verification/**/*.ipynb text eol=lf` và `git check-attr -a verification/c04/notebook.ipynb` xác nhận `text: set`, `eol: lf`.
-  - Tuy nhiên, trên worktree Windows có `git config core.autocrlf = true`, tệp `verification/c04/notebook.ipynb` được checkout từ commit cũ trước khi `.gitattributes` xuất hiện nên bản trên đĩa vẫn giữ `\r\n`, còn generator `verification/c04/build_notebook.py` xuất `\n`.
+  - `.gitattributes` đã có luật `/verification/**/*.ipynb text eol=lf` và `git check-attr -a verification/c06/C06_GPU_Benchmark.ipynb` xác nhận `text: set`, `eol: lf`.
+  - R07 xác nhận bytes trên đĩa ở worktree Anti là CRLF và sau khi chuẩn hóa LF thì khớp chính xác với generator. Chưa xác minh thời điểm tạo bản CRLF.
   - Bằng chứng đối chiếu trong `docs/engineering/R03_OPERATIONAL_ACCEPTANCE.md` (Mục 5) xác nhận `git -c core.autocrlf=true checkout-index --all` trên thư mục mới cho ra LF chuẩn và pass `1/1`. Không cần sửa mã sản phẩm; Codex có thể tái chuẩn hóa working copy (`git add --renormalize` hoặc fresh checkout) khi kiểm toán.
 
 ---

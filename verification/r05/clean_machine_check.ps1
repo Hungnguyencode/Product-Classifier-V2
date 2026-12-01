@@ -8,14 +8,15 @@
 param(
     [Parameter(Mandatory)][string]$DistDir,
     [ValidateSet('VerifyHashes', 'VerifyInstalled', 'VerifyUninstalled')]
-    [string]$Step = 'VerifyHashes'
+    [string]$Step = 'VerifyHashes',
+    [string]$FormerInstallDir
 )
 $ErrorActionPreference = 'Stop'
 $dist = (Resolve-Path -LiteralPath $DistDir).Path
 $manifestPath = Join-Path $dist 'SHA256.json'
 $regPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ProductClassifierV2'
-$desktopLnk = Join-Path $env:USERPROFILE 'Desktop\Product Classifier V2.lnk'
-$startMenuLnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Product Classifier V2.lnk'
+$desktopLnk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Product Classifier V2.lnk'
+$startMenuLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Product Classifier V2.lnk'
 $runtimeDir = Join-Path $env:LOCALAPPDATA 'ProductClassifierV2'
 
 if ($Step -eq 'VerifyHashes') {
@@ -25,13 +26,16 @@ if ($Step -eq 'VerifyHashes') {
     Write-Host "Source Commit : $($manifest.source_commit)"
     Write-Host "Source Dirty  : $($manifest.source_dirty)"
     Write-Host "Code Signed   : $($manifest.signed)"
-    if ($manifest.source_dirty) { throw 'Refusing build with source_dirty=true for clean-machine acceptance.' }
-    foreach ($item in $manifest.artifacts) {
+    if ($manifest.source_dirty -isnot [bool] -or $manifest.source_dirty -or $manifest.architecture -ne 'x64' `
+        -or $manifest.version -notmatch '^\d+\.\d+\.\d+(?:-rc\.\d+)?$' -or $manifest.source_commit -notmatch '^[a-f0-9]{40}$') {
+        throw 'Invalid source or architecture metadata.'
+    }
+    foreach ($name in @("ProductClassifierV2-$($manifest.version)-x64-Setup.exe", "ProductClassifierV2-$($manifest.version)-x64-Portable.zip")) {
+        $items = @($manifest.artifacts | Where-Object name -CEQ $name)
+        if ($items.Count -ne 1) { throw "Expected exactly one manifest entry for $name" }
+        $item = $items[0]
         $candidate = Join-Path $dist $item.name
-        if (!(Test-Path -LiteralPath $candidate)) {
-            Write-Host "[INFO] $($item.name) not directly in DistDir (expected inside installer/portable zip)."
-            continue
-        }
+        if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Missing distribution file: $name" }
         $actualHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
         $actualBytes = (Get-Item -LiteralPath $candidate).Length
         if ($actualHash -ne $item.sha256 -or $actualBytes -ne $item.bytes) {
@@ -63,11 +67,13 @@ if ($Step -eq 'VerifyInstalled') {
 }
 
 if ($Step -eq 'VerifyUninstalled') {
+    if (!$FormerInstallDir) { throw 'Supply the directory recorded during VerifyInstalled via -FormerInstallDir.' }
+    if (Test-Path -LiteralPath (Join-Path $FormerInstallDir 'app\ProductClassifierV2.exe')) { throw 'Installed executable still exists.' }
     if (Test-Path -LiteralPath $regPath) { throw 'HKCU Uninstall registry entry still exists.' }
     if (Test-Path -LiteralPath $desktopLnk) { throw 'Desktop shortcut was not removed.' }
     if (Test-Path -LiteralPath $startMenuLnk) { throw 'Start Menu shortcut was not removed.' }
     if (!(Test-Path -LiteralPath $runtimeDir)) { throw "Runtime data directory was unexpectedly removed: $runtimeDir" }
     Write-Host "[PASS] Binaries, shortcuts, and HKCU registry removed."
-    Write-Host "[PASS] User runtime data preserved at $runtimeDir"
+    Write-Host "[PASS] Runtime directory still exists: $runtimeDir. Compare job/config hashes recorded before uninstall."
     exit 0
 }

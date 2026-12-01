@@ -12,10 +12,10 @@
 
 ## 1. Hướng dẫn Bắt đầu Nhanh cho Nhân viên (Employee Quick-Start)
 
-Nhân viên **không cần** cài Python, Git, VS Code, không cần mở PowerShell và **không cần** nhập API token hay mã phê duyệt.
+Nhân viên không cần cài Python, Git, VS Code hoặc dùng PowerShell. Quản trị viên/IT chịu trách nhiệm cài đặt, cấu hình và thông tin xác thực. Các mục 3–9 hướng dẫn thao tác thường ngày. Các mục 2 và 10–14 dành cho quản trị viên và kỹ thuật.
 
 1. Nhấp đúp biểu tượng **Product Classifier V2** (nền xanh ngọc) trên **Desktop** hoặc **Start Menu**.
-2. Cửa sổ điều khiển nhỏ sẽ xuất hiện (`Demo cục bộ` hoặc `C05 đã cấu hình`) và trình duyệt tự động mở giao diện tại `http://127.0.0.1:8595`.
+2. Cửa sổ điều khiển sẽ hiện `Demo cục bộ` hoặc `C05 đã cấu hình` và mở trình duyệt tại địa chỉ localhost được hiển thị. Cổng ưu tiên là 8595. Khi bận, ứng dụng dùng cổng trống trong dải 8595–8615.
 3. Ở góc trên bên phải có thể đổi **Giao diện Tối / Sáng** (lựa chọn tự lưu trên trình duyệt). Phím tắt chuyển màn hình nhanh: `Alt+1` đến `Alt+7`.
 4. Chọn **Phân loại mới** → kéo thả tệp `.csv` hoặc `.xlsx` → kiểm tra xem trước → nhấn **Phân loại bằng AI thật** (khi đã được quản trị viên bật) hoặc **Chạy thử nghiệm (Giả lập)** để làm quen quy trình.
 5. Theo dõi tiến độ ở màn hình **Đang xử lý**, kiểm tra chi tiết từng dòng tại **Kết quả chi tiết**, và tải đủ 5 tệp tại **Trung tâm xuất tệp**.
@@ -27,20 +27,20 @@ Nhân viên **không cần** cài Python, Git, VS Code, không cần mở PowerS
 
 ### Cài đặt mới (không cần quyền Administrator)
 1. Xác minh tệp `ProductClassifierV2-0.4.0-rc.1-x64-Setup.exe` khớp SHA-256 trong `SHA256.json`.
-2. Nhấp đúp `Setup.exe`. *(Vì bản nội bộ chưa ký số `signed: false`, nếu Windows SmartScreen hiển thị cảnh báo, xác minh lại nguồn nội bộ rồi chọn **More info → Run anyway**.)*
+2. Chỉ cài tệp do IT phân phối và phê duyệt theo chính sách máy. Nếu SmartScreen hoặc phần mềm bảo vệ chặn hay cảnh báo, dừng và liên hệ IT để nhận gói hoặc kênh triển khai được phép. SHA-256 xác nhận toàn vẹn tệp, không thay thế chữ ký hay phê duyệt.
 3. Bộ cài tự cài vào `%LOCALAPPDATA%\Programs\ProductClassifierV2` (tài khoản hiện tại, không hỏi UAC Admin) và tạo lối tắt ở Desktop & Start Menu.
 4. Nếu dùng bản di động: giải nén `ProductClassifierV2-0.4.0-rc.1-x64-Portable.zip` vào bất kỳ thư mục nào có quyền ghi (hỗ trợ đường dẫn tiếng Việt) và nhấp đúp `ProductClassifierV2.exe`.
 
 ### Nâng cấp lên phiên bản mới
 1. **Đóng hẳn** ứng dụng Product Classifier V2 đang chạy (bộ cài sẽ tự chặn nâng cấp với mã `2` nếu ứng dụng còn mở).
-2. Chạy tệp `Setup.exe` của phiên bản mới. Bộ cài nâng cấp nguyên tử hai pha (`app-next` → `app-backup` → `app`) và tự khôi phục bản cũ nếu gặp sự cố đĩa/quyền ghi.
-3. Toàn bộ dữ liệu lịch sử phiên, kết quả xuất và cấu hình tại `%LOCALAPPDATA%\ProductClassifierV2` được **giữ nguyên hoàn toàn**.
+2. IT xác nhận hai phiên bản tương thích dữ liệu và sao lưu thư mục runtime trước khi chạy bộ cài đã duyệt. Bộ cài dùng thư mục staging và backup. Kiểm thử đã bao phủ cài lại cùng phiên bản và các trạng thái `app-next`/`app-backup` mô phỏng.
+3. Cài lại và gỡ cài đặt trong kiểm thử giữ thư mục runtime mặc định tách khỏi vùng binary. Kiểm lại lịch sử, cấu hình và hash các tệp quan trọng sau thao tác. Chưa có bảo đảm phục hồi cho mọi lỗi đĩa, quyền ghi hoặc thay đổi phiên bản.
 
 ---
 
 ## 3. Yêu cầu Tệp Đầu vào CSV/XLSX và Ánh xạ Cột
 
-- **Định dạng hỗ trợ:** `.csv` (dấu chấm phẩy `;` hoặc dấu phẩy `,`, khuyến nghị UTF-8 BOM) và `.xlsx` (Excel hiện đại), dung lượng tối đa **15 MiB**.
+- **Định dạng hỗ trợ:** `.csv` UTF-8 có hoặc không có BOM (dấu chấm phẩy `;` hoặc dấu phẩy `,`) và `.xlsx`, tối đa **15 MiB** cho tệp gốc. API cục bộ còn giới hạn **22 MiB** cho request JSON chứa base64.
 - **Dòng tiêu đề:** Bắt buộc nằm ở dòng đầu tiên của bảng; không được có hai cột trùng tên sau khi chuẩn hóa và không được có dữ liệu nằm trong cột không có tiêu đề.
 - **6 trường chuẩn của hệ thống:**
   1. `provider` *(bắt buộc)* — Nhà cung cấp / xưởng in (tự nhận diện thêm: `supplier`, `vendor`).
@@ -50,6 +50,7 @@ Nhân viên **không cần** cài Python, Git, VS Code, không cần mở PowerS
   5. `designs` *(bắt buộc ít nhất 1 trong 2 cột ảnh)* — Đường dẫn ảnh thiết kế; nhiều ảnh cách nhau bằng dấu `|` (tự nhận diện: `design`, `design url`, `design urls`, `artwork`).
   6. `thumbnail` *(tùy chọn nếu đã có `designs`)* — Đường dẫn ảnh thu nhỏ dự phòng (tự nhận diện: `thumbnail url`, `preview url`).
 - Nếu tên cột trong tệp không trùng gợi ý tự động (ví dụ tiêu đề tiếng Việt), màn hình **Phân loại mới** sẽ gắn nhãn `Cần chọn` để nhân viên ánh xạ thủ công tới đúng cột nguồn. Có thể chọn `Bỏ qua cột này (null)` cho một trong hai cột media.
+- Tự nhận diện không phân biệt hoa thường và coi khoảng trắng, `_`, `-` tương đương trong tiêu đề. Tên chuẩn được ưu tiên. Có nhiều alias khớp cùng một trường mà thiếu tên chuẩn thì cần ánh xạ thủ công. Ánh xạ thủ công chọn đúng tiêu đề hiển thị và các trường đã chọn phải dùng cột khác nhau.
 
 ---
 
@@ -59,6 +60,7 @@ Nhân viên **không cần** cài Python, Git, VS Code, không cần mở PowerS
 - **Đánh số dòng (1-based, bỏ dòng tiêu đề):**
   - Dòng dữ liệu `1` là dòng đầu tiên ngay sau dòng tiêu đề (tức dòng 2 trong Excel).
   - Các dòng trống xen giữa được giữ nguyên tọa độ nguồn nhưng không sinh sản phẩm thừa.
+  - Với CSV, một bản ghi có trường xuống dòng trong dấu ngoặc kép vẫn tính là một dòng dữ liệu.
 - **Chọn phạm vi:** Chọn **Toàn bộ tệp (`1–N`)** hoặc **Khoảng dòng tùy chọn** (`Từ dòng` đến `Đến dòng`, bao gồm cả hai cận).
 - Sau khi chọn xong, nhấn **Cập nhật xem trước & Xác thực** để kiểm tra tối đa 5 dòng xem trước kèm số `Dòng nguồn` chính xác và tổng số sản phẩm đã chọn.
 - Khi phiên đã bắt đầu, lựa chọn worksheet, ánh xạ cột và khoảng dòng được **đóng băng bất biến** cho toàn bộ các lượt Checkpoint/Resume của phiên đó. Muốn đổi phạm vi, cần tạo phiên mới.
@@ -83,23 +85,23 @@ Hệ thống tuân thủ nghiêm ngặt **hợp đồng phân loại nhị phân
 
 - **Tiến độ trung thực:** Với phiên AI thật chạy trên GPU từ xa, hệ thống **không bịa thanh tiến độ theo từng giây**. Số dòng `processed / row_count` và bộ đếm `PER / FIX / FAILED` chỉ cập nhật sau khi tải và xác minh xong gói kết quả + checksum SQLite từ máy chủ.
 - **Tạm dừng an toàn (`INTERRUPTED` / `PARTIAL`):** Khi phiên đạt giới hạn lượt (`max_rows` hoặc `max_seconds`), toàn bộ dòng đã xử lý được khóa trong `checkpoint.sqlite3`. Nhân viên có thể tải bản xuất một phần (`PARTIAL`) hoặc nhấn **Tiếp tục phiên** để chạy nốt các dòng còn lại mà không làm lại phần đã xong.
-- **Tắt và mở lại ứng dụng:** Toàn bộ phiên C05 và phiên Demo đã hoàn tất được lưu trên đĩa tại `%LOCALAPPDATA%\ProductClassifierV2\jobs\`. Mở lại ứng dụng, vào **Lịch sử phiên** để nhấn **Mở lại**, **Theo dõi** hoặc **Tiếp tục** (không gọi mạng khi đọc danh sách cục bộ).
+- **Tắt và mở lại ứng dụng:** Job C05 đã lưu có thể được phục hồi sau khi khởi động với cấu hình quản trị hợp lệ. Phiên Demo hoàn tất được phục hồi nếu snapshot hợp lệ và các tệp xuất còn đọc được. Bản nháp và Demo chưa hoàn tất không có cơ chế Resume. Danh sách cục bộ không gọi mạng. **Theo dõi** và **Tiếp tục** có thể gọi provider.
 - **Trạng thái `UNKNOWN` (Tạm mất xác nhận từ xa):** Hệ thống khóa nút tạo phiên trùng (HTTP `409 Conflict`). **Không tạo phiên mới để chạy lại**; chỉ nhấn **Theo dõi lại** để kiểm tra lại lượt cũ đã gửi.
 
 ---
 
 ## 7. Năm Tệp Xuất Kết quả và Lược đồ Cột
 
-Mọi phiên hoàn tất (hoặc xuất một phần có ghi nhãn `PARTIAL`) đều tạo đủ **5 tệp nguyên tử** tại **Trung tâm xuất tệp**:
+Phiên hoàn tất hoặc C05 có checkpoint `PARTIAL` đã xác minh tạo **5 tệp** tại **Trung tâm xuất tệp**. Mỗi tệp được thay thế riêng theo cơ chế ghi nguyên tử:
 
 1. `Personalized.csv` — Chỉ các dòng `status=completed`, `classification=PER`.
 2. `Fixed.csv` — Chỉ các dòng `status=completed`, `classification=FIX`.
 3. `Failed.csv` — Chỉ các dòng `status=failed`, `classification` **trống**.
-4. `Combined.csv` — Toàn bộ dòng đã xử lý theo đúng thứ tự `row_index` gốc (UTF-8 BOM, phân tách `;`).
+4. `Combined.csv` — Các dòng đã xử lý theo `row_index` zero-based trong job đã chọn. Bốn tệp CSV dùng UTF-8 BOM và dấu `;`.
 5. `Combined.xlsx` — Sổ tính Excel định dạng sẵn (tiêu đề cố định nền Teal, AutoFilter, tô màu `PER`/`FIX`/`failed`, wrap text cho `reason`/`errors`, định dạng `0.0%` cho `confidence`).
 
 - **Quy tắc bảo toàn:** Với phiên hoàn tất, luôn thỏa mãn `PER + FIX + FAILED = tổng số dòng đã chọn`, mỗi `row_index` xuất hiện đúng 1 lần, giữ nguyên 6 cột gốc.
-- **Bảo vệ chống công thức độc hại (Formula Injection):** Mọi ô văn bản bắt đầu bằng `=`, `+`, `-`, `@` được tự động chèn dấu nháy đơn `'` khi xuất CSV/XLSX để Excel không thực thi công thức ngoài ý muốn.
+- **Bảo vệ công thức:** Sau khi xét dấu cách, tab và xuống dòng ở đầu, văn bản bắt đầu bằng `=`, `+`, `-`, `@` được xuất với dấu nháy đơn `'` đứng trước giá trị nguyên gốc. `source_data_row` là tọa độ nguồn one-based. `source_sheet` trống với CSV.
 - **Lược đồ cột chuẩn:** `provider`, `title`, `product_type`, `size`, `thumbnail`, `designs`, `row_index`, `status`, `classification`, `needs_review`, `confidence`, `reason`, `source_used`, `errors` *(và bổ sung `source_sheet`, `source_data_row` ở cuối khi phiên dùng bộ chọn R03-UX-01)*.
 
 ---
@@ -107,7 +109,7 @@ Mọi phiên hoàn tất (hoặc xuất một phần có ghi nhãn `PARTIAL`) đ
 ## 8. Cách Đọc Cột Độ tin cậy AI (`confidence`) trong Excel
 
 - Cột `confidence` trong `Combined.xlsx` hiển thị dạng phần trăm (ví dụ `92.5%`, giá trị số gốc vẫn giữ là `0.925`).
-- **Độ tin cậy AI (`confidence`) KHÔNG phải là độ chính xác đo kiểm thực tế (measured accuracy).** Đây chỉ là mức tự tin tự ước lượng của mô hình VLM cho riêng sản phẩm đó; mô hình vẫn có thể tự tin cao trên một nhận định sai (đặc biệt là bỏ sót trường hợp cá nhân hóa tinh tế).
+- V2 nhận `confidence` từ JSON do Qwen sinh cho artwork được chọn. Parser chỉ nhận số hữu hạn trong `[0,1]`. Engine giữ FIX hợp lệ đầu tiên nếu không gặp PER hợp lệ, và dừng ở PER hợp lệ đầu tiên. Giá trị xuất thuộc artwork được chọn, chưa hiệu chuẩn với xác suất đúng và không đại diện cho trung bình hay điểm cao nhất của các artwork. FAILED để trống. Demo dùng giá trị giả lập cố định.
 - **Quy trình bắt buộc trong giai đoạn Pilot:**
   - Nhân viên **rà soát thủ công toàn bộ các dòng `PER`, `FIX` và `FAILED`** trước khi chốt dữ liệu nghiệp vụ.
   - Ưu tiên kiểm tra trước các dòng có `needs_review = TRUE`, các dòng có `confidence` thấp, các dòng `source_used = thumbnail` (chỉ dùng ảnh thu nhỏ dự phòng), và toàn bộ `Failed.csv`.
@@ -126,7 +128,7 @@ Mọi phiên hoàn tất (hoặc xuất một phần có ghi nhãn `PARTIAL`) đ
 | Lỗi `409` *"Đang có một phiên phân loại chưa kết thúc"* | Có phiên AI thật khác đang `RUNNING` hoặc `UNKNOWN`. | Vào **Lịch sử phiên** → bấm **Theo dõi** phiên cũ đến khi hoàn tất hoặc `PARTIAL` trước khi gửi phiên mới. |
 | Trạng thái `UNKNOWN` | Mất kết nối tạm thời hoặc không xác nhận được phản hồi từ Modal/Kaggle. | **Tuyệt đối không tạo phiên mới.** Bấm **Theo dõi lại** để truy vấn lại trạng thái phiên cũ. |
 | Ứng dụng không cho thoát khi bấm **Thoát ứng dụng** | Có phiên Demo cục bộ đang xử lý dở. | Chờ vài giây cho phiên Demo chạy xong rồi bấm thoát lại. |
-| Cảnh báo Windows SmartScreen khi mở `Setup.exe` | Bản nội bộ `0.4.0-rc.1` chưa ký số Authenticode (`signed: false`). | Chỉ chạy tệp đã đối chiếu đúng SHA-256 trong `SHA256.json`; không tắt SmartScreen hệ thống. |
+| Cảnh báo Windows SmartScreen khi mở `Setup.exe` | Ứng viên nội bộ chưa ký số hoặc chính sách endpoint yêu cầu kiểm tra thêm. | Dừng cài đặt và báo IT. Chỉ tiếp tục với gói hoặc kênh triển khai được IT phê duyệt theo chính sách. |
 
 ---
 
@@ -140,10 +142,10 @@ Quản trị viên cấu hình **một lần duy nhất** trên máy đã đư�
 {
   "provider": "modal",
   "kaggle_owner": "ten-to-chuc-hop-le",
-  "written_approval": "MA-PHE-DUYET-VAN-BAN-PO",
-  "provider_permitted": true,
-  "data_approval": "MA-PHE-DUYET-DU-LIEU-PO",
-  "media_hosts": ["approved-media-host.example.com"],
+  "written_approval": "",
+  "provider_permitted": false,
+  "data_approval": "",
+  "media_hosts": [],
   "qwen_devices": [0],
   "max_seconds": 300,
   "poll_interval_seconds": 10,
@@ -154,23 +156,25 @@ Quản trị viên cấu hình **một lần duy nhất** trên máy đã đư�
 ```
 
 ### Nguyên tắc bảo mật bắt buộc
-- **Không đặt token/mật khẩu trong `admin.json`, Git hay tệp sản phẩm.** Xác thực Modal/Kaggle được quản lý riêng bằng credential CLI chính thức ngoài ứng dụng (ví dụ `~/.modal.toml` hoặc `%USERPROFILE%\.kaggle\kaggle.json`) với quyền đọc giới hạn cho tài khoản Windows vận hành.
+- `admin.json` chọn provider, app/môi trường, tham chiếu phê duyệt, allowlist và giới hạn chạy. Nó không chứa credential. Approval bằng văn bản do người có thẩm quyền cấp cho phạm vi, dữ liệu, thời hạn và provider. Cờ `provider_permitted` chỉ ghi lại quyết định đã có.
+- Modal dùng SDK 1.6.4 đóng gói trong executable. IT cấp credential cho tài khoản chạy app qua profile `~/.modal.toml` (có thể chỉ định `MODAL_CONFIG_PATH`/`MODAL_PROFILE`) hoặc cặp biến `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET` từ kênh quản lý bí mật. Máy nhân viên không cần Python hay CLI cho Modal. Kaggle gọi CLI chính thức bên ngoài gói và cần thiết lập riêng. Giữ credential ngoài bộ cài, `admin.json` và Git.
+- Quyền provider còn phụ thuộc workspace/app và scope phía worker. Trên Modal, worker kiểm cấu hình `C05_MODAL_ADMIN_JSON`, allowlist và giới hạn lượt. Không dùng Secret đã đóng của G5-A. `--self-check` chỉ xác nhận các phụ thuộc, CA và mã nguồn worker cục bộ. Chưa có bằng chứng đăng nhập từ executable đóng gói trên máy nhân viên hoặc chạy inference end-to-end bằng bản cài.
 - Giao diện người dùng và API `/api/config` **không bao giờ** hiển thị `written_approval`, `data_approval` hay token.
 - Phê duyệt dữ liệu (`data_approval`) và nhà cung cấp (`provider_permitted`) chỉ được bật sau khi có văn bản duyệt thực tế của PO/công ty cho đúng phạm vi dữ liệu; không tái sử dụng mã phê duyệt của đợt nghiệm thu cũ cho dữ liệu mới.
 - Nếu `admin.json` bị sai cú pháp JSON hoặc thiếu điều kiện phê duyệt, ứng dụng tự động khóa chế độ AI thật và lùi an toàn về **Chế độ thử nghiệm (Demo)** (không ghi lộ nội dung cấu hình ra `desktop.log`).
-- Chẩn đoán kỹ thuật chi tiết (`job_id`, `remote_ref`, `attempt`, `raw_error`) nằm riêng trong mục thu gọn **Cài đặt & Quản trị → Khu vực Quản trị viên & Kiểm thử kỹ thuật (C03 / C05)**.
+- Chẩn đoán quản trị hiển thị `job_id`, `remote_ref`, trạng thái và lượt. Chỉ chia sẻ thông tin đã được lọc theo quy định nội bộ.
 
 ---
 
 ## 11. Lưu trữ Dữ liệu, Thời hạn Lưu giữ (Retention) và Dọn dẹp
 
 - **Vị trí lưu cục bộ:**
-  - Nhị phân ứng dụng (chỉ đọc với người dùng thường): `%LOCALAPPDATA%\Programs\ProductClassifierV2\app\`
+  - Nhị phân ứng dụng theo tài khoản hiện tại: `%LOCALAPPDATA%\Programs\ProductClassifierV2\app\`. Thư mục không được coi là chỉ đọc hoặc do administrator bảo vệ. Quyền thực tế phụ thuộc ACL máy. IT dùng quản lý thiết bị và kiểm toàn vẹn theo chính sách công ty.
   - Dữ liệu vận hành & nhật ký: `%LOCALAPPDATA%\ProductClassifierV2\`
     - `config\admin.json` — cấu hình quản trị một lần.
     - `jobs\c05_*\` — từng phiên AI thật (`job.json`, `input.json`, `result-a*.zip`, `exports\`).
     - `jobs\demo_*\` — từng phiên Demo cục bộ (`input.*`, `demo-result.json`, `exports\`).
-    - `desktop.log` — nhật ký vòng đời máy chủ xoay vòng tự động (tối đa `256 KiB × 3` tệp, không ghi token hay nội dung sản phẩm).
+    - `desktop.log` — nhật ký vòng đời có ngưỡng xoay vòng 256.000 byte và tối đa hai bản lưu xoay vòng. `port.txt` lưu cổng gần nhất. Giao diện lưu theme trong trình duyệt theo origin, gồm cả số cổng.
 - **Quy tắc Retention & Dọn dẹp:**
   - Mỗi đợt dữ liệu production/pilot phải có thời hạn lưu giữ ghi rõ trong văn bản phê duyệt PO.
   - Khi đến hạn dọn dẹp: đối chiếu chính xác `job_id` cần xóa trong `jobs\`, xóa đúng prefix tương ứng trên bộ lưu trữ từ xa (nếu có), giữ lại biên bản tổng hợp/bằng chứng kiểm toán theo thỏa thuận và không xóa nhầm dữ liệu của phiên khác.
@@ -183,13 +187,13 @@ Quản trị viên cấu hình **một lần duy nhất** trên máy đã đư�
 ### Gỡ cài đặt an toàn
 1. Đóng ứng dụng Product Classifier V2.
 2. Mở **Windows Settings → Apps → Installed apps → Product Classifier V2 → Uninstall** (hoặc chạy `%LOCALAPPDATA%\Programs\ProductClassifierV2\Uninstall.exe`).
-3. Trình gỡ cài đặt kiểm tra tệp sở hữu `.pcv2-install`, xóa sạch thư mục nhị phân `app\`, lối tắt Desktop/Start Menu và khóa Registry `HKCU`, đồng thời **giữ nguyên 100% dữ liệu người dùng tại `%LOCALAPPDATA%\ProductClassifierV2`**.
+3. Trình gỡ cài đặt kiểm tra marker `.pcv2-install`, xóa bộ cài và đăng ký của tài khoản hiện tại. Runtime mặc định nằm ngoài thư mục cài. Số liệu bảo toàn áp dụng cho các ca đã chạy với runtime tách riêng. Marker là dấu nhận biết thư mục cài, không phải ACL.
 4. Chỉ xóa thủ công `%LOCALAPPDATA%\ProductClassifierV2` nếu đã sao lưu xong toàn bộ kết quả xuất và được phép xóa dữ liệu.
 
 ### Rollback về phiên bản trước
 1. Đóng ứng dụng Product Classifier V2 đang chạy.
-2. Chạy trực tiếp tệp `ProductClassifierV2-<phiên_bản_trước>-x64-Setup.exe` (đã xác minh SHA-256). Bộ cài sẽ thay thế nguyên tử thư mục `app\` bằng bản trước và cập nhật lại Registry mà **không làm mất `config\admin.json` hay lịch sử phiên**.
-3. Hoặc giải nén `ProductClassifierV2-<phiên_bản_trước>-x64-Portable.zip` để chạy dự phòng ngay lập tức (dùng chung `%LOCALAPPDATA%\ProductClassifierV2`).
+2. IT dùng bộ cài phiên bản trước đã duyệt sau khi sao lưu và kiểm tương thích schema trên bản sao. Gói Portable mặc định dùng chung runtime theo người dùng. Dùng thư mục dữ liệu QA riêng để diễn tập.
+3. Bằng chứng hiện tại gồm cài lại cùng phiên bản và phục hồi staging/backup mô phỏng. Với đổi số phiên bản, cần đối chiếu khôi phục lịch sử, cấu hình và checkpoint trước khi quay lại dữ liệu vận hành.
 
 ---
 
@@ -200,7 +204,7 @@ Chi tiết đầy đủ nằm tại [R04_WINDOWS_PACKAGING.md](engineering/R04_W
 - **Môi trường build chuẩn:** CPython `3.12.6` Windows AMD64 với đúng phụ thuộc ghim trong `packaging/windows/requirements-build.txt` + NSIS `v3.12`.
 - **Lệnh build tái lập trên cây mã sạch:**
   ```powershell
-  powershell -ExecutionPolicy Bypass -File packaging/windows/build.ps1 `
+  & .\packaging\windows\build.ps1 `
       -Python "runtime/r04-build-env/Scripts/python.exe" `
       -MakeNsis "<ĐƯỜNG_DẪN>\makensis.exe" `
       -Version "0.4.0-rc.1"
@@ -220,7 +224,7 @@ Theo báo cáo đóng nghiên cứu [R01_RESEARCH_CLOSEOUT.md](engineering/R01_R
 ### Danh mục Cổng Nghiệm thu trước khi Phát hành
 | Cổng | Trạng thái hiện tại | Điều kiện còn thiếu để đóng |
 |---|---|---|
-| **G5-A (Modal vận hành cơ bản)** | **ĐẠT** (`4d4c65e` / job `81b0f968f81348ac`) | Đã xác minh PARTIAL 2/4 → restart → COMPLETED 4/4 và 5 tệp xuất. |
+| **G5-A (Modal vận hành)** | **ĐẠT cho hai lượt nghiệm thu R03** | Job `81b0f968f81348ac`: 2/4 → restart → 4/4. Job UI tích hợp `bdb23ab6521a41f4`: 2/3 → restart → 3/3, đủ năm tệp và Excel native. Bản cài đóng gói chưa chạy inference thực tế. |
 | **G5-B (Bảo mật HTTPS & lỗi media trên production)** | **MỞ (`BLOCKED`)** | Chờ chạy probe HTTPS thực tế theo [R03_G5B_SECURITY_ACCEPTANCE.md](engineering/R03_G5B_SECURITY_ACCEPTANCE.md) hoặc quyết định chấp nhận phạm vi của PO. |
 | **G6 (Chấp nhận giới hạn chất lượng cho Pilot)** | **MỞ (`BLOCKED`)** | Chờ PO ký văn bản chấp nhận ngoại lệ G6 (giới hạn H03 `ai_generated_unreviewed` và mức Recall/F1/Coverage thực tế) kèm quy trình rà soát 100% PER/FIX/FAILED. |
 | **G7 (Đóng gói & Nghiệm thu máy Windows sạch)** | **MỞ (`NOT TESTED` trên máy sạch)** | Đã đạt 12/12 kiểm chứng R04 + 6/6 khoảng trống R05 trên **máy phát triển**; chờ hoàn tất checklist máy sạch độc lập + mở `Combined.xlsx` trong Microsoft Excel native ([R05_LIFECYCLE_AND_CLEAN_MACHINE_QA.md](engineering/R05_LIFECYCLE_AND_CLEAN_MACHINE_QA.md)), đánh giá ký số Authenticode (`signed: false`) và ký duyệt phát hành. |

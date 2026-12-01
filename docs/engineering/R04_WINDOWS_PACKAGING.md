@@ -61,7 +61,7 @@ python -m venv runtime/r04-build-env
 runtime\r04-build-env\Scripts\python.exe -m pip install -r packaging/windows/requirements-build.txt
 
 # 2. Chạy kịch bản đóng gói
-powershell -ExecutionPolicy Bypass -File packaging/windows/build.ps1 `
+& .\packaging\windows\build.ps1 `
     -Python "runtime/r04-build-env/Scripts/python.exe" `
     -MakeNsis "<ĐƯỜNG_DẪN_TỚI>\makensis.exe" `
     -Version "0.4.0-rc.1"
@@ -107,7 +107,7 @@ Thực hiện trên **một máy Windows 10/11 x64 sạch** (chưa cài Python, 
    ```
    Xác nhận `source_dirty` là `false`, `source_commit` khớp commit bàn giao, và SHA-256 khớp tuyệt đối.
 2. **Cài đặt lần đầu:**
-   - Nhấp đúp `ProductClassifierV2-0.4.0-rc.1-x64-Setup.exe` (nếu Windows SmartScreen cảnh báo do bản nội bộ chưa ký số `signed: false`, chọn *More info → Run anyway* theo quy trình nội bộ).
+   - Chỉ dùng bản ứng viên đã được IT phê duyệt qua kênh phân phối được phép. Nếu Windows SmartScreen cảnh báo hoặc chặn, dừng cài đặt và liên hệ IT.
    - Xác nhận không xuất hiện hộp thoại UAC yêu cầu quyền Admin.
    - Xác nhận xuất hiện lối tắt **Product Classifier V2** kèm biểu tượng màu xanh ngọc (Teal) trên Desktop và Start Menu.
 3. **Kiểm tra khởi chạy & bảo mật cơ bản:**
@@ -119,7 +119,7 @@ Thực hiện trên **một máy Windows 10/11 x64 sạch** (chưa cài Python, 
    - Bấm **Thoát ứng dụng**, mở lại từ lối tắt Desktop, vào **Lịch sử phiên** và **Kết quả chi tiết** xác nhận phiên vừa chạy vẫn được khôi phục nguyên vẹn.
 5. **Diễn tập Nâng cấp & Rollback:**
    - **Nâng cấp:** Đóng ứng dụng → chạy bộ cài phiên bản mới hơn (hoặc chạy lại `Setup.exe`) → mở lại ứng dụng xác nhận toàn bộ phiên cũ và `config\admin.json` (nếu có) trong `%LOCALAPPDATA%\ProductClassifierV2` còn nguyên.
-   - **Rollback về phiên bản trước:** Đóng ứng dụng → chạy trực tiếp tệp `ProductClassifierV2-<phiên_bản_trước>-x64-Setup.exe` (giữ nguyên thư mục cài đặt và `%LOCALAPPDATA%\ProductClassifierV2`) hoặc giải nén `Portable.zip` của phiên bản trước. Kiểm tra ứng dụng khởi động và đọc lại được dữ liệu cũ.
+   - **Rollback về phiên bản trước:** IT sao lưu runtime, xác nhận tương thích phiên bản và diễn tập với bản sao trước khi dùng bộ cài phiên bản trước đã duyệt. Gói Portable mặc định dùng chung runtime. Phục hồi staging/backup mô phỏng và cài lại cùng phiên bản là các ca được kiểm ở R04.
    - **Gỡ cài đặt:** Gỡ qua *Settings → Apps → Product Classifier V2 → Uninstall* → xác nhận lối tắt và `%LOCALAPPDATA%\Programs\ProductClassifierV2` đã bị xóa, còn `%LOCALAPPDATA%\ProductClassifierV2` vẫn được giữ lại.
 
 ---
@@ -129,4 +129,4 @@ Thực hiện trên **một máy Windows 10/11 x64 sạch** (chưa cài Python, 
 - **Chưa ký số Authenticode (`signed: false`):** Windows SmartScreen có thể hiển thị cảnh báo *Unknown publisher* trên máy nhân viên mới cho đến khi công ty cấp chứng chỉ ký số.
 - **Chưa có bằng chứng máy sạch R05:** Nghiệm thu hiện tại thực hiện trên máy Windows phát triển; cổng **G7** chỉ đóng sau khi hoàn tất kiểm thử R05 trên máy Windows sạch độc lập.
 - **Cổng G5-B & G6 vẫn mở:** R04 không thay đổi model/policy AI, không chạy GPU/Modal thật và không thay thế nghiệm thu vận hành G5-B hay chấp nhận ngoại lệ G6 của PO.
-- **Giới hạn kiểm thử trên worktree sạch:** 103 ca kiểm thử trong `tests/audit/test_c01.py` và các ca đối chiếu notebook gốc trong `tests/parity/` phụ thuộc thư mục `legacy/private/` (không được phép đưa vào worktree sạch) nên không thể chạy tại đây và không được tính là đạt. Ca `tests/parity/test_performance_qa.py::test_notebook_is_reproducible_and_standalone` thất bại có sẵn từ trước trên Windows checkout do lệch ký tự xuống dòng CRLF/LF của `verification/c04/notebook.ipynb`.
+- **Giới hạn kiểm thử trên worktree Anti:** 103 ca phụ thuộc `legacy/private/` chưa được chạy tại đó. Lỗi byte CRLF/LF đã báo ở ca `test_notebook_is_reproducible_and_standalone` liên quan đến `verification/c06/C06_GPU_Benchmark.ipynb`. Xem kết quả độc lập tại [R07](R07_FINAL_RELEASE_AUDIT.md).

@@ -43,20 +43,20 @@ Toàn bộ 12 hạng mục máy phát triển của R04 (`PASS 12/12` từ `d35c
    - `ProductClassifierV2-0.4.0-rc.1-x64-Portable.zip`
    - `SHA256.json`
    - Kèm script không cần Python: `verification/r05/clean_machine_check.ps1` và 1 bộ tệp mẫu tổng hợp (CSV + XLSX đa sheet không có dữ liệu khách hàng thật).
-4. **Không tắt Windows Defender / SmartScreen hay thay đổi chính sách bảo mật Windows.** Vì bộ cài là bản ứng viên nội bộ chưa ký số (`signed: false`), nếu SmartScreen hỏi xác nhận, ghi chụp màn hình cảnh báo và chọn *More info → Run anyway* theo quy trình nội bộ được PO duyệt.
+4. IT duyệt bộ cài, nguồn phân phối và phương thức chạy script theo chính sách endpoint. Nếu Windows Defender hoặc SmartScreen hiển thị cảnh báo hay chặn, dừng và chuyển IT xử lý. Không thay đổi cấu hình bảo vệ của máy.
 
 ### 3.2. Các bước thực thi & Bằng chứng bắt buộc
 
 | Bước | Thao tác của Operator trên máy sạch | Lệnh / Cách kiểm tra | Bằng chứng cần lưu |
 |---|---|---|---|
-| **S1. Xác minh SHA-256** | Kiểm tra toàn vẹn gói trước khi cài | `powershell -ExecutionPolicy Bypass -File .\clean_machine_check.ps1 -DistDir . -Step VerifyHashes` | Ảnh/log `[PASS]` cho `Setup.exe` & `Portable.zip`, `source_dirty: False`, `source_commit: d35c288...`. |
-| **S2. Cài đặt chuẩn (non-Admin)** | Nhấp đúp `Setup.exe`, hoàn tất wizard không nâng quyền UAC. Sau đó chạy script xác nhận. | `powershell -ExecutionPolicy Bypass -File .\clean_machine_check.ps1 -DistDir . -Step VerifyInstalled` | Xác nhận không có UAC prompt; log `[PASS]` Registry `HKCU`, Desktop/Start Menu shortcut, `--self-check` mã `0`. |
+| **S1. Xác minh SHA-256** | Kiểm tra toàn vẹn gói trước khi cài | `& .\clean_machine_check.ps1 -DistDir . -Step VerifyHashes` | Ảnh/log `[PASS]` cho `Setup.exe` & `Portable.zip`, `source_dirty: False`, commit nguồn khớp báo cáo của bản đã duyệt. |
+| **S2. Cài đặt chuẩn (non-Admin)** | Dùng `Setup.exe` qua kênh IT đã duyệt. Sau đó chạy script xác nhận. | `& .\clean_machine_check.ps1 -DistDir . -Step VerifyInstalled` | Ghi thư mục cài, HKCU, lối tắt và `--self-check` mã `0`. |
 | **S3. Khởi chạy & Chống mở trùng** | Nhấp đúp lối tắt **Product Classifier V2** trên Desktop. Khi ứng dụng đã mở, nhấp đúp lối tắt lần 2. | Xác nhận trình duyệt mở `http://127.0.0.1:8595`, chế độ **Demo cục bộ**; lần 2 hiện hộp thoại *"Ứng dụng đang chạy..."* và không tạo server thứ 2. | Ảnh chụp cửa sổ Desktop Host, giao diện Dark/Light Mode, và hộp thoại chống mở trùng. |
 | **S4. Luồng Demo CSV & XLSX đa sheet** | Nhập 1 CSV + 1 XLSX đa sheet; chọn sheet, ánh xạ cột, chọn khoảng dòng tùy chọn; chạy **Chạy thử nghiệm (Giả lập)**; tải đủ 5 tệp xuất. | Xác nhận 5 tệp (`Personalized.csv`, `Fixed.csv`, `Failed.csv`, `Combined.csv`, `Combined.xlsx`) tải được và đủ dòng. | Ảnh chụp màn hình Kết quả chi tiết, Trung tâm xuất tệp và thư mục tải về. |
 | **S5. Kiểm tra Microsoft Excel native** | Mở trực tiếp `Combined.xlsx` bằng **Microsoft Excel** (không sửa, không lưu đè). | Xác nhận: (a) Không có hộp thoại cảnh báo hỏng/repair workbook; (b) Tiếng Việt có dấu đúng; (c) Hàng tiêu đề cố định (Freeze Panes) màu Teal `#0F766E` + AutoFilter; (d) Màu `PER` xanh lá, `FIX` xanh dương, `status=failed` đỏ nhạt và ô `classification` trống; (e) Cột `confidence` hiển thị dạng `%` (`0.0%`); (f) Chuỗi bắt đầu bằng `=`, `+`, `-`, `@` hiển thị như văn bản thường (không thực thi công thức). | Ảnh chụp màn hình Microsoft Excel mở `Combined.xlsx` + ghi chú đạt/không đạt. |
 | **S6. Khởi động lại & Phục hồi lịch sử** | Nhấn **Thoát ứng dụng**, mở lại từ lối tắt Desktop, vào **Lịch sử phiên** và **Kết quả chi tiết**. | Xác nhận phiên Demo vừa chạy xuất hiện đầy đủ và tải lại được cả 5 tệp xuất. | Ảnh chụp màn hình Lịch sử phiên sau khởi động lại. |
-| **S7. Nâng cấp & Rollback** | Đóng ứng dụng → chạy lại `Setup.exe` (hoặc bản cũ hơn khi diễn tập rollback) → mở lại ứng dụng. | Xác nhận cài đè thành công và toàn bộ lịch sử trong `%LOCALAPPDATA%\ProductClassifierV2` còn nguyên. | Ảnh chụp sau nâng cấp/rollback + xác nhận dữ liệu giữ nguyên. |
-| **S8. Gỡ cài đặt & Bảo toàn dữ liệu** | Gỡ cài đặt từ *Windows Settings → Apps → Product Classifier V2 → Uninstall*. | `powershell -ExecutionPolicy Bypass -File .\clean_machine_check.ps1 -DistDir . -Step VerifyUninstalled` | Log `[PASS]` xóa binary/shortcut/Registry `HKCU`, giữ nguyên `%LOCALAPPDATA%\ProductClassifierV2`. |
+| **S7. Nâng cấp & Rollback** | Đóng app, sao lưu bản sao runtime tổng hợp, chạy bộ cài đã xác nhận tương thích. | So sánh lịch sử, export và cấu hình với bản sao trước thao tác. | Ghi rõ phiên bản hai đầu, dữ liệu so sánh và kết quả. |
+| **S8. Gỡ cài đặt & Bảo toàn dữ liệu** | Gỡ từ *Windows Settings → Apps → Product Classifier V2 → Uninstall*. | `& .\clean_machine_check.ps1 -DistDir . -Step VerifyUninstalled -FormerInstallDir $installDir` | Xác nhận binary/shortcut/HKCU đã gỡ. So các hash job/config trước và sau theo phạm vi thử. |
 | **S9. Kiểm tra Portable ZIP** | Giải nén `Portable.zip` vào một thư mục có dấu tiếng Việt, chạy `ProductClassifierV2.exe`. | Xác nhận chạy sạch không cần cài đặt hay Python hệ thống. | Ảnh chụp chạy từ thư mục Portable Unicode. |
 
 ### 3.3. Kịch bản tái lập đã đóng gói trong repo
