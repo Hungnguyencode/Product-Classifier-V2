@@ -176,7 +176,7 @@ test('Task 3: Cloud Connection states, active-job lock, and cross-workspace Resu
   assert.equal(get('modalDisconnectBtn').disabled, false);
 
   // 3. Cross-workspace & legacy job Resume protection
-  const pausedA = { job_id: 'j1', mode: 'v2_engine', provider: 'modal', state: 'INTERRUPTED', modal_connection: { workspace: 'ws-a', environment: 'pilot', app: 'app-a', function_id: 'fu-1' } };
+  const pausedA = { job_id: 'j1', mode: 'v2_engine', provider: 'modal', state: 'INTERRUPTED', modal_connection: { workspace: 'ws-a', environment: 'pilot', app: 'app-a', deployment_version: 2, function_id: 'fu-1' } };
   const pausedB = { job_id: 'j2', mode: 'v2_engine', provider: 'modal', state: 'INTERRUPTED', modal_connection: { workspace: 'ws-b', environment: 'pilot', app: 'app-b', function_id: 'fu-2' } };
   const pausedLegacy = { job_id: 'j3', mode: 'v2_engine', provider: 'modal', state: 'INTERRUPTED', modal_connection: null };
   assert.equal(modalResumeCheck(pausedA).allowed, true);
@@ -191,6 +191,15 @@ test('Task 3: Cloud Connection states, active-job lock, and cross-workspace Resu
   assert.equal(get('modalDisconnectBtn').disabled, true);
   assert.equal(get('modalCheckBtn').disabled, false);
   assert.equal(get('modalConnLockNotice').classList.has('hidden'), false);
+
+  state.modalConnection.state = 'DISCONNECTED';
+  state.modalConnection.binding = null;
+  state.engineJobs = [{ ...pausedA, state: 'UNKNOWN' }];
+  renderCloudConnection();
+  assert.equal(get('modalConnectBtn').disabled, false);
+  assert.equal(get('modalDisconnectBtn').disabled, true);
+  assert.match(get('modalProfileSelect').innerHTML, /company-a/);
+  assert.doesNotMatch(get('modalProfileSelect').innerHTML, /company-b/);
 
   // 5. Legacy 404 UNAVAILABLE state
   state.engineJobs = [];

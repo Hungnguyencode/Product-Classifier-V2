@@ -354,7 +354,9 @@
       cur.workspace === jobBinding.workspace &&
       cur.environment === jobBinding.environment &&
       cur.app === jobBinding.app &&
-      (!jobBinding.function_id || !cur.function_id || cur.function_id === jobBinding.function_id);
+      cur.app_id === jobBinding.app_id &&
+      cur.deployment_version === jobBinding.deployment_version &&
+      cur.function_id === jobBinding.function_id;
     if (!sameBinding) {
       return {
         allowed: false,
@@ -2056,7 +2058,13 @@
       return;
     }
 
-    const profiles = mc.profiles || [];
+    const lockedJobs = state.engineJobs.filter(j => ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state));
+    const reconnectOnly = lockedByJob && mc.state === "DISCONNECTED" && !mc.binding;
+    const profiles = (mc.profiles || []).filter(p => !reconnectOnly || lockedJobs.every(job => {
+      const binding = job.modal_connection;
+      return binding && p.expected_workspace === binding.workspace &&
+        p.app === binding.app && p.environment === binding.environment;
+    }));
     const prevVal = sel.value;
     if (profiles.length === 0) {
       sel.innerHTML = `<option value="">Chưa có hồ sơ Modal do IT cấu hình</option>`;
@@ -2091,8 +2099,11 @@
       connectBtn.textContent = busy ? "Đang xử lý..." : "Kết nối";
     }
 
-    sel.disabled = busy || lockedByJob || profiles.length === 0;
-    connectBtn.disabled = busy || lockedByJob || profiles.length === 0;
+    if (reconnectOnly && profiles.length > 0) {
+      reasonEl.textContent = "Chọn lại hồ sơ gốc để theo dõi phiên chưa hoàn tất. Máy chủ sẽ xác minh đúng deployment trước khi kết nối.";
+    }
+    sel.disabled = busy || (lockedByJob && !reconnectOnly) || profiles.length === 0;
+    connectBtn.disabled = busy || (lockedByJob && !reconnectOnly) || profiles.length === 0;
     checkBtn.disabled = busy || (!isConnected && !isInvalid);
     disconnectBtn.disabled = busy || lockedByJob || (!isConnected && !isInvalid);
 

@@ -171,6 +171,7 @@ def test_scope_rechecked_before_submission_and_changed_credential_blocks(setup):
     assert setup.engine.connection_status()["state"] == "INVALID"
     job = setup.engine.discover_jobs()[0]
     assert job["status"]["attempt"] == 0
+    assert job["status"]["state"] == "FAILED" and setup.engine.find_active_or_unknown_job() is None
     setup.checks["version"] = 4
     with pytest.raises(mc.ConnectionError, match="DEPLOYMENT_CHANGED"):
         setup.engine.change_connection("check")

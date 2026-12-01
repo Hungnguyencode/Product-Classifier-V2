@@ -322,7 +322,11 @@ def _format_c05_status(
     remote_state = str(snap.get("state", "UNKNOWN"))
     last_known = snap.get("last_known_state")
 
-    if remote_state in ("PREPARED", "SUBMITTING", "QUEUED"):
+    if remote_state == "PREPARED" and snap.get("modal_connection") is not None and snap.get("attempt") == 0:
+        # Managed Modal verifies scope before reserving an attempt. An abandoned
+        # local draft is neither an active call nor a resumable checkpoint.
+        ui_state = "FAILED"
+    elif remote_state in ("PREPARED", "SUBMITTING", "QUEUED"):
         ui_state = "STARTING"
     elif remote_state in ("RUNNING", "OUTPUT_READY"):
         ui_state = "RUNNING"
@@ -359,6 +363,8 @@ def _format_c05_status(
     )
 
     error_msg = None
+    if ui_state == "FAILED" and remote_state == "PREPARED":
+        error_msg = "No Modal attempt was submitted for this job."
     if remote_state == "UNKNOWN":
         error_msg = (
             f"Remote status is UNKNOWN (last known: {last_known or 'unknown'}). "
@@ -702,7 +708,8 @@ class C05ProductionEngineAdapter:
         if self.profiles is not None and snap.get("state") in ACTIVE_OR_UNKNOWN_REMOTE_STATES:
             backend = self.require_remote_job(job_id)
 
-        if snap.get("state") in ("PREPARED", "SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN"):
+        if snap.get("state") in ("SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN") or (
+                self.profiles is None and snap.get("state") == "PREPARED"):
             snap = backend.poll()
         if snap.get("state") == "OUTPUT_READY":
             try:
