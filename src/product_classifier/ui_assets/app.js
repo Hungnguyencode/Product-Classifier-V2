@@ -4,31 +4,31 @@
   const VIEW_META = {
     dashboard: {
       title: "Tổng quan",
-      subtitle: "Theo dõi phiên phân loại, phân bổ PER/FIX và tiến độ đã xác minh."
+      subtitle: "Theo dõi phiên phân loại, phân bổ kết quả và tiến độ đã xác minh."
     },
     new: {
       title: "Phân loại mới",
-      subtitle: "Nhập CSV/XLSX, chọn worksheet, ánh xạ cột, khoảng dòng và bắt đầu phiên mới."
+      subtitle: "Nhập CSV/XLSX, chọn bảng tính, khớp cột, chọn khoảng dòng và bắt đầu."
     },
     processing: {
       title: "Đang xử lý",
-      subtitle: "Giám sát trạng thái phiên từ checkpoint đã xác minh (không bịa tiến độ thời gian thực)."
+      subtitle: "Theo dõi trạng thái phiên từ điểm lưu tiến độ đã xác minh."
     },
     history: {
       title: "Lịch sử phiên",
-      subtitle: "Tra cứu phiên đã lưu cục bộ, mở lại kết quả hoặc tiếp tục từ checkpoint."
+      subtitle: "Tra cứu phiên lưu cục bộ, xem lại kết quả ngoại tuyến hoặc tiếp tục phiên tạm dừng."
     },
     results: {
       title: "Kết quả chi tiết",
-      subtitle: "Lọc theo PER, FIX, FAILED, cờ cần rà soát và xem giải thích bằng chứng."
+      subtitle: "Lọc PER, FIX, FAILED, cờ ưu tiên rà soát và xem chi tiết từng sản phẩm."
     },
     exports: {
       title: "Trung tâm xuất tệp",
-      subtitle: "Tải đầy đủ 5 tệp chuẩn CSV/XLSX bảo toàn dữ liệu gốc và chống công thức độc hại."
+      subtitle: "Tải 5 tệp chuẩn Excel và CSV, bảo toàn dữ liệu gốc và trung hòa công thức."
     },
     settings: {
-      title: "Cài đặt & Quản trị",
-      subtitle: "Giao diện Sáng/Tối, trạng thái backend đã cấu hình và chẩn đoán kỹ thuật."
+      title: "Cài đặt & Kết nối",
+      subtitle: "Giao diện Sáng/Tối, quản lý kết nối Cloud và quản trị kỹ thuật."
     }
   };
 
@@ -45,73 +45,99 @@
     COMPLETED: "Hoàn tất",
     FAILED: "Lỗi xử lý",
     CANCELLED: "Đã hủy",
-    UNKNOWN: "Không xác định",
+    UNKNOWN: "Chưa xác định",
     INVALID: "Tệp không hợp lệ"
   };
 
+  const MODAL_ERROR_VI = {
+    INVALID_PROFILE_CONFIG: "Tệp cấu hình hồ sơ Modal (modal-profiles.json) không hợp lệ. Vui lòng liên hệ IT kiểm tra.",
+    UNKNOWN_PROFILE: "Hồ sơ Modal đã chọn không tồn tại trong cấu hình IT.",
+    MISSING_CREDENTIALS: "Thiếu tệp chứng thực của hồ sơ đã chọn. Vui lòng liên hệ IT cấp phát đúng kênh bảo mật.",
+    INVALID_CREDENTIALS: "Tệp chứng thực của hồ sơ không đúng định dạng yêu cầu.",
+    AUTHENTICATION_FAILED: "Xác thực với máy chủ Modal thất bại. Kiểm tra lại chứng thực do IT cấp.",
+    WORKSPACE_MISMATCH: "Workspace thực tế trên Modal không khớp với workspace khai báo trong hồ sơ.",
+    DEPLOYMENT_UNAVAILABLE: "Ứng dụng AI trên workspace và môi trường đích chưa sẵn sàng hoặc chưa triển khai.",
+    DEPLOYMENT_CHANGED: "Phiên bản triển khai trên Modal đã thay đổi so với lúc kết nối. Hãy ngắt và kết nối lại khi không có phiên chạy.",
+    SCOPE_MISMATCH: "Phạm vi phê duyệt phía máy chủ Modal không khớp hồ sơ cục bộ.",
+    APPROVAL_EXPIRED: "Thời hạn phê duyệt của hồ sơ Modal này đã hết hiệu lực.",
+    PROFILE_CHANGED: "Hồ sơ hoặc chứng thực cục bộ đã thay đổi kể từ lúc kết nối.",
+    UNSUPPORTED_SDK_CONFIG: "Cấu hình Modal SDK cục bộ không đúng phiên bản hoặc endpoint chính thức.",
+    CONNECTION_CHECK_FAILED: "Không thể xác minh kết nối hiện tại với máy chủ Modal.",
+    INVALID_CONNECTION_REQUEST: "Yêu cầu thay đổi kết nối không hợp lệ.",
+    JOB_ACTIVE_OR_UNKNOWN: "Không thể đổi hoặc ngắt kết nối khi đang có phiên hoạt động hoặc chưa xác định (UNKNOWN).",
+    DISCONNECTED: "Hiện chưa kết nối hồ sơ Modal nào.",
+    CONNECTION_BUSY: "Đang có thao tác kết nối khác xử lý. Vui lòng đợi hoàn tất.",
+    UNAVAILABLE: "Chế độ máy chủ hiện tại không hỗ trợ quản lý kết nối Modal động."
+  };
+
   const FIELD_META = [
-    { key: "provider", label: "Nhà cung cấp (provider)", required: true },
-    { key: "title", label: "Tiêu đề sản phẩm (title)", required: true },
-    { key: "product_type", label: "Loại sản phẩm (product_type)", required: true },
-    { key: "size", label: "Kích thước (size)", required: true },
-    { key: "designs", label: "Đường dẫn thiết kế (designs)", required: false, media: true },
-    { key: "thumbnail", label: "Ảnh thu nhỏ (thumbnail)", required: false, media: true }
+    { key: "provider", label: "Nhà cung cấp", required: true },
+    { key: "title", label: "Tiêu đề sản phẩm", required: true },
+    { key: "product_type", label: "Loại sản phẩm", required: true },
+    { key: "size", label: "Kích thước", required: true },
+    { key: "designs", label: "Đường dẫn thiết kế", required: false, media: true },
+    { key: "thumbnail", label: "Ảnh thu nhỏ", required: false, media: true }
   ];
 
   const EVIDENCE_DESC_VI = {
     personal_photo: "Có ảnh chụp người thật mang tính cá nhân trên vùng in.",
     personal_text: "Có tên riêng, họ gia đình hoặc thông điệp cá nhân hóa cụ thể.",
     personal_collage: "Bố cục ghép ảnh kỷ niệm / gia đình mang tính cá nhân.",
-    personal_subject: "Chủ thể cá nhân hóa (người/thú cưng riêng kèm ngữ cảnh cá nhân).",
-    commercial_art: "Đồ họa thương mại hoặc fan art cố định, không có dấu hiệu cá nhân.",
+    personal_subject: "Chủ thể cá nhân hóa kèm ngữ cảnh cá nhân.",
+    commercial_art: "Đồ họa thương mại hoặc thiết kế cố định, không có dấu hiệu cá nhân.",
     generic_design: "Thiết kế mẫu chung, họa tiết lặp, phong cảnh hoặc chữ chung.",
-    ambiguous: "Bằng chứng chưa thật rõ ràng — đã gắn cờ cần nhân viên rà soát.",
-    V2_PERSONAL_PHOTO: "Bằng chứng ảnh chụp cá nhân (V2).",
-    V2_PERSONAL_NAME: "Bằng chứng tên riêng cá nhân hóa (V2).",
-    V2_GENERIC_ART: "Đồ họa thương mại / thiết kế cố định (V2).",
-    V2_GENERIC_TYPOGRAPHY: "Typography chung không mang dấu hiệu cá nhân (V2).",
-    V2_REVIEW_AMBIGUOUS: "Trường hợp nhập nhằng, nên rà soát thủ công.",
-    MEDIA_UNREACHABLE: "Không truy cập hoặc tải được tệp media sản phẩm.",
-    NO_DECODABLE_MEDIA: "Không giải mã được bất kỳ ảnh thiết kế hay thumbnail nào.",
-    NO_VALID_INFERENCE: "Mô hình không trả về kết quả suy luận hợp lệ.",
-    MEDIA_ERROR: "Có ít nhất một đường dẫn ảnh gặp lỗi khi tải/giải mã."
+    ambiguous: "Bằng chứng chưa rõ ràng — hệ thống gắn cờ ưu tiên rà soát.",
+    V2_PERSONAL_PHOTO: "Bằng chứng ảnh chụp cá nhân.",
+    V2_PERSONAL_NAME: "Bằng chứng tên riêng cá nhân hóa.",
+    V2_GENERIC_ART: "Đồ họa thương mại / thiết kế cố định.",
+    V2_GENERIC_TYPOGRAPHY: "Chữ trang trí chung, không mang dấu hiệu cá nhân.",
+    V2_REVIEW_AMBIGUOUS: "Trường hợp nhập nhằng, nên ưu tiên kiểm tra.",
+    MEDIA_UNREACHABLE: "Không truy cập hoặc tải được tệp ảnh sản phẩm.",
+    NO_DECODABLE_MEDIA: "Không giải mã được bất kỳ ảnh thiết kế hay ảnh thu nhỏ nào.",
+    NO_VALID_INFERENCE: "Mô hình không trả về kết quả hợp lệ.",
+    MEDIA_ERROR: "Có ít nhất một đường dẫn ảnh gặp lỗi khi tải hoặc giải mã."
   };
 
-  const EXPORT_SPECS = [
+  const PRIMARY_EXPORT_SPECS = [
     {
-      key: "personalized_csv",
-      filename: "Personalized.csv",
-      title: "Cá nhân hóa (PER)",
-      badgeClass: "badge-per",
-      desc: "Danh sách sản phẩm được phân loại Cá nhân hóa (PER), đầy đủ 6 cột gốc và độ tin cậy."
-    },
-    {
-      key: "fixed_csv",
-      filename: "Fixed.csv",
-      title: "Cố định (FIX)",
-      badgeClass: "badge-fix",
-      desc: "Danh sách sản phẩm thiết kế Cố định (FIX), giữ nguyên thứ tự index gốc."
-    },
-    {
-      key: "failed_csv",
-      filename: "Failed.csv",
-      title: "Lỗi xử lý (FAILED)",
-      badgeClass: "badge-fail",
-      desc: "Các dòng lỗi kỹ thuật (thiếu/hỏng media hoặc lỗi suy luận). Cột classification để trống."
+      key: "combined_xlsx",
+      filename: "Combined.xlsx",
+      title: "Sổ tính Excel tổng hợp (Khuyến nghị)",
+      badgeClass: "badge-teal",
+      featured: true,
+      desc: "Mở trực tiếp bằng Microsoft Excel: giữ đủ cột gốc, tô màu PER/FIX/FAILED, định dạng % và bảo vệ chống công thức."
     },
     {
       key: "combined_csv",
       filename: "Combined.csv",
-      title: "Tổng hợp CSV",
+      title: "Tệp CSV tổng hợp",
       badgeClass: "badge-teal",
-      desc: "Toàn bộ dòng đã xử lý theo thứ tự gốc (UTF-8 BOM, dấu ;, chống công thức độc hại)."
+      featured: true,
+      desc: "Toàn bộ sản phẩm theo thứ tự gốc (UTF-8 BOM, phân tách bằng dấu ;, trung hòa ký tự công thức đầu ô)."
+    }
+  ];
+
+  const SECONDARY_EXPORT_SPECS = [
+    {
+      key: "personalized_csv",
+      filename: "Personalized.csv",
+      title: "Nhóm Cá nhân hóa (PER)",
+      badgeClass: "badge-per",
+      desc: "Chỉ gồm các dòng phân loại PER cùng thông tin gốc và điểm tin cậy."
     },
     {
-      key: "combined_xlsx",
-      filename: "Combined.xlsx",
-      title: "Tổng hợp Excel",
-      badgeClass: "badge-teal",
-      desc: "Sổ tính Excel chuẩn mở trực tiếp bằng Microsoft Excel, bảo toàn tiếng Việt và 6 cột gốc."
+      key: "fixed_csv",
+      filename: "Fixed.csv",
+      title: "Nhóm Cố định (FIX)",
+      badgeClass: "badge-fix",
+      desc: "Chỉ gồm các dòng thiết kế cố định FIX theo đúng thứ tự nguồn."
+    },
+    {
+      key: "failed_csv",
+      filename: "Failed.csv",
+      title: "Nhóm Lỗi xử lý (FAILED)",
+      badgeClass: "badge-fail",
+      desc: "Các dòng lỗi kỹ thuật (ảnh hỏng/không tải được); cột phân loại để trống."
     }
   ];
 
@@ -119,9 +145,19 @@
   const state = {
     view: "dashboard",
     theme: "dark",
+    dashScope: "auto", // "auto" | "real" | "demo" | "all"
     config: null,
     submitting: false,
-    // Separate state #1: New file import draft (never mixed with viewedJob)
+    modalConnection: {
+      supported: null, // null (unknown) | true (managed API) | false (404 legacy)
+      state: "DISCONNECTED",
+      profiles: [],
+      profile_id: null,
+      binding: null,
+      error: null,
+      busy: false,
+      lastMessage: ""
+    },
     importDraft: {
       filename: "",
       content_b64: "",
@@ -135,9 +171,8 @@
       validated: null,
       error: ""
     },
-    // Separate state #2: Currently viewed/monitored saved or active job
     viewedJob: {
-      mode: null, // "v2_engine" | "demo"
+      mode: null,
       jobId: null,
       data: null,
       results: null,
@@ -147,10 +182,8 @@
       filter: "ALL",
       search: ""
     },
-    // Separate state #3: Saved jobs history (C05 persisted + in-session demo)
     engineJobs: [],
     demoJobs: [],
-    // Separate state #4: Admin C03 synthetic verification
     c03JobId: null,
     c03Timer: null,
     pollTimer: null
@@ -163,7 +196,8 @@
 
   function invalidateDraft() {
     state.importDraft.validated = null;
-    $("draftPreviewCard").classList.add("hidden");
+    const prev = $("draftPreviewCard");
+    if (prev) prev.classList.add("hidden");
     updateStartButtonsAvailability();
     return ++draftRevision;
   }
@@ -199,11 +233,34 @@
     }, 4200);
   }
 
+  function formatBytes(bytes) {
+    if (typeof bytes !== "number" || !isFinite(bytes) || bytes <= 0) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  }
+
+  // F13: Format ONLY real persisted timestamps; never fabricate when absent or invalid
+  function formatTimestampVi(isoStr) {
+    if (!isoStr || typeof isoStr !== "string") return "—";
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return "—";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function formatModalError(code) {
+    if (!code) return "";
+    return MODAL_ERROR_VI[code] || `Lỗi kết nối Modal (${code}).`;
+  }
+
   function formatStateVi(st, remoteState) {
     if (!st) return "—";
     const vi = STATE_LABELS_VI[st] || st;
-    const code = remoteState && remoteState !== st ? `${st} / ${remoteState}` : st;
-    return `${vi} (${code})`;
+    if (remoteState && remoteState !== st && remoteState !== "COMPLETED") {
+      return `${vi} (${STATE_LABELS_VI[remoteState] || remoteState})`;
+    }
+    return vi;
   }
 
   function formatStateHtml(st, remoteState) {
@@ -233,18 +290,22 @@
     const isDemo = job.mode === "demo" || job.is_demo;
     const seconds = isDemo ? job.elapsed_seconds : job.attempt_elapsed_seconds;
     const attempt = job.verified_attempt;
-    const label = isDemo ? "Thời gian Demo" :
-      `Thời gian lượt${attempt != null ? ` #${attempt}` : ""} đã xác minh`;
+    const label = isDemo
+      ? "Thời gian giả lập"
+      : `Thời gian lượt${attempt != null ? ` #${attempt}` : ""} đã xác minh`;
     return { label, value: typeof seconds === "number" ? formatDuration(seconds) : "—" };
   }
 
   function formatProviderLabel(job) {
     if (!job) return "—";
-    if (job.mode === "demo" || job.is_demo) return "Giả lập cục bộ (Demo)";
+    if (job.mode === "demo" || job.is_demo) return "Thử nghiệm (Giả lập)";
     const p = (job.provider || "").toLowerCase();
-    if (p === "modal") return "Modal (AI thật · C05)";
-    if (p === "kaggle") return "Kaggle (AI thật · C05)";
-    return p || "Nhà cung cấp chưa xác định";
+    if (p === "modal") {
+      const ws = job.modal_connection && job.modal_connection.workspace;
+      return ws ? `AI thật · Modal (${ws})` : "AI thật · Modal";
+    }
+    if (p === "kaggle") return "AI thật · Kaggle";
+    return p || "Chưa xác định";
   }
 
   function formatSelectionRange(sel, rowCount) {
@@ -263,6 +324,46 @@
     return merged;
   }
 
+  function hasActiveOrUnknownEngineJob() {
+    return state.engineJobs.some((j) => ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state));
+  }
+
+  // Task 3: Check whether a paused Modal job matches the currently verified workspace binding
+  function modalResumeCheck(job) {
+    if (!job || job.mode === "demo" || job.is_demo) return { allowed: false, reason: "" };
+    if (job.state !== "INTERRUPTED") return { allowed: false, reason: "" };
+    const mc = state.modalConnection;
+    if (mc.supported !== true || (job.provider || "").toLowerCase() !== "modal") {
+      return { allowed: true, reason: "" };
+    }
+    const jobBinding = job.modal_connection;
+    if (!jobBinding || !jobBinding.workspace) {
+      return {
+        allowed: false,
+        reason: "Phiên lịch sử này không lưu ràng buộc workspace — chỉ xem kết quả cục bộ, không thể tiếp tục."
+      };
+    }
+    if (mc.state !== "CONNECTED" || !mc.binding) {
+      return {
+        allowed: false,
+        reason: `Cần kết nối lại đúng hồ sơ Modal thuộc workspace "${jobBinding.workspace}" để tiếp tục phiên.`
+      };
+    }
+    const cur = mc.binding;
+    const sameBinding =
+      cur.workspace === jobBinding.workspace &&
+      cur.environment === jobBinding.environment &&
+      cur.app === jobBinding.app &&
+      (!jobBinding.function_id || !cur.function_id || cur.function_id === jobBinding.function_id);
+    if (!sameBinding) {
+      return {
+        allowed: false,
+        reason: `Phiên thuộc workspace "${jobBinding.workspace}" (${jobBinding.app}/${jobBinding.environment}), khác kết nối hiện tại "${cur.workspace}". Không cho phép tiếp tục qua workspace khác.`
+      };
+    }
+    return { allowed: true, reason: "" };
+  }
+
   function updateAdminDiag(info) {
     const el = $("adminDiagLog");
     if (el) el.textContent = JSON.stringify(info, null, 2);
@@ -275,21 +376,21 @@
     return parts.map((code) => EVIDENCE_DESC_VI[code] || code);
   }
 
-  // --- Theme Management ---
+  // --- Theme Management (F17 single toggle + Settings cards) ---
   function applyTheme(theme) {
     const safe = theme === "light" ? "light" : "dark";
     state.theme = safe;
-    document.documentElement.setAttribute("data-theme", safe);
+    if (document.documentElement && document.documentElement.setAttribute) {
+      document.documentElement.setAttribute("data-theme", safe);
+    }
     try {
       localStorage.setItem("pcv2_theme", safe);
     } catch (_) {}
     const isDark = safe === "dark";
+    const topIcon = $("topbarThemeIcon");
     const topLabel = $("topbarThemeLabel");
-    if (topLabel) topLabel.textContent = isDark ? "Giao diện Tối" : "Giao diện Sáng";
-    const sideIcon = $("sidebarThemeIcon");
-    const sideLabel = $("sidebarThemeLabel");
-    if (sideIcon) sideIcon.textContent = isDark ? "☀" : "☾";
-    if (sideLabel) sideLabel.textContent = isDark ? "Chuyển sang giao diện Sáng" : "Chuyển sang giao diện Tối";
+    if (topIcon) topIcon.textContent = isDark ? "☀" : "☾";
+    if (topLabel) topLabel.textContent = isDark ? "Chế độ Sáng" : "Chế độ Tối";
     const cardDark = $("themeCardDark");
     const cardLight = $("themeCardLight");
     if (cardDark) cardDark.classList.toggle("active", isDark);
@@ -319,9 +420,12 @@
         navBtn.setAttribute("aria-selected", active ? "true" : "false");
       }
     });
-    $("pageTitle").textContent = VIEW_META[viewName].title;
-    $("pageSubtitle").textContent = VIEW_META[viewName].subtitle;
-    $("sidebar").classList.remove("open");
+    const pt = $("pageTitle");
+    const ps = $("pageSubtitle");
+    if (pt) pt.textContent = VIEW_META[viewName].title;
+    if (ps) ps.textContent = VIEW_META[viewName].subtitle;
+    const sb = $("sidebar");
+    if (sb) sb.classList.remove("open");
 
     if (viewName === "dashboard") renderDashboard();
     if (viewName === "new") renderConflictBanner();
@@ -339,7 +443,10 @@
       populateJobSelectors();
       renderExportCenter();
     }
-    if (viewName === "settings") renderSettings();
+    if (viewName === "settings") {
+      renderSettings();
+      renderCloudConnection();
+    }
   }
 
   // --- API Fetching ---
@@ -351,9 +458,133 @@
       renderGlobalConfigBadges();
       renderSettings();
       updateStartButtonsAvailability();
-    } catch (err) {
-      showToast("Không thể đọc cấu hình cục bộ từ máy chủ.", "fail");
+    } catch (_) {
+      showToast("Không thể đọc cấu hình từ máy chủ cục bộ.", "fail");
     }
+  }
+
+  async function loadModalConnection() {
+    try {
+      const resp = await fetch("/api/modal/connection");
+      const data = await resp.json();
+      if (resp.status === 404) {
+        state.modalConnection = {
+          supported: false,
+          state: "UNAVAILABLE",
+          profiles: [],
+          profile_id: null,
+          binding: null,
+          error: data.error || "UNAVAILABLE",
+          busy: false,
+          lastMessage: ""
+        };
+      } else if (resp.ok) {
+        state.modalConnection = {
+          supported: true,
+          state: data.state || "DISCONNECTED",
+          profiles: Array.isArray(data.profiles) ? data.profiles : [],
+          profile_id: data.profile_id || null,
+          binding: data.binding || null,
+          error: data.error || null,
+          busy: false,
+          lastMessage: state.modalConnection.lastMessage || ""
+        };
+      } else {
+        state.modalConnection = {
+          supported: true,
+          state: "INVALID",
+          profiles: [],
+          profile_id: null,
+          binding: null,
+          error: data.error || "INVALID_PROFILE_CONFIG",
+          busy: false,
+          lastMessage: ""
+        };
+      }
+    } catch (_) {
+      state.modalConnection.error = "CONNECTION_CHECK_FAILED";
+    }
+    renderGlobalConfigBadges();
+    renderCloudConnection();
+    updateStartButtonsAvailability();
+    if (state.view === "processing") renderProcessing();
+    if (state.view === "history") renderHistory();
+    if (state.view === "dashboard") renderDashboard();
+  }
+
+  async function performModalConnectionAction(action, body) {
+    if (state.modalConnection.busy || state.modalConnection.supported !== true) return;
+    state.modalConnection.busy = true;
+    state.modalConnection.lastMessage = "";
+    renderCloudConnection();
+
+    const errBox = $("modalConnErrorBox");
+    if (errBox) errBox.innerHTML = "";
+    try {
+      const resp = await fetch(`/api/modal/connection/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {})
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        const msg = formatModalError(data.error);
+        state.modalConnection.lastMessage = msg;
+        if (errBox) {
+          errBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
+        }
+        updateAdminDiag({ action: `modal_${action}`, status: resp.status, error: data.error || null });
+        showToast(msg, "fail");
+      } else {
+        state.modalConnection = {
+          supported: true,
+          state: data.state || "DISCONNECTED",
+          profiles: Array.isArray(data.profiles) ? data.profiles : state.modalConnection.profiles,
+          profile_id: data.profile_id || null,
+          binding: data.binding || null,
+          error: data.error || null,
+          busy: false,
+          lastMessage: ""
+        };
+        if (action === "select") {
+          const ws = data.binding && data.binding.workspace ? ` (${data.binding.workspace})` : "";
+          showToast(`Đã kết nối và xác minh Modal${ws}.`, "");
+        } else if (action === "check") {
+          showToast("Kiểm tra kết nối Modal thành công.", "");
+        } else if (action === "disconnect") {
+          showToast("Đã ngắt kết nối Cloud và chuyển về Chế độ thử nghiệm.", "warn");
+        }
+      }
+    } catch (_) {
+      const msg = "Không thể liên hệ máy chủ cục bộ khi thực hiện thao tác kết nối.";
+      if (errBox) {
+        errBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
+      }
+      showToast(msg, "fail");
+    } finally {
+      state.modalConnection.busy = false;
+      await loadModalConnection();
+      await loadAdminConfig();
+      await refreshJobs();
+    }
+  }
+
+  function handleModalSelect() {
+    const sel = $("modalProfileSelect");
+    const profileId = sel ? sel.value : "";
+    if (!profileId) {
+      showToast("Vui lòng chọn một hồ sơ Modal trước khi kết nối.", "warn");
+      return;
+    }
+    return performModalConnectionAction("select", { profile_id: profileId });
+  }
+
+  function handleModalCheck() {
+    return performModalConnectionAction("check", {});
+  }
+
+  function handleModalDisconnect() {
+    return performModalConnectionAction("disconnect", {});
   }
 
   async function refreshJobs() {
@@ -373,102 +604,205 @@
     } catch (_) {}
 
     const all = allHistoryJobs();
-    $("navHistoryCount").textContent = String(all.length);
+    const hc = $("navHistoryCount");
+    if (hc) hc.textContent = String(all.length);
 
     if (!state.viewedJob.jobId && all.length > 0) {
-      // Pre-select the latest job for Dashboard/History context without polluting New Classification draft
       state.viewedJob.mode = all[0].mode;
       state.viewedJob.jobId = all[0].job_id;
       state.viewedJob.data = all[0];
     }
 
     const hasActive = all.some((j) => ["STARTING", "RUNNING"].includes(j.state));
-    $("navLiveDot").classList.toggle("hidden", !hasActive);
+    const ld = $("navLiveDot");
+    if (ld) ld.classList.toggle("hidden", !hasActive);
 
     renderDashboard();
     renderConflictBanner();
+    renderCloudConnection();
+    updateStartButtonsAvailability();
     populateJobSelectors();
     if (state.view === "history") renderHistory();
     if (state.view === "processing") renderProcessing();
     if (state.view === "exports") renderExportCenter();
   }
 
+  // F04 & F08: Accurate provider/connection status + concise Demo banner
   function renderGlobalConfigBadges() {
     const cfg = state.config || {};
+    const mc = state.modalConnection;
     const engineAvailable = Boolean(cfg.engine_available);
-    const providerName = (cfg.provider || "kaggle") === "modal" ? "Modal" : "Kaggle";
-    const gpuLabel = cfg.gpu_mode === "dual" ? "Đa GPU (2× T4)" : "Đơn GPU (CUDA:0)";
-
     const headerBadge = $("headerModeBadge");
     const noticeBanner = $("modeNoticeBanner");
     const noticeText = $("modeNoticeText");
+    const noticeBtn = $("modeNoticeActionBtn");
     const sideDot = $("sidebarStatusDot");
     const sideText = $("sidebarBackendText");
 
+    if (mc.supported === true) {
+      if (mc.state === "CONNECTED" && mc.binding && engineAvailable) {
+        const ws = mc.binding.workspace;
+        const env = mc.binding.environment;
+        if (headerBadge) {
+          headerBadge.textContent = `AI thật · Modal (${ws})`;
+          headerBadge.className = "badge badge-teal";
+        }
+        if (noticeBanner) noticeBanner.className = "banner banner-teal";
+        if (noticeText) {
+          noticeText.innerHTML =
+            `<strong>AI thật sẵn sàng · Modal (${escapeHtml(ws)} / ${escapeHtml(env)}):</strong> Dữ liệu chỉ gửi lên Cloud khi bạn chọn <strong>Phân loại bằng AI thật</strong>.`;
+        }
+        if (noticeBtn) noticeBtn.classList.add("hidden");
+        if (sideDot) sideDot.className = "status-dot ready";
+        if (sideText) sideText.textContent = `Modal · ${ws}`;
+        return;
+      }
+      if (mc.state === "INVALID") {
+        if (headerBadge) {
+          headerBadge.textContent = "Kết nối Cloud lỗi · Demo";
+          headerBadge.className = "badge badge-fail";
+        }
+        if (noticeBanner) noticeBanner.className = "banner banner-fail";
+        if (noticeText) {
+          noticeText.innerHTML =
+            `<strong>Kết nối Modal không hợp lệ:</strong> ${escapeHtml(formatModalError(mc.error))} Hiện chỉ chạy được <strong>Chế độ thử nghiệm (Giả lập)</strong>.`;
+        }
+        if (noticeBtn) noticeBtn.classList.remove("hidden");
+        if (sideDot) sideDot.className = "status-dot error";
+        if (sideText) sideText.textContent = "Modal · Lỗi kết nối";
+        return;
+      }
+      // DISCONNECTED
+      if (headerBadge) {
+        headerBadge.textContent = "Chế độ thử nghiệm";
+        headerBadge.className = "badge badge-warn";
+      }
+      if (noticeBanner) noticeBanner.className = "banner banner-warn";
+      if (noticeText) {
+        noticeText.innerHTML =
+          `<strong>Chế độ thử nghiệm (Giả lập):</strong> Chưa kết nối Modal — kết quả thử không phải AI thật.`;
+      }
+      if (noticeBtn) noticeBtn.classList.remove("hidden");
+      if (sideDot) sideDot.className = "status-dot";
+      if (sideText) sideText.textContent = "Chưa kết nối · Demo";
+      return;
+    }
+
+    // Legacy backend mode (no /api/modal/connection)
+    const rawProvider = (cfg.provider || "").toLowerCase();
+    const providerName = rawProvider === "modal" ? "Modal" : rawProvider === "kaggle" ? "Kaggle" : "Chưa cấu hình";
     if (engineAvailable) {
-      headerBadge.textContent = `Phân loại bằng AI thật · ${providerName}`;
-      headerBadge.className = "badge badge-teal";
-      noticeBanner.className = "banner banner-teal";
-      noticeText.innerHTML =
-        `<strong>Phân loại bằng AI thật đã sẵn sàng (${escapeHtml(providerName)} · ${escapeHtml(gpuLabel)}):</strong> Dữ liệu thật chỉ gửi qua đường C05 đã phê duyệt. <strong>Chế độ thử nghiệm</strong> luôn được tách riêng cho kiểm thử cục bộ.`;
-      sideDot.classList.add("ready");
-      sideText.textContent = `AI thật sẵn sàng · ${providerName}`;
+      if (headerBadge) {
+        headerBadge.textContent = `AI thật · ${providerName}`;
+        headerBadge.className = "badge badge-teal";
+      }
+      if (noticeBanner) noticeBanner.className = "banner banner-teal";
+      if (noticeText) {
+        noticeText.innerHTML =
+          `<strong>AI thật sẵn sàng (${escapeHtml(providerName)}):</strong> Dữ liệu chỉ gửi lên Cloud khi bạn chọn <strong>Phân loại bằng AI thật</strong>.`;
+      }
+      if (noticeBtn) noticeBtn.classList.add("hidden");
+      if (sideDot) sideDot.className = "status-dot ready";
+      if (sideText) sideText.textContent = `AI thật · ${providerName}`;
     } else {
-      headerBadge.textContent = "Chế độ thử nghiệm";
-      headerBadge.className = "badge badge-warn";
-      noticeBanner.className = "banner banner-warn";
-      noticeText.innerHTML =
-        `<strong>Đang ở Chế độ thử nghiệm:</strong> Kết quả chạy thử là dữ liệu giả lập cục bộ, <strong>không phải suy luận AI thật</strong>. Để bật <strong>Phân loại bằng AI thật</strong>, quản trị viên cần hoàn tất cấu hình một lần tại mục <em>Cài đặt &amp; Quản trị</em>.`;
-      sideDot.classList.remove("ready");
-      sideText.textContent = "Chỉ chế độ thử nghiệm";
+      if (headerBadge) {
+        headerBadge.textContent = "Chế độ thử nghiệm";
+        headerBadge.className = "badge badge-warn";
+      }
+      if (noticeBanner) noticeBanner.className = "banner banner-warn";
+      if (noticeText) {
+        noticeText.innerHTML =
+          `<strong>Chế độ thử nghiệm (Giả lập):</strong> Kết quả chỉ để kiểm thử quy trình, <strong>không phải suy luận AI thật</strong>.`;
+      }
+      if (noticeBtn) noticeBtn.classList.remove("hidden");
+      if (sideDot) sideDot.className = "status-dot";
+      if (sideText) sideText.textContent = "Chưa kết nối · Demo";
     }
   }
 
-  // --- Screen 1: Dashboard ---
+  // --- Screen 1: Dashboard (F01 consistent scope & F12 improved hierarchy) ---
+  function effectiveDashScope() {
+    if (state.dashScope !== "auto") return state.dashScope;
+    if (state.engineJobs.length > 0) return "real";
+    if (state.demoJobs.length > 0) return "demo";
+    return "real";
+  }
+
   function renderDashboard() {
     const all = allHistoryJobs();
     const realJobs = state.engineJobs;
-    $("dashKpiJobs").textContent = String(all.length);
-    $("dashRealCountBadge").textContent = `${realJobs.length} AI thật`;
-    $("dashKpiJobsFoot").textContent =
-      state.demoJobs.length > 0
-        ? `${realJobs.length} phiên AI thật · ${state.demoJobs.length} phiên thử nghiệm`
-        : "Tất cả phiên đã xác minh trên máy";
+    const demoJobs = state.demoJobs;
+    const scope = effectiveDashScope();
+
+    const scopedJobs =
+      scope === "real" ? realJobs : scope === "demo" ? demoJobs : all;
+
+    const scopeText =
+      scope === "real"
+        ? "Chỉ phiên AI thật"
+        : scope === "demo"
+          ? "Chỉ phiên Thử nghiệm (Giả lập)"
+          : "Tất cả phiên (AI thật + Giả lập)";
+    const scopeBadgeCls =
+      scope === "real" ? "badge-teal" : scope === "demo" ? "badge-warn" : "";
+
+    ["real", "demo", "all"].forEach((s) => {
+      const btn = $("dashScope" + s.charAt(0).toUpperCase() + s.slice(1));
+      if (btn) btn.classList.toggle("active", scope === s);
+    });
+    const sumBadge = $("dashScopeSummaryBadge");
+    if (sumBadge) {
+      sumBadge.className = "badge " + scopeBadgeCls;
+      sumBadge.textContent = scopeText;
+    }
 
     let sumPer = 0;
     let sumFix = 0;
     let sumFail = 0;
-    realJobs.forEach((j) => {
+    scopedJobs.forEach((j) => {
       const c = j.counts || {};
       if (typeof c.PER === "number") sumPer += c.PER;
       if (typeof c.FIX === "number") sumFix += c.FIX;
       if (typeof c.failed === "number") sumFail += c.failed;
     });
 
-    $("dashKpiPer").textContent = String(sumPer);
-    $("dashKpiFix").textContent = String(sumFix);
-    $("dashKpiFail").textContent = String(sumFail);
-
-    // Donut shows viewed job if it has verified counts, otherwise aggregate
-    const vj = state.viewedJob.data;
-    let dPer = sumPer;
-    let dFix = sumFix;
-    let dFail = sumFail;
-    let scopeLabel = realJobs.length ? `Tổng hợp ${realJobs.length} phiên AI thật` : "Chưa có kết quả AI thật";
-    if (vj && vj.counts && typeof vj.counts.PER === "number") {
-      dPer = vj.counts.PER || 0;
-      dFix = vj.counts.FIX || 0;
-      dFail = vj.counts.failed || 0;
-      scopeLabel = `${formatProviderLabel(vj)} · ${vj.filename}`;
+    const totalRows = sumPer + sumFix + sumFail;
+    const kpiJobs = $("dashKpiJobs");
+    if (kpiJobs) kpiJobs.textContent = String(scopedJobs.length);
+    const realBadge = $("dashRealCountBadge");
+    if (realBadge) {
+      realBadge.className = "badge " + (scope === "demo" ? "badge-warn" : "badge-teal");
+      realBadge.textContent = scope === "demo" ? "Giả lập" : scope === "real" ? "AI thật" : `${realJobs.length} AI · ${demoJobs.length} Demo`;
     }
-    const dTotal = dPer + dFix + dFail;
-    $("dashDistScope").textContent = scopeLabel;
-    $("donutTotal").textContent = String(dTotal);
+    const jobsFoot = $("dashKpiJobsFoot");
+    if (jobsFoot) {
+      jobsFoot.textContent =
+        all.length > 0
+          ? `Tổng đã lưu: ${realJobs.length} AI thật · ${demoJobs.length} thử nghiệm`
+          : "Chưa có phiên nào trên máy";
+    }
+    if ($("dashKpiPer")) $("dashKpiPer").textContent = String(sumPer);
+    if ($("dashKpiFix")) $("dashKpiFix").textContent = String(sumFix);
+    if ($("dashKpiFail")) $("dashKpiFail").textContent = String(sumFail);
 
-    const C = 2 * Math.PI * 46; // ~289.03
-    const pctPer = dTotal ? (dPer / dTotal) * 100 : 0;
-    const pctFix = dTotal ? (dFix / dTotal) * 100 : 0;
-    const pctFail = dTotal ? (dFail / dTotal) * 100 : 0;
+    const rowFoot = scope === "demo" ? "Từ phiên thử nghiệm (không phải AI thật)" : scope === "real" ? "Từ phiên AI thật đã xác minh" : "Tổng hợp cả AI thật và thử nghiệm";
+    if ($("dashKpiPerFoot")) $("dashKpiPerFoot").textContent = rowFoot;
+    if ($("dashKpiFixFoot")) $("dashKpiFixFoot").textContent = rowFoot;
+    if ($("dashKpiFailFoot")) $("dashKpiFailFoot").textContent = "Lỗi kỹ thuật — không phải nhãn phân loại";
+
+    // Donut strictly mirrors the EXACT same Dashboard scope (F01)
+    const distScope = $("dashDistScope");
+    if (distScope) {
+      distScope.className = "badge " + scopeBadgeCls;
+      distScope.textContent = scopedJobs.length ? `${scopeText} (${scopedJobs.length})` : "Chưa có dữ liệu";
+    }
+    if ($("donutTotal")) $("donutTotal").textContent = String(totalRows);
+    if ($("donutCaption")) $("donutCaption").textContent = scope === "demo" ? "dòng giả lập" : "dòng xác minh";
+
+    const C = 2 * Math.PI * 46;
+    const pctPer = totalRows ? (sumPer / totalRows) * 100 : 0;
+    const pctFix = totalRows ? (sumFix / totalRows) * 100 : 0;
+    const pctFail = totalRows ? (sumFail / totalRows) * 100 : 0;
 
     const lenPer = (pctPer / 100) * C;
     const lenFix = (pctFix / 100) * C;
@@ -481,14 +815,15 @@
     $("donutFail").setAttribute("stroke-dasharray", `${lenFail} ${C}`);
     $("donutFail").setAttribute("stroke-dashoffset", String(-(lenPer + lenFix)));
 
-    $("legendPer").textContent = `${dPer} (${pctPer.toFixed(1)}%)`;
-    $("legendFix").textContent = `${dFix} (${pctFix.toFixed(1)}%)`;
-    $("legendFail").textContent = `${dFail} (${pctFail.toFixed(1)}%)`;
+    $("legendPer").textContent = `${sumPer} (${pctPer.toFixed(1)}%)`;
+    $("legendFix").textContent = `${sumFix} (${pctFix.toFixed(1)}%)`;
+    $("legendFail").textContent = `${sumFail} (${pctFail.toFixed(1)}%)`;
     $("barPer").style.width = `${pctPer}%`;
     $("barFix").style.width = `${pctFix}%`;
     $("barFail").style.width = `${pctFail}%`;
 
     // Current / latest job card
+    const vj = state.viewedJob.data;
     const currentBox = $("dashCurrentBody");
     const currentBadge = $("dashCurrentBadge");
     if (!vj) {
@@ -497,7 +832,7 @@
       currentBox.innerHTML = `
         <div class="empty-state" style="padding:18px 10px;">
           <h3>Sẵn sàng phân loại sản phẩm</h3>
-          <p>Tải lên tệp CSV hoặc XLSX để ánh xạ cột, chọn khoảng dòng và khởi chạy.</p>
+          <p>Tải tệp CSV hoặc Excel (.xlsx) để bắt đầu.</p>
           <button type="button" class="btn btn-primary" data-go="new">Bắt đầu phân loại mới</button>
         </div>`;
     } else {
@@ -512,15 +847,17 @@
           ? `${vj.processed} / ${vj.row_count} sản phẩm đã xác minh (${pct}%)`
           : `Chưa có số dòng xác minh / ${vj.row_count || "?"} sản phẩm`;
       const isIndeterminate = ["STARTING", "RUNNING"].includes(vj.state) && vj.processed == null;
+      const resumeCheck = modalResumeCheck(vj);
+      const ts = formatTimestampVi(vj.created_at);
       currentBox.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-          <div>
-            <div style="font-weight:700;font-size:0.95rem;">${escapeHtml(vj.filename)}</div>
-            <div style="font-size:0.78rem;color:var(--text-muted);">${escapeHtml(formatProviderLabel(vj))} · ${escapeHtml(formatSelectionRange(vj.selection, vj.row_count))}</div>
+          <div style="min-width:0;">
+            <div style="font-weight:700;font-size:0.94rem;overflow-wrap:anywhere;">${escapeHtml(vj.filename)}</div>
+            <div style="font-size:0.78rem;color:var(--text-muted);">${escapeHtml(formatProviderLabel(vj))} · ${escapeHtml(formatSelectionRange(vj.selection, vj.row_count))}${ts !== "—" ? ` · ${escapeHtml(ts)}` : ""}</div>
           </div>
-          <code class="mono">${escapeHtml(vj.job_id)}</code>
+          <code class="mono" style="color:var(--text-muted);">${escapeHtml(vj.job_id)}</code>
         </div>
-        <div style="font-size:0.81rem;margin-bottom:6px;display:flex;justify-content:space-between;">
+        <div style="font-size:0.81rem;margin-bottom:6px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;" class="tnum">
           <span>${escapeHtml(progText)}</span>
           <span style="color:var(--text-muted);">${escapeHtml(jobDuration(vj).label)}: ${escapeHtml(jobDuration(vj).value)}</span>
         </div>
@@ -529,35 +866,44 @@
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="processing">Xem tiến trình</button>
-          ${vj.state === "INTERRUPTED" ? `<button type="button" class="btn btn-warn btn-sm" data-resume-job="${escapeHtml(vj.job_id)}" ${state.submitting ? "disabled" : ""}>Tiếp tục phiên</button>` : ""}
-          ${["COMPLETED", "INTERRUPTED"].includes(vj.state) ? `<button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="results">Kết quả chi tiết</button>` : ""}
+          ${vj.state === "INTERRUPTED" ? `<button type="button" class="btn btn-warn btn-sm" data-resume-job="${escapeHtml(vj.job_id)}" ${state.submitting || !resumeCheck.allowed ? "disabled" : ""} title="${escapeHtml(resumeCheck.reason)}">Tiếp tục phiên</button>` : ""}
+          ${["COMPLETED", "INTERRUPTED"].includes(vj.state) ? `<button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="results">Xem kết quả</button>` : ""}
           ${vj.export_ready ? `<button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="exports">Xuất 5 tệp</button>` : ""}
         </div>`;
     }
 
-    // Recent jobs table
     const recentWrap = $("dashRecentTable");
-    if (!all.length) {
-      recentWrap.innerHTML = `<div class="empty-state" style="padding:18px;">Chưa có phiên nào được lưu trên máy.</div>`;
-    } else {
-      recentWrap.innerHTML = buildJobsTableHtml(all.slice(0, 5));
+    if (recentWrap) {
+      if (!all.length) {
+        recentWrap.innerHTML = `<div class="empty-state" style="padding:18px;">Chưa có phiên nào được lưu trên máy.</div>`;
+      } else {
+        recentWrap.innerHTML = buildJobsTableHtml(all.slice(0, 5));
+      }
     }
   }
 
-  // --- Screen 2: New Classification (R03-UX-01) ---
+  // --- Screen 2: New Classification (F10 collapse upload + F11 streamlined flow) ---
   function renderConflictBanner() {
     const active = state.engineJobs.find((j) =>
       ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state)
     );
     const banner = $("newActiveConflictBanner");
+    if (!banner) return;
     if (!active) {
       banner.classList.add("hidden");
       return;
     }
     banner.classList.remove("hidden");
     $("newActiveConflictText").textContent =
-      `Phiên ${active.filename} (${active.job_id}) đang ở trạng thái ${formatStateVi(active.state, active.remote_state)}. Hệ thống chặn gửi trùng phiên AI thật cho đến khi phiên này hoàn tất hoặc tạm dừng.`;
+      `Phiên ${active.filename} đang ở trạng thái ${formatStateVi(active.state, active.remote_state)}. Hệ thống chặn gửi trùng phiên AI thật cho đến khi phiên này hoàn tất hoặc tạm dừng.`;
     $("openConflictingJobBtn").onclick = () => openJob(active.mode, active.job_id, "processing");
+  }
+
+  function setUploadCollapsed(collapsed) {
+    const dz = $("dropzone");
+    const bar = $("uploadedFileBar");
+    if (dz) dz.classList.toggle("hidden", collapsed);
+    if (bar) bar.classList.toggle("hidden", !collapsed);
   }
 
   function resetImportDraft() {
@@ -574,12 +920,13 @@
       validated: null,
       error: ""
     };
-    $("fileInput").value = "";
-    $("draftErrorBox").innerHTML = "";
-    $("startActionError").innerHTML = "";
-    $("draftConfigCard").classList.add("hidden");
-    $("draftPreviewCard").classList.add("hidden");
-    $("resetDraftBtn").classList.add("hidden");
+    if ($("fileInput")) $("fileInput").value = "";
+    if ($("draftErrorBox")) $("draftErrorBox").innerHTML = "";
+    if ($("startActionError")) $("startActionError").innerHTML = "";
+    if ($("draftConfigCard")) $("draftConfigCard").classList.add("hidden");
+    if ($("draftPreviewCard")) $("draftPreviewCard").classList.add("hidden");
+    if ($("resetDraftBtn")) $("resetDraftBtn").classList.add("hidden");
+    setUploadCollapsed(false);
     invalidateDraft();
   }
 
@@ -635,9 +982,10 @@
       if (!resp.ok) {
         draft.inspect = null;
         draft.validated = null;
+        setUploadCollapsed(false);
         $("draftConfigCard").classList.add("hidden");
         $("draftPreviewCard").classList.add("hidden");
-        $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div><strong>Không thể đọc tệp:</strong> ${escapeHtml(data.error || "Tệp không hợp lệ.")}</div></div>`;
+        $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div><strong>Không thể đọc tệp:</strong> ${escapeHtml(data.error || "Tệp không hợp lệ.")}</div></div></div>`;
         return;
       }
       draft.inspect = data;
@@ -649,19 +997,31 @@
       draft.validated = null;
 
       $("resetDraftBtn").classList.remove("hidden");
+      // F10: Collapse upload zone into compact summary bar after successful import
+      setUploadCollapsed(true);
+      if ($("uploadedFileName")) $("uploadedFileName").textContent = draft.filename;
+      if ($("uploadedFileMeta")) {
+        const sizeLabel = formatBytes(draft.sizeBytes);
+        const parts = [
+          `${data.nonblank_rows || 0} dòng dữ liệu`,
+          `${(data.headers || []).length} cột`
+        ];
+        if (sizeLabel) parts.push(sizeLabel);
+        $("uploadedFileMeta").textContent = parts.join(" · ");
+      }
       renderDraftConfig();
 
-      // Auto-validate immediately if required columns are already matched so employee flow is minimal steps
       if (isDraftMappingComplete(draft.mapping) && (data.last_data_row || 0) >= 1) {
         await validateCurrentDraft();
       } else {
         $("draftPreviewCard").classList.add("hidden");
         $("draftErrorBox").innerHTML =
-          `<div class="banner banner-warn"><div>Một số cột bắt buộc chưa thể tự động khớp. Vui lòng chọn cột tương ứng ở Bước 2 rồi nhấn <strong>Cập nhật xem trước &amp; Xác thực</strong>.</div></div>`;
+          `<div class="banner banner-warn"><div class="banner-lead"><div>Một số cột bắt buộc chưa tự khớp được. Vui lòng chọn cột ở Bước 2 rồi nhấn <strong>Cập nhật xem trước</strong>.</div></div></div>`;
       }
-    } catch (err) {
+    } catch (_) {
       if (revision !== draftRevision) return;
-      $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div>Lỗi kết nối máy chủ cục bộ khi khảo sát tệp.</div></div>`;
+      setUploadCollapsed(false);
+      $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>Lỗi kết nối máy chủ cục bộ khi đọc tệp.</div></div></div>`;
     }
   }
 
@@ -680,27 +1040,33 @@
     if (!info) return;
 
     $("draftConfigCard").classList.remove("hidden");
-    $("draftFileBadge").textContent = `${draft.filename} (${info.format})`;
-    $("draftInspectMeta").textContent =
-      `Tìm thấy ${info.nonblank_rows} dòng dữ liệu không trống (dòng dữ liệu cuối: ${info.last_data_row}), ${info.headers.length} cột tiêu đề.`;
+    const fmt = (info.format || "").toUpperCase();
+    if ($("draftFileBadge")) $("draftFileBadge").textContent = fmt || "Tệp nguồn";
+    if ($("draftInspectMeta")) {
+      $("draftInspectMeta").textContent =
+        `${info.nonblank_rows || 0} dòng có dữ liệu (dòng cuối: ${info.last_data_row || 0}) · ${(info.headers || []).length} cột tiêu đề`;
+    }
 
+    const sheetGroup = $("sheetSelectGroup");
     const sheetSelect = $("sheetSelect");
     const sheetBadge = $("sheetCountBadge");
     if (info.worksheets && info.worksheets.length > 0) {
+      if (sheetGroup) sheetGroup.classList.remove("hidden");
       sheetSelect.disabled = false;
       sheetBadge.textContent = `${info.worksheets.length} sheet`;
       sheetSelect.innerHTML = info.worksheets
         .map((s) => `<option value="${escapeHtml(s)}" ${s === draft.sheet ? "selected" : ""}>${escapeHtml(s)}</option>`)
         .join("");
     } else {
+      if (sheetGroup) sheetGroup.classList.add("hidden");
       sheetSelect.disabled = true;
       sheetBadge.textContent = "CSV";
-      sheetSelect.innerHTML = `<option value="">Không có worksheet (CSV)</option>`;
+      sheetSelect.innerHTML = `<option value="">Không có bảng tính (CSV)</option>`;
     }
 
     $("rangeAllBtn").classList.toggle("active", draft.rangeMode === "all");
     $("rangeCustomBtn").classList.toggle("active", draft.rangeMode === "custom");
-    $("rangeAllBtn").textContent = `Toàn bộ tệp (1–${info.last_data_row || 0})`;
+    $("rangeAllBtn").textContent = `Toàn bộ (1–${info.last_data_row || 0})`;
     $("customRangeInputs").classList.toggle("hidden", draft.rangeMode !== "custom");
     $("startRowInput").value = String(draft.startRow);
     $("startRowInput").max = String(Math.max(1, info.last_data_row || 1));
@@ -716,8 +1082,8 @@
           ? `<span class="badge badge-warn">Cần chọn</span>`
           : `<span class="badge">Tùy chọn</span>`;
       const options = [
-        `<option value="">${f.required ? "— Chọn cột nguồn —" : "— Bỏ qua cột này (null) —"}</option>`,
-        ...info.headers.map(
+        `<option value="">${f.required ? "— Chọn cột nguồn —" : "— Bỏ qua cột này —"}</option>`,
+        ...(info.headers || []).map(
           (h) => `<option value="${escapeHtml(h)}" ${h === currentVal ? "selected" : ""}>${escapeHtml(h)}</option>`
         )
       ].join("");
@@ -781,7 +1147,7 @@
       if (!resp.ok) {
         draft.validated = null;
         $("draftPreviewCard").classList.add("hidden");
-        $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div><strong>Lựa chọn chưa hợp lệ:</strong> ${escapeHtml(data.error || "Vui lòng kiểm tra ánh xạ cột và khoảng dòng.")}</div></div>`;
+        $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div><strong>Lựa chọn chưa hợp lệ:</strong> ${escapeHtml(data.error || "Vui lòng kiểm tra khớp cột và khoảng dòng.")}</div></div></div>`;
         updateStartButtonsAvailability();
         return;
       }
@@ -790,7 +1156,7 @@
       updateStartButtonsAvailability();
     } catch (_) {
       if (revision !== draftRevision) return;
-      $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div>Lỗi xác thực lựa chọn với máy chủ cục bộ.</div></div>`;
+      $("draftErrorBox").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>Lỗi xác thực lựa chọn với máy chủ cục bộ.</div></div></div>`;
     }
   }
 
@@ -802,23 +1168,23 @@
     const rows = val.preview_rows || [];
     const sourceRows = (sel && sel.source_data_rows) || [];
 
-    $("draftSelectedCountBadge").textContent = `${val.row_count} sản phẩm được chọn`;
+    $("draftSelectedCountBadge").textContent = `${val.row_count} sản phẩm`;
     $("draftPreviewSummary").textContent =
-      `Hiển thị tối đa 5 dòng đầu tiên · ${formatSelectionRange(sel, val.row_count)}`;
+      `Xem trước tối đa 5 dòng đầu · ${formatSelectionRange(sel, val.row_count)}`;
     $("startConfirmSummary").textContent =
-      `Xác nhận phân loại ${val.row_count} sản phẩm từ "${val.filename}" (${formatSelectionRange(sel, val.row_count)})`;
+      `Sẵn sàng xử lý ${val.row_count} sản phẩm từ "${val.filename}" (${formatSelectionRange(sel, val.row_count)})`;
 
     let html = `
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Dòng nguồn</th>
+              <th>Dòng</th>
               <th>Nhà cung cấp</th>
               <th>Tiêu đề sản phẩm</th>
               <th>Loại SP</th>
               <th>Kích thước</th>
-              <th>Nguồn media</th>
+              <th>Ảnh nguồn</th>
             </tr>
           </thead>
           <tbody>`;
@@ -827,16 +1193,16 @@
       const dCount = (r.designs || "").split("|").map((s) => s.trim()).filter(Boolean).length;
       const hasThumb = Boolean((r.thumbnail || "").trim());
       const mediaTag = dCount > 0
-        ? `${dCount} design${hasThumb ? " + thumb" : ""}`
-        : hasThumb ? "Chỉ thumbnail" : "Thiếu media";
+        ? `${dCount} thiết kế${hasThumb ? " + thu nhỏ" : ""}`
+        : hasThumb ? "Chỉ ảnh thu nhỏ" : "Thiếu ảnh";
       html += `
         <tr>
-          <td class="mono">#${escapeHtml(srcNum)}</td>
+          <td class="mono tnum">#${escapeHtml(srcNum)}</td>
           <td>${escapeHtml(r.provider)}</td>
           <td class="truncate" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</td>
           <td>${escapeHtml(r.product_type)}</td>
           <td>${escapeHtml(r.size)}</td>
-          <td><span class="badge ${mediaTag === "Thiếu media" ? "badge-warn" : ""}">${escapeHtml(mediaTag)}</span></td>
+          <td><span class="badge ${mediaTag === "Thiếu ảnh" ? "badge-warn" : ""}">${escapeHtml(mediaTag)}</span></td>
         </tr>`;
     });
     html += `</tbody></table></div>`;
@@ -847,30 +1213,32 @@
     const validated = state.importDraft.validated;
     const cfg = state.config || {};
     const engineAvail = Boolean(cfg.engine_available);
-    const hasConflict = state.engineJobs.some((j) =>
-      ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state)
-    );
-    $("startBtn").disabled = !validated || state.submitting;
-    $("startEngineBtn").disabled = !validated || !engineAvail || hasConflict || state.submitting;
-    $("startEngineBtn").title = !engineAvail
-      ? "Cần quản trị viên cấu hình C05 trước khi chạy AI thật"
-      : hasConflict
-        ? "Đang có phiên AI thật chưa hoàn tất"
-        : "";
+    const hasConflict = hasActiveOrUnknownEngineJob();
+    const startDemo = $("startBtn");
+    const startReal = $("startEngineBtn");
+    if (startDemo) startDemo.disabled = !validated || state.submitting;
+    if (startReal) {
+      startReal.disabled = !validated || !engineAvail || hasConflict || state.submitting;
+      startReal.title = !engineAvail
+        ? "Chưa kết nối hồ sơ Cloud hợp lệ — mở Cài đặt & Kết nối để bật AI thật"
+        : hasConflict
+          ? "Đang có phiên AI thật chưa hoàn tất"
+          : "";
+    }
   }
 
   async function handleStartEngineJob() {
     const val = state.importDraft.validated;
     if (!val || state.submitting) return;
     const budget = $("advMaxRowsInput");
-    if (!budget.reportValidity()) return;
+    if (budget && budget.reportValidity && !budget.reportValidity()) return;
     state.submitting = true;
     updateStartButtonsAvailability();
     $("startActionError").innerHTML = "";
 
     const body = { upload_job_id: val.job_id };
-    if (budget.value) body.max_rows = budget.valueAsNumber;
-    const autoRes = $("advAutoResumeSelect").value;
+    if (budget && budget.value) body.max_rows = budget.valueAsNumber;
+    const autoRes = $("advAutoResumeSelect") ? $("advAutoResumeSelect").value : "default";
     if (autoRes === "true") body.auto_resume = true;
     if (autoRes === "false") body.auto_resume = false;
 
@@ -884,9 +1252,15 @@
       const data = await resp.json();
       if (!resp.ok) {
         statusText.textContent = data.user_message_vi || data.error || "Chưa thể khởi chạy hệ thống AI thật.";
-        updateAdminDiag({ action: "start_engine", status: resp.status });
-        $("startActionError").innerHTML = `<div class="banner banner-fail"><div>${escapeHtml(statusText.textContent)}</div></div>`;
-        showToast(statusText.textContent, "fail");
+        const msg = MODAL_ERROR_VI[data.error] || statusText.textContent;
+        statusText.textContent = msg;
+        updateAdminDiag({ action: "start_engine", status: resp.status, error: data.error || null });
+        $("startActionError").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
+        showToast(msg, "fail");
+        if (state.modalConnection.supported === true) {
+          await loadModalConnection();
+          await loadAdminConfig();
+        }
         return;
       }
       state.viewedJob = {
@@ -904,7 +1278,7 @@
       await refreshJobs();
       switchView("processing");
       startPollingViewedJob();
-    } catch (err) {
+    } catch (_) {
       showToast("Không thể kết nối máy chủ cục bộ khi khởi chạy phiên.", "fail");
     } finally {
       state.submitting = false;
@@ -925,7 +1299,7 @@
       });
       const data = await resp.json();
       if (!resp.ok) {
-        $("startActionError").innerHTML = `<div class="banner banner-fail"><div>${escapeHtml(data.error || "Không thể chạy thử nghiệm.")}</div></div>`;
+        $("startActionError").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(data.error || "Không thể chạy thử nghiệm.")}</div></div></div>`;
         return;
       }
       state.viewedJob = {
@@ -939,7 +1313,7 @@
         filter: "ALL",
         search: ""
       };
-      showToast("Đang chạy thử nghiệm (dữ liệu giả lập — không phải AI thật).", "warn");
+      showToast("Đang chạy thử nghiệm (giả lập — không phải AI thật).", "warn");
       await refreshJobs();
       switchView("processing");
       startPollingViewedJob();
@@ -1012,11 +1386,12 @@
     const isDemo = job.mode === "demo" || job.is_demo;
     $("procFilename").textContent = job.filename || job.job_id;
     const modeBadge = $("procModeBadge");
-    modeBadge.textContent = isDemo ? "Chế độ thử nghiệm (Giả lập)" : formatProviderLabel(job);
+    modeBadge.textContent = formatProviderLabel(job);
     modeBadge.className = "badge " + (isDemo ? "badge-warn" : "badge-teal");
-    $("procMetaLine").textContent = `Mã phiên: ${job.job_id} · ${formatSelectionRange(job.selection, job.row_count)}`;
+    const ts = formatTimestampVi(job.created_at);
+    $("procMetaLine").textContent =
+      `Mã phiên: ${job.job_id} · ${formatSelectionRange(job.selection, job.row_count)}${ts !== "—" ? ` · Tạo lúc: ${ts}` : ""}`;
 
-    // Honest Stepper
     const st = job.state;
     const rst = job.remote_state || st;
     let activeIdx = 0;
@@ -1044,27 +1419,21 @@
       }
     });
 
-    // Verified Progress & Honest ETA
     const hasVerified = typeof job.processed === "number" && typeof job.row_count === "number" && job.row_count > 0;
     const pct = hasVerified ? Math.min(100, Math.round((job.processed / job.row_count) * 100)) : 0;
     const isRunningUnverified = ["STARTING", "RUNNING"].includes(st) && !hasVerified;
 
     $("procProgressLabel").textContent = hasVerified
       ? `${job.processed} / ${job.row_count} sản phẩm đã xác minh (${pct}%)`
-      : "Chưa có số dòng xác minh (chờ kết quả từ hệ thống từ xa)";
+      : "Đang chờ xác minh số dòng từ hệ thống xử lý";
     const barFill = $("procProgressFill");
     barFill.className = "progress-fill" + (isRunningUnverified ? " indeterminate" : "");
     barFill.style.width = `${pct}%`;
     $("procProgressBarWrap").setAttribute("aria-valuenow", String(pct));
 
-    // Honest ETA — NEVER fabricate when remote worker doesn't stream per-row checkpoints
-    let etaText = "Ước tính còn lại: Chưa có tốc độ xử lý trực tiếp";
-    if (st === "COMPLETED") {
-      etaText = "Đã hoàn tất toàn bộ dòng đã chọn";
-    }
-    $("procEtaLabel").textContent = etaText;
+    $("procEtaLabel").textContent =
+      st === "COMPLETED" ? "Đã hoàn tất toàn bộ dòng đã chọn" : "Ước tính còn lại: Chưa có tốc độ trực tiếp";
 
-    // Metrics
     $("mState").innerHTML = formatStateHtml(job.state, job.remote_state);
     const duration = jobDuration(job);
     $("mElapsedLabel").textContent = duration.label;
@@ -1075,96 +1444,109 @@
     $("mFix").textContent = counts.FIX == null ? "—" : String(counts.FIX);
     $("mFail").textContent = counts.failed == null ? "—" : String(counts.failed);
 
-    // Honest job-specific status line (NEVER "waiting for valid input"!)
     const statusText = $("statusText");
     if (st === "COMPLETED") {
       statusText.textContent = isDemo
         ? `Hoàn tất Chế độ thử nghiệm trong ${formatDuration(job.elapsed_seconds)} (kết quả giả lập).`
-        : `Phiên phân loại AI thật đã hoàn tất với ${job.processed}/${job.row_count} sản phẩm được xác minh.`;
+        : `Phiên AI thật đã hoàn tất với ${job.processed}/${job.row_count} sản phẩm được xác minh.`;
     } else if (state.submitting && st === "INTERRUPTED") {
       statusText.textContent = "Đang gửi yêu cầu tiếp tục. Tiến độ hiện tại lấy từ checkpoint đã xác minh.";
     } else if (st === "INTERRUPTED") {
-      statusText.textContent = `Phiên tạm dừng sạch ở checkpoint ${job.processed}/${job.row_count}. Có thể tải kết quả một phần hoặc nhấn Tiếp tục phiên.`;
+      statusText.textContent = `Phiên tạm dừng ở ${job.processed}/${job.row_count} sản phẩm. Bạn có thể tải bản xuất một phần hoặc nhấn Tiếp tục phiên.`;
     } else if (st === "UNKNOWN") {
-      statusText.textContent = "Trạng thái từ xa chưa xác định (UNKNOWN). Không gửi lại phiên mới; hãy nhấn Theo dõi lại để kiểm tra phiên hiện có.";
+      statusText.textContent = "Trạng thái từ xa chưa xác định (UNKNOWN). Không gửi lại phiên mới; hãy nhấn Theo dõi lại.";
     } else if (st === "FAILED") {
       statusText.textContent = job.user_message_vi || job.error_message || "Phiên gặp lỗi kỹ thuật.";
     } else {
-      statusText.textContent = `Đang theo dõi phiên (${formatStateVi(job.state, job.remote_state)}) · ${job.mode_notice || ""}`;
+      statusText.textContent = `Đang theo dõi phiên (${formatStateVi(job.state, job.remote_state)}).`;
     }
 
-    // Action buttons
     const canMonitor = !isDemo && ["STARTING", "RUNNING", "UNKNOWN"].includes(st);
-    const canResume = !isDemo && st === "INTERRUPTED";
+    const resumeCheck = modalResumeCheck(job);
+    const canShowResume = !isDemo && st === "INTERRUPTED";
     const hasResults = ["COMPLETED", "INTERRUPTED"].includes(st);
     $("procMonitorBtn").classList.toggle("hidden", !canMonitor);
-    $("resumeEngineBtn").classList.toggle("hidden", !canResume);
-    $("resumeEngineBtn").disabled = state.submitting;
+    $("resumeEngineBtn").classList.toggle("hidden", !canShowResume);
+    $("resumeEngineBtn").disabled = state.submitting || !resumeCheck.allowed;
+    $("resumeEngineBtn").title = resumeCheck.reason || "";
     $("procGoResultsBtn").classList.toggle("hidden", !hasResults);
     $("procGoExportsBtn").classList.toggle("hidden", !job.export_ready);
 
-    // Recovery & error boxes
     const recBox = $("procRecoveryBox");
-    if (st === "INTERRUPTED") {
-      recBox.innerHTML = `<div class="banner banner-warn"><div><strong>Hướng dẫn phục hồi (PARTIAL):</strong> ${escapeHtml(job.processed)}/${escapeHtml(job.row_count)} dòng đã được khóa an toàn trong checkpoint SQLite. Nhấn <strong>Tiếp tục phiên</strong> để xử lý phần còn lại mà không chạy lại các dòng đã hoàn tất.</div></div>`;
+    if (st === "INTERRUPTED" && !resumeCheck.allowed && resumeCheck.reason) {
+      recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Chưa thể tiếp tục trên kết nối hiện tại:</strong> ${escapeHtml(resumeCheck.reason)}</div></div></div>`;
+    } else if (st === "INTERRUPTED") {
+      recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Đã lưu điểm dừng an toàn:</strong> ${escapeHtml(job.processed)}/${escapeHtml(job.row_count)} sản phẩm đã được lưu. Nhấn <strong>Tiếp tục phiên</strong> để chạy nốt phần còn lại.</div></div></div>`;
     } else if (st === "UNKNOWN") {
-      recBox.innerHTML = `<div class="banner banner-warn"><div><strong>Cảnh báo trạng thái UNKNOWN:</strong> Tạm mất xác nhận từ máy chủ từ xa. <strong>Tuyệt đối không tạo phiên trùng.</strong> Nhấn <strong>Theo dõi lại</strong> để kiểm tra lại lượt chạy cũ.</div></div>`;
+      recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Cảnh báo trạng thái chưa xác định (UNKNOWN):</strong> Tạm mất xác nhận từ máy chủ. <strong>Không tạo phiên trùng</strong> — hãy nhấn <strong>Theo dõi lại</strong>.</div></div></div>`;
     } else {
       recBox.innerHTML = "";
     }
 
     const errMsg = job.user_message_vi || job.error_message || "";
     $("engineErrorBox").innerHTML = errMsg
-      ? `<div class="banner banner-fail"><div>${escapeHtml(errMsg)}</div></div>`
+      ? `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(errMsg)}</div></div></div>`
       : "";
 
-    // Details panels
     const devicesStr = Array.isArray(job.devices) ? job.devices.map((d) => `CUDA:${d}`).join(", ") : "Không áp dụng";
+    const bind = job.modal_connection;
+    const bindText = bind && bind.workspace
+      ? `${bind.workspace} · ${bind.app || "—"} (${bind.environment || "—"}${bind.deployment_version ? ` · v${bind.deployment_version}` : ""})`
+      : !isDemo && (job.provider || "").toLowerCase() === "modal"
+        ? "Phiên lịch sử (chưa lưu ràng buộc workspace)"
+        : "Không áp dụng";
     $("procProviderDetails").innerHTML = `
-      <dt>Nhà cung cấp</dt><dd>${escapeHtml(formatProviderLabel(job))}</dd>
+      <dt>Chế độ / Nhà cung cấp</dt><dd>${escapeHtml(formatProviderLabel(job))}</dd>
+      ${!isDemo && (job.provider || "").toLowerCase() === "modal" ? `<dt>Workspace gắn phiên</dt><dd>${escapeHtml(bindText)}</dd>` : ""}
       <dt>Lượt chạy</dt><dd>${job.attempt != null ? `Lượt #${escapeHtml(job.attempt)}` : "1"}</dd>
-      <dt>Thiết bị GPU</dt><dd>${isDemo ? "CPU cục bộ (Giả lập)" : escapeHtml(devicesStr)}</dd>
-      <dt>Tham chiếu từ xa</dt><dd class="mono">${escapeHtml(job.remote_ref || "—")}</dd>
-      <dt>Setup tích lũy đã xác minh</dt><dd>${job.setup_seconds != null ? escapeHtml(formatDuration(job.setup_seconds)) : "Chưa có dữ liệu"}</dd>
+      <dt>Thiết bị xử lý</dt><dd>${isDemo ? "Máy cục bộ (Giả lập)" : escapeHtml(devicesStr)}</dd>
+      <dt>Thời gian tạo</dt><dd>${escapeHtml(ts)}</dd>
+      <dt>Setup tích lũy</dt><dd>${job.setup_seconds != null ? escapeHtml(formatDuration(job.setup_seconds)) : "Chưa có dữ liệu"}</dd>
       ${isDemo ? "" : `<dt>Thời gian worker tích lũy</dt><dd>${job.artifact_elapsed_seconds != null ? escapeHtml(formatDuration(job.artifact_elapsed_seconds)) : "Chưa có dữ liệu"}</dd>`}
-      ${isDemo ? "" : "<dt>Tổng thời gian toàn phiên</dt><dd>Không được ghi nhận</dd>"}
     `;
 
     const sel = job.selection;
     $("procSelectionDetails").innerHTML = `
       <dt>Tệp gốc</dt><dd>${escapeHtml(job.filename || "—")}</dd>
-      <dt>Worksheet</dt><dd>${escapeHtml(sel && sel.sheet ? sel.sheet : "Không có (CSV / Mặc định)")}</dd>
+      <dt>Bảng tính</dt><dd>${escapeHtml(sel && sel.sheet ? sel.sheet : "CSV / Mặc định")}</dd>
       <dt>Khoảng dòng</dt><dd>${escapeHtml(formatSelectionRange(sel, job.row_count))}</dd>
-      <dt>Số sản phẩm</dt><dd>${escapeHtml(job.row_count != null ? job.row_count : "—")}</dd>
-      <dt>Trạng thái xuất</dt><dd>${job.export_ready ? (job.is_partial_export ? "Có bản xuất một phần (PARTIAL)" : "Sẵn sàng đủ 5 tệp") : "Chưa xuất"}</dd>
+      <dt>Số sản phẩm</dt><dd class="tnum">${escapeHtml(job.row_count != null ? job.row_count : "—")}</dd>
+      <dt>Trạng thái xuất</dt><dd>${job.export_ready ? (job.is_partial_export ? "Bản xuất một phần" : "Sẵn sàng đủ 5 tệp") : "Chưa xuất"}</dd>
     `;
 
     if (!isDemo) {
       updateAdminDiag({
         job_id: job.job_id,
         provider: job.provider || null,
+        modal_connection: job.modal_connection || null,
         state: job.state,
         remote_state: job.remote_state,
         attempt: job.attempt,
         remote_ref: job.remote_ref,
         devices: job.devices,
         processed: job.processed,
-        row_count: job.row_count
+        row_count: job.row_count,
+        created_at: job.created_at || null
       });
     }
   }
 
   function updateEngineSnapshot(snap) {
     state.viewedJob.data = snap;
-    state.engineJobs = state.engineJobs.map(job => job.job_id === snap.job_id ? snap : job);
+    state.engineJobs = state.engineJobs.map((job) => (job.job_id === snap.job_id ? snap : job));
     if (state.view === "dashboard") renderDashboard();
     if (state.view === "history") renderHistory();
     if (state.view === "exports") renderExportCenter();
   }
 
   async function handleResumeEngineJob(jobId) {
-    const previous = state.engineJobs.find(job => job.job_id === jobId);
+    const previous = state.engineJobs.find((job) => job.job_id === jobId);
     if (!previous || previous.state !== "INTERRUPTED" || state.submitting) return;
+    const check = modalResumeCheck(previous);
+    if (!check.allowed) {
+      showToast(check.reason || "Không thể tiếp tục phiên trên kết nối hiện tại.", "fail");
+      return;
+    }
     stopPolling();
     ++resultRevision;
     state.submitting = true;
@@ -1181,8 +1563,13 @@
       });
       const err = await resp.json();
       if (!resp.ok) {
-        updateAdminDiag({ action: "resume_engine", job_id: jobId, status: resp.status });
+        if (!err.user_message_vi && MODAL_ERROR_VI[err.error]) err.user_message_vi = MODAL_ERROR_VI[err.error];
+        updateAdminDiag({ action: "resume_engine", job_id: jobId, status: resp.status, error: err.error || null });
         showToast(err.user_message_vi || err.error || "Không thể tiếp tục phiên.", "fail");
+        if (resp.status === 403) {
+          // Cross-workspace or binding mismatch — keep paused state cleanly
+          return;
+        }
         if (state.viewedJob.jobId === jobId) {
           updateEngineSnapshot({ ...previous, state: "UNKNOWN", remote_state: "UNKNOWN" });
           startPollingViewedJob();
@@ -1194,7 +1581,7 @@
         ? { ...err, state: "STARTING", remote_state: null }
         : err;
       updateEngineSnapshot(snap);
-      showToast(`Đã tiếp tục phiên ${jobId} từ checkpoint đã xác minh.`, "");
+      showToast(`Đã tiếp tục phiên ${jobId} từ điểm dừng đã xác minh.`, "");
       startPollingViewedJob(previous.attempt == null ? null : previous.attempt + 1);
     } catch (_) {
       if (state.viewedJob.jobId === jobId) {
@@ -1225,13 +1612,16 @@
         showToast(`Đang tiếp tục theo dõi phiên ${jobId}.`, "");
         switchView("processing");
         startPollingViewedJob();
+      } else {
+        const data = await resp.json().catch(() => ({}));
+        showToast(data.user_message_vi || MODAL_ERROR_VI[data.error] || data.error || "Không thể theo dõi phiên trên kết nối hiện tại.", "fail");
       }
     } finally {
       state.submitting = false;
     }
   }
 
-  // --- Screen 4: History ---
+  // --- Screen 4: History (F13 real persisted timestamps) ---
   function buildJobsTableHtml(jobs) {
     let html = `
       <div class="table-wrap">
@@ -1239,10 +1629,10 @@
           <thead>
             <tr>
               <th>Tệp nguồn</th>
-              <th>Phạm vi đã chọn</th>
-              <th>Nhà cung cấp / Chế độ</th>
+              <th>Thời gian tạo</th>
+              <th>Chế độ</th>
               <th>Trạng thái</th>
-              <th>Tiến độ đã xác minh</th>
+              <th>Tiến độ &amp; Kết quả</th>
               <th>Thao tác</th>
             </tr>
           </thead>
@@ -1256,25 +1646,27 @@
       const c = j.counts || {};
       const miniCounts =
         typeof c.PER === "number"
-          ? `<div style="font-size:0.74rem;color:var(--text-muted);margin-top:2px;"><span style="color:var(--per);">${c.PER} PER</span> · <span style="color:var(--fix);">${c.FIX} FIX</span> · <span style="color:var(--fail);">${c.failed} lỗi</span></div>`
+          ? `<div style="font-size:0.74rem;color:var(--text-muted);margin-top:2px;" class="tnum"><span style="color:var(--per);">${c.PER} PER</span> · <span style="color:var(--fix);">${c.FIX} FIX</span> · <span style="color:var(--fail);">${c.failed} lỗi</span></div>`
           : "";
       const canMonitor = !isDemo && ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state);
-      const canResume = !isDemo && j.state === "INTERRUPTED";
+      const resumeCheck = modalResumeCheck(j);
+      const showResume = !isDemo && j.state === "INTERRUPTED";
       const canResults = ["COMPLETED", "INTERRUPTED"].includes(j.state);
+      const ts = formatTimestampVi(j.created_at);
       html += `
         <tr>
           <td>
-            <div style="font-weight:600;">${escapeHtml(j.filename || j.job_id)}</div>
-            <div class="mono" style="color:var(--text-muted);font-size:0.73rem;">${escapeHtml(j.job_id)}</div>
+            <div style="font-weight:600;max-width:220px;" class="truncate" title="${escapeHtml(j.filename || j.job_id)}">${escapeHtml(j.filename || j.job_id)}</div>
+            <div style="color:var(--text-muted);font-size:0.74rem;">${escapeHtml(formatSelectionRange(j.selection, j.row_count))}</div>
           </td>
-          <td>${escapeHtml(formatSelectionRange(j.selection, j.row_count))}</td>
+          <td class="tnum" style="white-space:nowrap;color:var(--text-secondary);font-size:0.79rem;">${escapeHtml(ts)}</td>
           <td><span class="badge ${isDemo ? "badge-warn" : "badge-teal"}">${escapeHtml(formatProviderLabel(j))}</span></td>
           <td><span class="badge ${stateBadgeClass(j.state)}">${escapeHtml(STATE_LABELS_VI[j.state] || j.state)}</span></td>
-          <td><strong>${escapeHtml(prog)}</strong>${miniCounts}</td>
+          <td class="tnum"><strong>${escapeHtml(prog)}</strong>${miniCounts}</td>
           <td>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(j.mode)}:${escapeHtml(j.job_id)}" data-target-view="processing">${canMonitor ? "Theo dõi" : "Mở lại"}</button>
-              ${canResume ? `<button type="button" class="btn btn-primary btn-sm" data-resume-job="${escapeHtml(j.job_id)}" ${state.submitting ? "disabled" : ""}>Tiếp tục</button>` : ""}
+              <button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(j.mode)}:${escapeHtml(j.job_id)}" data-target-view="processing">${canMonitor ? "Theo dõi" : "Chi tiết"}</button>
+              ${showResume ? `<button type="button" class="btn btn-primary btn-sm" data-resume-job="${escapeHtml(j.job_id)}" ${state.submitting || !resumeCheck.allowed ? "disabled" : ""} title="${escapeHtml(resumeCheck.reason)}">Tiếp tục</button>` : ""}
               ${canResults ? `<button type="button" class="btn btn-ghost btn-sm" data-open-job="${escapeHtml(j.mode)}:${escapeHtml(j.job_id)}" data-target-view="results">Kết quả</button>` : ""}
               ${j.export_ready ? `<button type="button" class="btn btn-ghost btn-sm" data-open-job="${escapeHtml(j.mode)}:${escapeHtml(j.job_id)}" data-target-view="exports">Xuất</button>` : ""}
             </div>
@@ -1297,7 +1689,8 @@
       if (stateFilter === "ACTIVE" && !["STARTING", "RUNNING"].includes(j.state)) return false;
       if (stateFilter === "ERROR" && !["FAILED", "UNKNOWN", "CANCELLED"].includes(j.state)) return false;
       if (query) {
-        const hay = `${j.filename || ""} ${j.job_id || ""} ${(j.selection && j.selection.sheet) || ""} ${j.provider || ""}`.toLowerCase();
+        const ws = (j.modal_connection && j.modal_connection.workspace) || "";
+        const hay = `${j.filename || ""} ${j.job_id || ""} ${(j.selection && j.selection.sheet) || ""} ${j.provider || ""} ${ws}`.toLowerCase();
         if (!hay.includes(query)) return false;
       }
       return true;
@@ -1305,26 +1698,27 @@
 
     const wrap = $("historyTableContainer");
     if (!filtered.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>Không tìm thấy phiên phù hợp</h3><p>Thử xóa bộ lọc hoặc tạo một phiên phân loại mới.</p></div>`;
+      wrap.innerHTML = `<div class="empty-state"><h3>Không tìm thấy phiên phù hợp</h3><p>Thử xóa bộ lọc hoặc tạo phiên phân loại mới.</p></div>`;
       return;
     }
     wrap.innerHTML = buildJobsTableHtml(filtered);
   }
 
-  // --- Screen 5: Results Explorer ---
+  // --- Screen 5: Results Explorer (F02 Demo vs AI confidence, F03 needs_review, F14 layout) ---
   function populateJobSelectors() {
     const all = allHistoryJobs();
     const currentKey = state.viewedJob.jobId ? `${state.viewedJob.mode}:${state.viewedJob.jobId}` : "";
     const optionsHtml = all.length
       ? all.map((j) => {
           const val = `${j.mode}:${j.job_id}`;
-          const label = `${j.filename || j.job_id} · ${j.mode === "demo" ? "Thử nghiệm" : "AI thật"} · ${STATE_LABELS_VI[j.state] || j.state}`;
+          const ts = formatTimestampVi(j.created_at);
+          const label = `${j.filename || j.job_id} · ${j.mode === "demo" ? "Thử nghiệm" : "AI thật"} · ${STATE_LABELS_VI[j.state] || j.state}${ts !== "—" ? ` (${ts})` : ""}`;
           return `<option value="${escapeHtml(val)}" ${val === currentKey ? "selected" : ""}>${escapeHtml(label)}</option>`;
         }).join("")
       : `<option value="">Chưa có phiên nào</option>`;
 
-    $("resultsJobSelect").innerHTML = optionsHtml;
-    $("exportsJobSelect").innerHTML = optionsHtml;
+    if ($("resultsJobSelect")) $("resultsJobSelect").innerHTML = optionsHtml;
+    if ($("exportsJobSelect")) $("exportsJobSelect").innerHTML = optionsHtml;
   }
 
   async function loadResultsForJob(mode, jobId) {
@@ -1356,8 +1750,10 @@
         state.viewedJob.selectedRowIndex = state.viewedJob.results[0].row_index;
       }
       const badge = $("navResultsCount");
-      badge.textContent = String(state.viewedJob.results.length);
-      badge.classList.remove("hidden");
+      if (badge) {
+        badge.textContent = String(state.viewedJob.results.length);
+        badge.classList.remove("hidden");
+      }
       renderResults();
     } catch (_) {
       if (!isCurrent()) return;
@@ -1370,13 +1766,30 @@
     const vj = state.viewedJob;
     const rows = vj.results || [];
     const job = vj.data;
+    const isDemo = Boolean(job && (job.mode === "demo" || job.is_demo));
 
+    // F02 & F03: Adapt banner clearly for Demo vs Real AI + clarify needs_review is not human approval
+    const resBanner = $("resultsNoticeBanner");
+    const resBannerText = $("resultsNoticeText");
+    if (resBanner && resBannerText) {
+      if (isDemo) {
+        resBanner.className = "banner banner-warn";
+        resBannerText.innerHTML =
+          `<strong>Phiên thử nghiệm (Giả lập):</strong> Điểm phần trăm bên dưới là <strong>điểm giả lập cục bộ</strong>, không phải độ tin cậy AI thật và <strong>không phải độ chính xác đo kiểm thực tế</strong>. Cột <em>Cờ rà soát tự động</em> chỉ minh họa quy trình.`;
+      } else {
+        resBanner.className = "banner banner-teal";
+        resBannerText.innerHTML =
+          `<strong>Độ tin cậy AI &amp; Rà soát Pilot:</strong> Phần trăm là điểm tự ước lượng của mô hình cho artwork được chọn, <strong>không phải độ chính xác đo kiểm thực tế</strong>. <em>Cờ rà soát tự động</em> không phải phê duyệt của con người — trong pilot bắt buộc rà soát thủ công <strong>100% dòng PER, FIX và FAILED</strong>.`;
+      }
+    }
+
+    const ts = job ? formatTimestampVi(job.created_at) : "—";
     $("resultsJobSubtitle").textContent = job
-      ? `${job.filename} (${formatProviderLabel(job)}) · ${formatSelectionRange(job.selection, job.row_count)}`
-      : "Chọn một phiên đã hoàn tất hoặc tạm dừng có kết quả xác minh";
+      ? `${job.filename} · ${formatProviderLabel(job)} · ${formatSelectionRange(job.selection, job.row_count)}${ts !== "—" ? ` · ${ts}` : ""}`
+      : "Chọn một phiên có kết quả đã xác minh";
 
     $("resultsErrorBox").innerHTML = vj.resultsError
-      ? `<div class="banner banner-warn"><div>${escapeHtml(vj.resultsError)}</div></div>`
+      ? `<div class="banner banner-warn"><div class="banner-lead"><div>${escapeHtml(vj.resultsError)}</div></div></div>`
       : "";
 
     const cntPer = rows.filter((r) => r.status === "completed" && r.classification === "PER").length;
@@ -1410,7 +1823,7 @@
 
     const wrap = $("resultsTableWrap");
     if (!rows.length) {
-      wrap.innerHTML = `<div class="empty-state" style="border:1px solid var(--border);border-radius:10px;"><h3>Chưa có bản ghi kết quả</h3><p>Hoàn tất một phiên phân loại hoặc chọn phiên đã hoàn tất từ danh sách phía trên.</p></div>`;
+      wrap.innerHTML = `<div class="empty-state" style="border:1px solid var(--border);border-radius:10px;"><h3>Chưa có bản ghi kết quả</h3><p>Hoàn tất một phiên hoặc chọn phiên đã hoàn tất ở góc phải phía trên.</p></div>`;
       renderResultInspector(null);
       return;
     }
@@ -1420,16 +1833,17 @@
       return;
     }
 
+    const confColTitle = isDemo ? "Điểm giả lập" : "Độ tin cậy AI";
     let html = `
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Dòng</th>
-              <th>Sản phẩm (nguồn gốc)</th>
+              <th>Sản phẩm</th>
               <th>Phân loại</th>
-              <th>Độ tin cậy AI</th>
-              <th>Rà soát</th>
+              <th>${escapeHtml(confColTitle)}</th>
+              <th title="Cờ gợi ý tự động của hệ thống, không phải phê duyệt thủ công">Cờ rà soát tự động</th>
             </tr>
           </thead>
           <tbody>`;
@@ -1445,18 +1859,21 @@
             : `<span class="badge badge-fix">FIX · Cố định</span>`;
       const confVal = typeof r.confidence === "number" && isFinite(r.confidence) ? Math.round(r.confidence * 100) : null;
       const confHtml = confVal != null
-        ? `<span class="conf-meter"><span class="conf-bar"><span style="width:${confVal}%;"></span></span><span class="mono">${confVal}%</span></span>`
+        ? `<span class="conf-meter"><span class="conf-bar ${isDemo ? "demo-bar" : ""}"><span style="width:${confVal}%;"></span></span><span class="mono">${confVal}%</span></span>`
         : `<span style="color:var(--text-muted);">—</span>`;
+      const reviewCell = r.needs_review
+        ? `<span class="badge badge-warn">Ưu tiên rà soát</span>`
+        : `<span style="color:var(--text-muted);font-size:0.79rem;">Không gắn cờ</span>`;
       html += `
         <tr class="clickable ${isSelected ? "selected-row" : ""}" tabindex="0" data-result-row="${r.row_index}">
-          <td class="mono">${escapeHtml(rowNum)}</td>
+          <td class="mono tnum">${escapeHtml(rowNum)}</td>
           <td>
-            <div class="truncate" style="font-weight:600;max-width:230px;" title="${escapeHtml(src.title || "")}">${escapeHtml(src.title || `Dòng #${r.row_index}`)}</div>
-            <div style="font-size:0.74rem;color:var(--text-muted);">${escapeHtml(src.provider || "")}${src.product_type ? " · " + escapeHtml(src.product_type) : ""} · <span class="mono">${escapeHtml(r.source_used || "none")}</span></div>
+            <div class="truncate" style="font-weight:600;max-width:220px;" title="${escapeHtml(src.title || "")}">${escapeHtml(src.title || `Dòng #${r.row_index}`)}</div>
+            <div style="font-size:0.74rem;color:var(--text-muted);">${escapeHtml(src.provider || "")}${src.product_type ? " · " + escapeHtml(src.product_type) : ""}</div>
           </td>
           <td>${clsBadge}</td>
           <td>${confHtml}</td>
-          <td>${r.needs_review ? `<span class="badge badge-warn">Cần rà soát</span>` : `<span style="color:var(--text-muted);">Không</span>`}</td>
+          <td>${reviewCell}</td>
         </tr>`;
     });
     html += `</tbody></table></div>`;
@@ -1470,16 +1887,23 @@
   function renderResultInspector(row) {
     const body = $("resultInspectorBody");
     if (!row) {
-      body.innerHTML = "Chọn một dòng trong bảng bên trái để xem thông tin gốc, giải thích bằng chứng và trạng thái media.";
+      body.innerHTML = "Chọn một dòng trong bảng để xem chi tiết, bằng chứng và thông tin media.";
       return;
     }
+    const job = state.viewedJob.data;
+    const isDemo = Boolean(job && (job.mode === "demo" || job.is_demo));
     const src = row.source_row || {};
+    const confLabel = isDemo ? "Điểm giả lập (Demo)" : "Độ tin cậy AI";
     const confVal = typeof row.confidence === "number" && isFinite(row.confidence) ? `${(row.confidence * 100).toFixed(1)}%` : "Không áp dụng";
     const descList = describeEvidence(row.reason).map((d) => `<li>${escapeHtml(d)}</li>`).join("");
-    const errBadges = (row.errors && row.errors.length)
+    const hasErrors = Array.isArray(row.errors) && row.errors.length > 0;
+    const errBadges = hasErrors
       ? row.errors.map((e) => `<span class="badge badge-fail mono" style="margin:2px 4px 2px 0;">${escapeHtml(e)}</span>`).join("")
-      : `<span style="color:var(--text-muted);">Không có lỗi kỹ thuật</span>`;
+      : `<span style="color:var(--text-muted);">Không có lỗi</span>`;
     const { design_count: designCount = 0, has_thumbnail: thumbPresent = false, hosts = [] } = row.media || {};
+    const srcUsedVi =
+      row.source_used === "design" ? "Ảnh thiết kế (design)" :
+      row.source_used === "thumbnail" ? "Ảnh thu nhỏ dự phòng (thumbnail)" : "Không có ảnh hợp lệ";
 
     body.innerHTML = `
       <div style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap;">
@@ -1488,60 +1912,82 @@
           : row.classification === "PER"
             ? `<span class="badge badge-per">Cá nhân hóa (PER)</span>`
             : `<span class="badge badge-fix">Cố định (FIX)</span>`}
-        ${row.needs_review ? `<span class="badge badge-warn">Cần rà soát</span>` : ""}
+        ${row.needs_review ? `<span class="badge badge-warn">Cờ ưu tiên rà soát</span>` : `<span class="badge">Chưa gắn cờ tự động</span>`}
       </div>
       <dl class="detail-kv">
-        <dt>Vị trí nguồn</dt><dd class="mono">${row.source_sheet ? `Sheet "${escapeHtml(row.source_sheet)}" · ` : ""}Dòng ${escapeHtml(row.source_data_row != null ? row.source_data_row : row.row_index + 1)} (index ${escapeHtml(row.row_index)})</dd>
+        <dt>Vị trí nguồn</dt><dd class="mono">${row.source_sheet ? `Sheet "${escapeHtml(row.source_sheet)}" · ` : ""}Dòng ${escapeHtml(row.source_data_row != null ? row.source_data_row : row.row_index + 1)}</dd>
         <dt>Tiêu đề</dt><dd>${escapeHtml(src.title || "—")}</dd>
         <dt>Nhà cung cấp</dt><dd>${escapeHtml(src.provider || "—")}</dd>
-        <dt>Loại / Size</dt><dd>${escapeHtml(src.product_type || "—")} · ${escapeHtml(src.size || "—")}</dd>
-        <dt>Độ tin cậy AI</dt><dd><strong>${escapeHtml(confVal)}</strong> <span style="font-size:0.74rem;color:var(--text-muted);">(không phải accuracy đo thực tế)</span></dd>
-        <dt>Nguồn đã dùng</dt><dd class="mono">${escapeHtml(row.source_used || "none")}</dd>
-        <dt>Mã lý do thô</dt><dd class="mono">${escapeHtml(row.reason || "—")}</dd>
+        <dt>Loại / Kích thước</dt><dd>${escapeHtml(src.product_type || "—")} · ${escapeHtml(src.size || "—")}</dd>
+        <dt>${escapeHtml(confLabel)}</dt><dd class="tnum"><strong>${escapeHtml(confVal)}</strong></dd>
+        <dt>Ảnh đã dùng</dt><dd>${escapeHtml(srcUsedVi)}</dd>
       </dl>
       <div style="margin-top:10px;">
-        <strong style="font-size:0.8rem;color:var(--text-primary);">Giải thích bằng chứng:</strong>
-        <ul style="margin:6px 0 0 18px;padding:0;color:var(--text-secondary);">${descList}</ul>
+        <strong style="font-size:0.8rem;color:var(--text-primary);">Giải thích phân loại:</strong>
+        <ul style="margin:5px 0 0 18px;padding:0;color:var(--text-secondary);">${descList}</ul>
       </div>
+      ${hasErrors ? `
       <div style="margin-top:10px;">
-        <strong style="font-size:0.8rem;color:var(--text-primary);">Mã lỗi kỹ thuật:</strong>
+        <strong style="font-size:0.8rem;color:var(--text-primary);">Lỗi kỹ thuật:</strong>
         <div style="margin-top:4px;">${errBadges}</div>
-      </div>
-      <div style="margin-top:12px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-canvas);font-size:0.77rem;">
-        <strong style="color:var(--text-primary);display:block;margin-bottom:4px;">Thông tin media (đã bảo vệ)</strong>
-        <div>Số đường dẫn Design: <strong>${escapeHtml(designCount)}</strong> · Thumbnail: <strong>${thumbPresent ? "Có" : "Không"}</strong></div>
+      </div>` : ""}
+      <div style="margin-top:12px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-canvas);font-size:0.78rem;">
+        <strong style="color:var(--text-primary);display:block;margin-bottom:4px;">Ranh giới media an toàn</strong>
+        <div>Thiết kế: <strong>${escapeHtml(designCount)}</strong> · Ảnh thu nhỏ: <strong>${thumbPresent ? "Có" : "Không"}</strong></div>
         <div>Tên miền: <span class="mono">${escapeHtml(hosts.length ? hosts.join(", ") : "Không có")}</span></div>
-        <div style="color:var(--text-muted);margin-top:4px;">Không tải ảnh trực tiếp từ trình duyệt để bảo vệ ranh giới media được phê duyệt.</div>
+        <div style="color:var(--text-muted);margin-top:4px;">Không tải ảnh trực tiếp từ trình duyệt để bảo vệ ranh giới media.</div>
       </div>`;
   }
 
-  // --- Screen 6: Export Center ---
+  // --- Screen 6: Export Center (F15 prioritize Combined.xlsx & Combined.csv) ---
+  function renderExportCard(spec, job, count) {
+    const href = `/api/export/${encodeURIComponent(job.mode)}/${encodeURIComponent(job.job_id)}/${encodeURIComponent(spec.key)}`;
+    const available = Boolean(job.export_files && job.export_files[spec.key]);
+    return `
+      <div class="export-card ${spec.featured ? "featured" : ""}">
+        <div class="export-card-top">
+          <div>
+            <div class="export-filename">${escapeHtml(spec.filename)}</div>
+            <div style="font-size:0.8rem;color:var(--text-secondary);margin-top:2px;">${escapeHtml(spec.title)}</div>
+          </div>
+          <span class="badge ${spec.badgeClass} tnum">${count != null ? `${escapeHtml(count)} dòng` : "—"}</span>
+        </div>
+        <p style="margin:0;font-size:0.8rem;color:var(--text-muted);flex:1;">${escapeHtml(spec.desc)}</p>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span class="badge">${job.is_partial_export ? "Một phần" : "Đầy đủ"}</span>
+          ${available
+            ? `<a class="btn ${spec.featured ? "btn-primary" : "btn-secondary"} btn-sm" href="${href}" download="${escapeHtml(spec.filename)}">Tải xuống</a>`
+            : `<button class="btn btn-secondary btn-sm" disabled>Chưa sẵn sàng</button>`}
+        </div>
+      </div>`;
+  }
+
   function renderExportCenter() {
     const job = state.viewedJob.data;
     const banners = $("exportStatusBanners");
     const grid = $("exportCenterGrid");
     if (!job) {
       banners.innerHTML = "";
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>Chưa chọn phiên để xuất tệp</h3><p>Hãy hoàn tất một phiên phân loại hoặc chọn phiên từ Lịch sử.</p></div>`;
+      grid.innerHTML = `<div class="empty-state"><h3>Chưa chọn phiên để xuất tệp</h3><p>Hoàn tất một phiên hoặc chọn phiên từ danh sách phía trên.</p></div>`;
       return;
     }
 
     const isDemo = job.mode === "demo" || job.is_demo;
     let bannerHtml = "";
     if (isDemo) {
-      bannerHtml += `<div class="banner banner-warn"><div><strong>Tệp xuất từ Chế độ thử nghiệm (Giả lập):</strong> Đây không phải kết quả suy luận AI thật.</div></div>`;
+      bannerHtml += `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Tệp xuất từ Chế độ thử nghiệm (Giả lập):</strong> Không phải kết quả AI thật.</div></div></div>`;
     }
     if (!job.export_ready) {
-      bannerHtml += `<div class="banner banner-warn"><div>Phiên <strong>${escapeHtml(job.filename)}</strong> đang ở trạng thái <strong>${escapeHtml(STATE_LABELS_VI[job.state] || job.state)}</strong> và chưa có tệp xuất đã xác minh.</div></div>`;
+      bannerHtml += `<div class="banner banner-warn"><div class="banner-lead"><div>Phiên <strong>${escapeHtml(job.filename)}</strong> đang ở trạng thái <strong>${escapeHtml(STATE_LABELS_VI[job.state] || job.state)}</strong> và chưa có tệp xuất.</div></div></div>`;
       banners.innerHTML = bannerHtml;
       grid.innerHTML = "";
       return;
     }
     if (job.is_partial_export) {
-      bannerHtml += `<div class="banner banner-warn"><div><strong>Kết quả một phần (PARTIAL):</strong> Các tệp bên dưới chỉ chứa <strong>${escapeHtml(job.processed)} / ${escapeHtml(job.row_count)}</strong> dòng đã xác minh trong checkpoint hiện tại. Tiếp tục phiên để xuất đủ 100%.</div></div>`;
+      bannerHtml += `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Kết quả một phần:</strong> Các tệp hiện chứa <strong>${escapeHtml(job.processed)} / ${escapeHtml(job.row_count)}</strong> dòng đã xác minh. Tiếp tục phiên để xuất đủ 100%.</div></div></div>`;
     } else {
       const c = job.counts || {};
-      bannerHtml += `<div class="banner banner-per"><div><strong>Đối chiếu bảo toàn dòng đạt chuẩn:</strong> ${escapeHtml(c.PER || 0)} PER + ${escapeHtml(c.FIX || 0)} FIX + ${escapeHtml(c.failed || 0)} FAILED = <strong>${escapeHtml(job.processed)} / ${escapeHtml(job.row_count)}</strong> dòng đầu vào.</div></div>`;
+      bannerHtml += `<div class="banner banner-per"><div class="banner-lead"><div><strong>Bảo toàn số dòng:</strong> ${escapeHtml(c.PER || 0)} PER + ${escapeHtml(c.FIX || 0)} FIX + ${escapeHtml(c.failed || 0)} FAILED = <strong>${escapeHtml(job.processed)} / ${escapeHtml(job.row_count)}</strong> sản phẩm.</div></div></div>`;
     }
     banners.innerHTML = bannerHtml;
 
@@ -1554,71 +2000,165 @@
       combined_csv: job.processed,
       combined_xlsx: job.processed
     };
+    const getCount = (key) => (expCounts[key] != null ? expCounts[key] : fallbackCounts[key]);
 
-    grid.innerHTML = EXPORT_SPECS.map((spec) => {
-      const count = expCounts[spec.key] != null ? expCounts[spec.key] : fallbackCounts[spec.key];
-      const href = `/api/export/${encodeURIComponent(job.mode)}/${encodeURIComponent(job.job_id)}/${encodeURIComponent(spec.key)}`;
-      const available = Boolean(job.export_files && job.export_files[spec.key]);
-      return `
-        <div class="export-card">
-          <div class="export-card-top">
-            <div>
-              <div class="export-filename">${escapeHtml(spec.filename)}</div>
-              <div style="font-size:0.79rem;color:var(--text-secondary);margin-top:2px;">${escapeHtml(spec.title)}</div>
-            </div>
-            <span class="badge ${spec.badgeClass}">${count != null ? `${escapeHtml(count)} dòng` : "—"}</span>
-          </div>
-          <p style="margin:0;font-size:0.8rem;color:var(--text-muted);flex:1;">${escapeHtml(spec.desc)}</p>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <span class="badge">${job.is_partial_export ? "PARTIAL" : "COMPLETED"}</span>
-            ${available
-              ? `<a class="btn btn-primary btn-sm" href="${href}" download="${escapeHtml(spec.filename)}">Tải xuống</a>`
-              : `<button class="btn btn-secondary btn-sm" disabled>Chưa sẵn sàng</button>`}
-          </div>
-        </div>`;
-    }).join("");
+    grid.innerHTML = `
+      <div class="export-section-label">Tệp tổng hợp khuyến nghị (mở trực tiếp trong Excel / bảng tính)</div>
+      <div class="export-primary-grid">
+        ${PRIMARY_EXPORT_SPECS.map((s) => renderExportCard(s, job, getCount(s.key))).join("")}
+      </div>
+      <div class="export-section-label">Tệp tách riêng theo từng nhóm kết quả</div>
+      <div class="export-secondary-grid">
+        ${SECONDARY_EXPORT_SPECS.map((s) => renderExportCard(s, job, getCount(s.key))).join("")}
+      </div>`;
   }
 
-  // --- Screen 7: Settings & Admin ---
+  // --- Screen 7: Cloud Connection Management (Task 3) & Settings (F16) ---
+  function renderCloudConnection() {
+    const badge = $("modalConnBadge");
+    const reasonEl = $("modalConnReason");
+    const lockNotice = $("modalConnLockNotice");
+    const sel = $("modalProfileSelect");
+    const connectBtn = $("modalConnectBtn");
+    const checkBtn = $("modalCheckBtn");
+    const disconnectBtn = $("modalDisconnectBtn");
+    const bindingDl = $("modalConnBinding");
+    if (!badge || !sel) return;
+
+    const mc = state.modalConnection;
+    const lockedByJob = hasActiveOrUnknownEngineJob();
+    const busy = Boolean(mc.busy);
+
+    if (lockNotice) lockNotice.classList.toggle("hidden", !lockedByJob || mc.supported !== true);
+
+    if (mc.supported === null) {
+      badge.className = "badge";
+      badge.textContent = "Đang kiểm tra...";
+      reasonEl.textContent = "Đang đọc trạng thái kết nối Cloud từ máy chủ cục bộ.";
+      sel.disabled = true;
+      connectBtn.disabled = true;
+      checkBtn.disabled = true;
+      disconnectBtn.disabled = true;
+      bindingDl.innerHTML = `<dt>Trạng thái</dt><dd>Đang tải...</dd>`;
+      return;
+    }
+
+    if (mc.supported === false) {
+      badge.className = "badge";
+      badge.textContent = "Không khả dụng";
+      reasonEl.textContent = "Máy chủ hiện chạy ở chế độ cấu hình cũ (không có API quản lý hồ sơ Modal động). Xem chi tiết ở mục Quản trị kỹ thuật bên dưới.";
+      sel.innerHTML = `<option value="">Không khả dụng trên chế độ máy chủ này</option>`;
+      sel.disabled = true;
+      connectBtn.disabled = true;
+      checkBtn.disabled = true;
+      disconnectBtn.disabled = true;
+      bindingDl.innerHTML = `<dt>Quản lý kết nối</dt><dd>Không khả dụng (chế độ legacy)</dd>`;
+      return;
+    }
+
+    const profiles = mc.profiles || [];
+    const prevVal = sel.value;
+    if (profiles.length === 0) {
+      sel.innerHTML = `<option value="">Chưa có hồ sơ Modal do IT cấu hình</option>`;
+    } else {
+      sel.innerHTML = profiles.map((p) => {
+        const exp = formatTimestampVi(p.expires_at);
+        const label = `${p.profile_id} · ${p.expected_workspace} · ${p.app}/${p.environment}${exp !== "—" ? ` (hạn ${exp})` : ""}`;
+        const selected = p.profile_id === (mc.profile_id || prevVal) ? "selected" : "";
+        return `<option value="${escapeHtml(p.profile_id)}" ${selected}>${escapeHtml(label)}</option>`;
+      }).join("");
+    }
+
+    const isConnected = mc.state === "CONNECTED" && Boolean(mc.binding);
+    const isInvalid = mc.state === "INVALID";
+
+    if (isConnected) {
+      badge.className = "badge badge-per";
+      badge.textContent = "Đã kết nối · Modal";
+      reasonEl.textContent = "Kết nối Modal đã được xác minh ở máy chủ (workspace, deployment và phạm vi phê duyệt). Có thể bắt đầu hoặc tiếp tục phiên AI thật thuộc đúng workspace này.";
+      connectBtn.textContent = busy ? "Đang xử lý..." : "Đổi kết nối";
+    } else if (isInvalid) {
+      badge.className = "badge badge-fail";
+      badge.textContent = "Không khả dụng / Lỗi xác minh";
+      reasonEl.textContent = `${formatModalError(mc.error)} AI thật đang bị khóa cho đến khi kiểm tra lại thành công hoặc chọn hồ sơ hợp lệ.`;
+      connectBtn.textContent = busy ? "Đang xử lý..." : "Kết nối lại";
+    } else {
+      badge.className = "badge badge-warn";
+      badge.textContent = "Chưa kết nối";
+      reasonEl.textContent = profiles.length > 0
+        ? "Chưa chọn hồ sơ Modal. Ứng dụng đang ở Chế độ thử nghiệm (Demo) và giữ nguyên lịch sử xem kết quả cục bộ. Chọn hồ sơ do IT cấp rồi nhấn Kết nối."
+        : "AI thật chưa khả dụng vì IT chưa đặt tệp cấu hình modal-profiles.json và chứng thực vào thư mục cấu hình cục bộ. Chế độ thử nghiệm và xem lịch sử vẫn hoạt động bình thường.";
+      connectBtn.textContent = busy ? "Đang xử lý..." : "Kết nối";
+    }
+
+    sel.disabled = busy || lockedByJob || profiles.length === 0;
+    connectBtn.disabled = busy || lockedByJob || profiles.length === 0;
+    checkBtn.disabled = busy || (!isConnected && !isInvalid);
+    disconnectBtn.disabled = busy || lockedByJob || (!isConnected && !isInvalid);
+
+    const b = mc.binding;
+    const activeProfile = profiles.find((p) => p.profile_id === mc.profile_id);
+    if (b) {
+      bindingDl.innerHTML = `
+        <dt>Nhà cung cấp</dt><dd><strong>Modal</strong></dd>
+        <dt>Hồ sơ đang chọn</dt><dd class="mono">${escapeHtml(mc.profile_id || "—")}</dd>
+        <dt>Workspace xác minh</dt><dd><strong>${escapeHtml(b.workspace || "—")}</strong></dd>
+        <dt>Môi trường</dt><dd class="mono">${escapeHtml(b.environment || "—")}</dd>
+        <dt>Ứng dụng triển khai</dt><dd class="mono">${escapeHtml(b.app || "—")}${b.deployment_version != null ? ` (v${escapeHtml(b.deployment_version)})` : ""}</dd>
+        <dt>Hạn phê duyệt</dt><dd class="tnum">${escapeHtml(activeProfile ? formatTimestampVi(activeProfile.expires_at) : "—")}</dd>
+        <dt>Bảo mật</dt><dd>Chứng thực đọc từ tệp IT cục bộ — không lưu hoặc hiển thị token trên trình duyệt.</dd>
+      `;
+    } else {
+      bindingDl.innerHTML = `
+        <dt>Nhà cung cấp</dt><dd>Chưa kết nối (đang ở Chế độ thử nghiệm)</dd>
+        <dt>Hồ sơ khả dụng</dt><dd>${escapeHtml(profiles.length)} hồ sơ do IT cấu hình</dd>
+        <dt>Chứng thực</dt><dd>Không tự dùng chứng thực cá nhân mặc định; chỉ dùng tệp chứng thực của hồ sơ đã chọn.</dd>
+      `;
+    }
+  }
+
   function renderSettings() {
     const cfg = state.config;
     if (!cfg) return;
     const badge = $("adminBadge");
     const note = $("adminNote");
-    const providerName = (cfg.provider || "kaggle") === "modal" ? "Modal" : "Kaggle";
+    const rawProvider = (cfg.provider || "").toLowerCase();
+    const providerName = rawProvider === "modal" ? "Modal" : rawProvider === "kaggle" ? "Kaggle" : "Chưa kết nối";
     const gpuLabel = cfg.gpu_mode === "dual" ? "Đa GPU (2× T4)" : "Đơn GPU (CUDA:0)";
 
     if (cfg.production_authorized) {
       badge.className = "badge badge-per";
-      badge.textContent = `Đã cấp quyền AI thật (C05 · ${providerName})`;
-      note.textContent = `Quản trị viên đã hoàn tất cấu hình một lần cho ${providerName} (${gpuLabel}) với ${cfg.media_hosts_count} tên miền HTTPS được phê duyệt. Nhân viên không cần nhập token hay mã phê duyệt.`;
+      badge.textContent = `Đã cấp quyền AI thật (${providerName})`;
+      note.textContent = `Hệ thống sẵn sàng chạy AI thật trên ${providerName} (${gpuLabel}) với ${cfg.media_hosts_count} tên miền HTTPS được phê duyệt.`;
     } else if (cfg.remote_configured) {
       badge.className = "badge badge-teal";
       badge.textContent = "Đã cấp quyền kiểm thử C03";
-      note.textContent = "Đã cấu hình quyền kiểm thử C03 (24 dòng tổng hợp). Cần bổ sung data_approval và media_hosts trong admin_config.json để bật AI thật (C05).";
+      note.textContent = "Chỉ cấu hình kiểm thử kỹ thuật C03 (24 dòng tổng hợp).";
     } else {
       badge.className = "badge badge-warn";
-      badge.textContent = "Cần quản trị viên cấu hình";
-      note.textContent = "Cần quản trị viên cấu hình một lần tệp runtime/local_ui/admin_config.json trước khi bật Phân loại bằng AI thật.";
+      badge.textContent = "Chưa bật AI thật";
+      note.textContent = state.modalConnection.supported === true
+        ? "Chọn và xác minh một hồ sơ Modal ở thẻ Kết nối Cloud phía trên để bật AI thật."
+        : "Cần quản trị viên cấu hình quyền truy cập hợp lệ trước khi bật AI thật.";
     }
 
-    $("c03StartBtn").disabled = !cfg.remote_configured;
+    if ($("c03StartBtn")) $("c03StartBtn").disabled = !cfg.remote_configured;
 
     const hosts = Array.isArray(cfg.media_hosts) && cfg.media_hosts.length
       ? cfg.media_hosts.join(", ")
       : "Chưa khai báo";
     $("settingsBackendSummary").innerHTML = `
-      <dt>Nhà cung cấp</dt><dd><strong>${escapeHtml(providerName)}</strong>${cfg.provider === "modal" && cfg.modal_app ? ` (${escapeHtml(cfg.modal_app)} / ${escapeHtml(cfg.modal_environment || "main")})` : ""}</dd>
+      <dt>Nhà cung cấp</dt><dd><strong>${escapeHtml(providerName)}</strong>${rawProvider === "modal" && cfg.modal_app ? ` (${escapeHtml(cfg.modal_app)} / ${escapeHtml(cfg.modal_environment || "main")})` : ""}</dd>
       <dt>Chế độ GPU</dt><dd>${escapeHtml(gpuLabel)}</dd>
-      <dt>Phê duyệt C05</dt><dd>${cfg.production_authorized ? "Đầy đủ (chỉ xác nhận cờ cấu hình cục bộ)" : "Chưa đầy đủ"}</dd>
+      <dt>Phê duyệt chạy thật</dt><dd>${cfg.production_authorized ? "Sẵn sàng" : "Chưa bật"}</dd>
       <dt>Cờ kiểm tra</dt><dd>Owner: ${cfg.owner_configured ? "✓" : "✗"} · Provider: ${cfg.provider_permitted ? "✓" : "✗"} · Approval: ${cfg.approval_configured ? "✓" : "✗"} · Data: ${cfg.data_approval_configured ? "✓" : "✗"}</dd>
       <dt>Tên miền HTTPS</dt><dd class="mono">${escapeHtml(hosts)}</dd>
-      <dt>Tự động resume</dt><dd>${cfg.auto_resume ? "Bật" : "Tắt"} · Chu kỳ poll: ${escapeHtml(cfg.poll_interval_seconds)}s · Giới hạn lượt: ${escapeHtml(cfg.max_seconds || 1800)}s</dd>
+      <dt>Giới hạn lượt</dt><dd>Tự động resume: ${cfg.auto_resume ? "Bật" : "Tắt"} · Chu kỳ cập nhật: ${escapeHtml(cfg.poll_interval_seconds)}s · Tối đa: ${escapeHtml(cfg.max_seconds || 1800)}s</dd>
       <dt>Bảo mật bí mật</dt><dd>Token &amp; mã phê duyệt được ẩn hoàn toàn khỏi giao diện và API trình duyệt.</dd>
     `;
   }
 
-  // --- Admin C03 Synthetic Verification (Collapsed Details) ---
+  // --- Admin C03 Synthetic Verification (Collapsed Technical Admin) ---
   function updateRemoteMetrics(data) {
     $("c03Metrics").classList.remove("hidden");
     $("rState").textContent = formatStateVi(data.state);
@@ -1626,10 +2166,10 @@
     $("rPer").textContent = data.counts.PER == null ? "—" : data.counts.PER;
     $("rFix").textContent = data.counts.FIX == null ? "—" : data.counts.FIX;
     $("rFail").textContent = data.counts.failed == null ? "—" : data.counts.failed;
-    const procText = data.processed == null ? "Đang chờ artifact xác minh" : `Đã xử lý ${data.processed} / ${data.row_count}`;
+    const procText = data.processed == null ? "Đang chờ kết quả xác minh" : `Đã xử lý ${data.processed} / ${data.row_count}`;
     $("c03ProgressNote").textContent = `Lượt ${data.attempt} · ${procText}`;
     $("c03ErrorBox").innerHTML = data.error_message
-      ? `<div class="banner banner-fail"><div>${escapeHtml(data.error_message)}</div></div>` : "";
+      ? `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(data.error_message)}</div></div></div>` : "";
     $("c03ResumeBtn").classList.toggle("hidden", data.state !== "PARTIAL");
     if (data.export_ready) {
       $("c03ExportLinks").innerHTML = Object.entries(data.export_files).map(([key, name]) =>
@@ -1679,7 +2219,6 @@
 
   // --- Event Binding ---
   function bindEvents() {
-    // Sidebar nav & shortcut buttons
     document.querySelectorAll("[data-nav]").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.getAttribute("data-nav")));
     });
@@ -1687,15 +2226,26 @@
     $("topbarNewBtn").addEventListener("click", () => switchView("new"));
     $("mobileMenuBtn").addEventListener("click", () => $("sidebar").classList.toggle("open"));
 
-    // Theme toggles
+    // Theme controls (F17)
     const toggleTheme = () => applyTheme(state.theme === "dark" ? "light" : "dark");
     $("topbarThemeBtn").addEventListener("click", toggleTheme);
-    $("sidebarThemeToggle").addEventListener("click", toggleTheme);
     document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
       btn.addEventListener("click", () => applyTheme(btn.getAttribute("data-theme-choice")));
     });
 
-    // Global delegated clicks for dynamic job cards & tables
+    // Dashboard scope switcher (F01)
+    document.querySelectorAll("[data-dash-scope]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.dashScope = btn.getAttribute("data-dash-scope");
+        renderDashboard();
+      });
+    });
+
+    // Cloud Connection Management controls (Task 3)
+    if ($("modalConnectBtn")) $("modalConnectBtn").addEventListener("click", handleModalSelect);
+    if ($("modalCheckBtn")) $("modalCheckBtn").addEventListener("click", handleModalCheck);
+    if ($("modalDisconnectBtn")) $("modalDisconnectBtn").addEventListener("click", handleModalDisconnect);
+
     document.addEventListener("click", (ev) => {
       const goBtn = ev.target.closest("[data-go]");
       if (goBtn) {
@@ -1720,7 +2270,6 @@
       }
     });
 
-    // Keyboard accessibility (Alt+1..7, Escape, Enter on result rows)
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         $("sidebar").classList.remove("open");
@@ -1738,7 +2287,7 @@
       }
     });
 
-    // New Classification: Dropzone & file input
+    // New Classification
     const dropzone = $("dropzone");
     const fileInput = $("fileInput");
     $("browseBtn").addEventListener("click", (e) => { e.stopPropagation(); fileInput.click(); });
@@ -1786,19 +2335,19 @@
     $("startEngineBtn").addEventListener("click", handleStartEngineJob);
     $("startBtn").addEventListener("click", handleStartDemoJob);
 
-    // Processing buttons
+    // Processing
     $("resumeEngineBtn").addEventListener("click", () => handleResumeEngineJob(state.viewedJob.jobId));
     $("procMonitorBtn").addEventListener("click", () => handleMonitorEngineJob(state.viewedJob.jobId));
     $("procGoResultsBtn").addEventListener("click", () => switchView("results"));
     $("procGoExportsBtn").addEventListener("click", () => switchView("exports"));
 
-    // History filters
+    // History
     $("refreshHistoryBtn").addEventListener("click", refreshJobs);
     $("historySearchInput").addEventListener("input", renderHistory);
     $("historyModeFilter").addEventListener("change", renderHistory);
     $("historyStateFilter").addEventListener("change", renderHistory);
 
-    // Results selectors & filters
+    // Results
     $("resultsJobSelect").addEventListener("change", () => {
       const val = $("resultsJobSelect").value;
       if (!val) return;
@@ -1816,7 +2365,7 @@
       renderResults();
     });
 
-    // Export selector
+    // Exports
     $("exportsJobSelect").addEventListener("change", () => {
       const val = $("exportsJobSelect").value;
       if (!val) return;
@@ -1839,7 +2388,7 @@
       });
       const data = await resp.json();
       if (!resp.ok) {
-        $("c03ErrorBox").innerHTML = `<div class="banner banner-fail"><div>${escapeHtml(data.error)}</div></div>`;
+        $("c03ErrorBox").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(data.error)}</div></div></div>`;
         $("c03StartBtn").disabled = false;
         return;
       }
@@ -1867,5 +2416,6 @@
   initTheme();
   bindEvents();
   loadAdminConfig();
+  loadModalConnection();
   refreshJobs();
 })();

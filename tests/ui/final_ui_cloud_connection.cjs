@@ -1,0 +1,202 @@
+// Offline tests for F01-F17 UI polish and Cloud Connection Management UI.
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+
+function createHarness() {
+  const requests = [];
+  const elements = new Map();
+  const get = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        classList: Object.assign(new Set(), {
+          remove(name) { this.delete(name); },
+          toggle(name, enabled) { if (enabled) this.add(name); else this.delete(name); },
+        }),
+        addEventListener(type, cb) { this[type] = cb; },
+        setAttribute() {},
+        style: {},
+        querySelectorAll: () => [],
+        replaceChildren() {},
+        getAttribute: () => '',
+        value: '',
+        innerHTML: '',
+        textContent: '',
+        disabled: false,
+        title: '',
+      });
+    }
+    return elements.get(id);
+  };
+  const document = {
+    documentElement: { setAttribute() {} },
+    getElementById: (id) => (id === 'toastContainer' ? null : get(id)),
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+  const context = {
+    document,
+    setInterval: (cb) => cb,
+    clearInterval: () => {},
+    fetch: (url, options) => new Promise((done, reject) => {
+      requests.push({
+        url,
+        options,
+        respond: (data, status = 200) => done({ ok: status >= 200 && status < 300, status, json: async () => data }),
+        reject,
+      });
+    }),
+  };
+  const script = readFileSync(resolve(__dirname, '../../src/product_classifier/ui_assets/app.js'), 'utf8');
+  const boundary = script.indexOf('// --- Bootstrap ---');
+  assert.ok(boundary > 0);
+  vm.runInNewContext(
+    script.slice(0, boundary) + `
+      globalThis.app = {
+        state, bindEvents, formatTimestampVi, renderDashboard, renderHistory, renderResults,
+        renderExportCenter, renderCloudConnection, loadModalConnection, handleModalSelect,
+        handleModalCheck, handleModalDisconnect, modalResumeCheck, inspectCurrentDraft,
+        resetImportDraft, renderProcessing
+      };
+    })();`,
+    context
+  );
+  context.app.bindEvents();
+  return { ...context.app, requests, get };
+}
+
+test('F01: Dashboard KPI and donut share the exact same scope for Demo vs AI', () => {
+  const { state, get, renderDashboard } = createHarness();
+  state.demoJobs = [{
+    job_id: 'demo-1', mode: 'demo', filename: 'sample.xlsx', state: 'COMPLETED',
+    row_count: 5, processed: 5, counts: { PER: 2, FIX: 2, failed: 1 }, created_at: '2026-12-01T08:00:00+00:00',
+  }];
+  state.engineJobs = [];
+  state.dashScope = 'auto';
+  renderDashboard();
+  assert.equal(get('dashKpiJobs').textContent, '1');
+  assert.equal(get('dashKpiPer').textContent, '2');
+  assert.equal(get('donutTotal').textContent, '5');
+  assert.match(get('dashDistScope').textContent, /Giả lập/);
+
+  // Explicit real-AI scope must show 0 in BOTH KPI and donut (never mix Demo into AI!)
+  state.dashScope = 'real';
+  renderDashboard();
+  assert.equal(get('dashKpiJobs').textContent, '0');
+  assert.equal(get('dashKpiPer').textContent, '0');
+  assert.equal(get('donutTotal').textContent, '0');
+});
+
+test('F02 & F03: Demo vs AI confidence labels and needs_review automated flag clarity', () => {
+  const { state, get, renderResults } = createHarness();
+  const sampleRows = [
+    { row_index: 0, status: 'completed', classification: 'PER', confidence: 0.92, needs_review: false, source_used: 'design', reason: 'personal_text', errors: [], source_row: { title: 'Custom Mug', provider: 'P' }, media: { design_count: 1, has_thumbnail: false, hosts: ['a.invalid'] } },
+    { row_index: 1, status: 'failed', classification: null, confidence: null, needs_review: true, source_used: 'none', reason: 'MEDIA_UNREACHABLE', errors: ['MEDIA_ERROR'], source_row: { title: 'Broken', provider: 'P' }, media: { design_count: 0, has_thumbnail: false, hosts: [] } },
+  ];
+  state.viewedJob.data = { job_id: 'd1', mode: 'demo', filename: 'demo.xlsx', row_count: 2 };
+  state.viewedJob.results = sampleRows;
+  state.viewedJob.selectedRowIndex = 0;
+  renderResults();
+  assert.match(get('resultsNoticeText').innerHTML, /điểm giả lập cục bộ/);
+  assert.match(get('resultsTableWrap').innerHTML, /Điểm giả lập/);
+  assert.match(get('resultsTableWrap').innerHTML, /Không gắn cờ/);
+  assert.doesNotMatch(get('resultsTableWrap').innerHTML, /Đã duyệt/);
+
+  state.viewedJob.data = { job_id: 'e1', mode: 'v2_engine', provider: 'modal', filename: 'real.xlsx', row_count: 2 };
+  renderResults();
+  assert.match(get('resultsNoticeText').innerHTML, /100% dòng PER, FIX và FAILED/);
+  assert.match(get('resultsTableWrap').innerHTML, /Độ tin cậy AI/);
+});
+
+test('F10 & F13 & F15: Collapse upload bar, persisted timestamps only, and Combined exports prioritized', async () => {
+  const { state, requests, get, inspectCurrentDraft, resetImportDraft, formatTimestampVi, renderExportCenter } = createHarness();
+  assert.equal(formatTimestampVi(null), '—');
+  assert.equal(formatTimestampVi('not-a-date'), '—');
+  assert.match(formatTimestampVi('2026-12-01T08:30:00Z'), /^\d{2}\/\d{2}\/2026 \d{2}:\d{2}$/);
+
+  state.importDraft.filename = 'demo.xlsx';
+  const p = inspectCurrentDraft(null);
+  requests[0].respond({
+    format: 'xlsx', worksheets: ['Sheet1'], sheet: 'Sheet1',
+    headers: ['provider', 'title', 'product_type', 'size', 'designs'],
+    mapping: { provider: 'provider', title: 'title', product_type: 'product_type', size: 'size', designs: 'designs', thumbnail: null },
+    nonblank_rows: 3, last_data_row: 3,
+  });
+  await new Promise(setImmediate);
+  requests[1].respond({ job_id: 'u1', filename: 'demo.xlsx', row_count: 3, preview_rows: [] });
+  await p;
+  assert.equal(get('dropzone').classList.has('hidden'), true);
+  assert.equal(get('uploadedFileBar').classList.has('hidden'), false);
+  resetImportDraft();
+  assert.equal(get('dropzone').classList.has('hidden'), false);
+  assert.equal(get('uploadedFileBar').classList.has('hidden'), true);
+
+  state.viewedJob.data = {
+    job_id: 'd1', mode: 'demo', filename: 'demo.xlsx', state: 'COMPLETED',
+    row_count: 3, processed: 3, counts: { PER: 1, FIX: 1, failed: 1 },
+    export_ready: true,
+    export_files: { combined_xlsx: 'Combined.xlsx', combined_csv: 'Combined.csv', personalized_csv: 'Personalized.csv', fixed_csv: 'Fixed.csv', failed_csv: 'Failed.csv' },
+  };
+  renderExportCenter();
+  const html = get('exportCenterGrid').innerHTML;
+  assert.ok(html.indexOf('Combined.xlsx') < html.indexOf('Personalized.csv'));
+  assert.ok(html.indexOf('Combined.csv') < html.indexOf('Personalized.csv'));
+});
+
+test('Task 3: Cloud Connection states, active-job lock, and cross-workspace Resume protection', async () => {
+  const { state, requests, get, loadModalConnection, modalResumeCheck, renderCloudConnection } = createHarness();
+
+  // 1. Disconnected with two IT profiles
+  const l1 = loadModalConnection();
+  requests[0].respond({
+    state: 'DISCONNECTED',
+    profiles: [
+      { profile_id: 'company-a', expected_workspace: 'ws-a', app: 'app-a', environment: 'pilot', expires_at: '2099-01-01T00:00:00+00:00' },
+      { profile_id: 'company-b', expected_workspace: 'ws-b', app: 'app-b', environment: 'pilot', expires_at: '2099-01-01T00:00:00+00:00' },
+    ],
+    profile_id: null,
+    binding: null,
+    error: null,
+  });
+  await l1;
+  assert.equal(get('modalConnBadge').textContent, 'Chưa kết nối');
+  assert.equal(get('modalConnectBtn').disabled, false);
+  assert.equal(get('modalDisconnectBtn').disabled, true);
+
+  // 2. Connected to ws-a
+  state.modalConnection.state = 'CONNECTED';
+  state.modalConnection.profile_id = 'company-a';
+  state.modalConnection.binding = { workspace: 'ws-a', environment: 'pilot', app: 'app-a', deployment_version: 2, function_id: 'fu-1' };
+  renderCloudConnection();
+  assert.equal(get('modalConnBadge').textContent, 'Đã kết nối · Modal');
+  assert.match(get('modalConnBinding').innerHTML, /ws-a/);
+  assert.equal(get('modalCheckBtn').disabled, false);
+  assert.equal(get('modalDisconnectBtn').disabled, false);
+
+  // 3. Cross-workspace & legacy job Resume protection
+  const pausedA = { job_id: 'j1', mode: 'v2_engine', provider: 'modal', state: 'INTERRUPTED', modal_connection: { workspace: 'ws-a', environment: 'pilot', app: 'app-a', function_id: 'fu-1' } };
+  const pausedB = { job_id: 'j2', mode: 'v2_engine', provider: 'modal', state: 'INTERRUPTED', modal_connection: { workspace: 'ws-b', environment: 'pilot', app: 'app-b', function_id: 'fu-2' } };
+  const pausedLegacy = { job_id: 'j3', mode: 'v2_engine', provider: 'modal', state: 'INTERRUPTED', modal_connection: null };
+  assert.equal(modalResumeCheck(pausedA).allowed, true);
+  assert.equal(modalResumeCheck(pausedB).allowed, false);
+  assert.equal(modalResumeCheck(pausedLegacy).allowed, false);
+
+  // 4. Active / UNKNOWN job disables switching & disconnect, keeps Check enabled
+  state.engineJobs = [{ job_id: 'run1', mode: 'v2_engine', provider: 'modal', state: 'RUNNING' }];
+  renderCloudConnection();
+  assert.equal(get('modalProfileSelect').disabled, true);
+  assert.equal(get('modalConnectBtn').disabled, true);
+  assert.equal(get('modalDisconnectBtn').disabled, true);
+  assert.equal(get('modalCheckBtn').disabled, false);
+  assert.equal(get('modalConnLockNotice').classList.has('hidden'), false);
+
+  // 5. Legacy 404 UNAVAILABLE state
+  state.engineJobs = [];
+  const l2 = loadModalConnection();
+  requests[1].respond({ error: 'UNAVAILABLE' }, 404);
+  await l2;
+  assert.equal(get('modalConnBadge').textContent, 'Không khả dụng');
+  assert.equal(get('modalConnectBtn').disabled, true);
+});

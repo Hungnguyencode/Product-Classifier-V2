@@ -9,11 +9,11 @@
 <body>
   <a href="#mainContent" class="skip-link">Bỏ qua điều hướng đến nội dung chính</a>
   <div class="app-shell">
-    <!-- Sidebar Navigation -->
+    <!-- Sidebar Navigation (F17 simplified) -->
     <aside id="sidebar" class="sidebar" aria-label="Điều hướng chính">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
             <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
             <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
@@ -22,11 +22,11 @@
         </div>
         <div>
           <div class="brand-title">Phân loại Sản phẩm V2</div>
-          <div class="brand-sub">V2 Baseline · PER / FIX</div>
+          <div class="brand-sub">PER · FIX · Nội bộ</div>
         </div>
       </div>
 
-      <div class="nav-section-label">Quy trình làm việc</div>
+      <div class="nav-section-label">Quy trình</div>
       <nav class="nav-list" role="tablist" aria-orientation="vertical">
         <button class="nav-item active" type="button" role="tab" aria-selected="true" data-nav="dashboard" id="nav-dashboard">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"></rect><rect x="14" y="3" width="7" height="5" rx="1"></rect><rect x="14" y="12" width="7" height="9" rx="1"></rect><rect x="3" y="16" width="7" height="5" rx="1"></rect></svg>
@@ -61,18 +61,14 @@
       <nav class="nav-list">
         <button class="nav-item" type="button" role="tab" aria-selected="false" data-nav="settings" id="nav-settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-          <span>Cài đặt &amp; Quản trị</span>
+          <span>Cài đặt &amp; Kết nối</span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="backend-pill" id="sidebarBackendPill">
+        <button type="button" class="backend-pill" id="sidebarBackendPill" data-go="settings" title="Mở quản lý kết nối Cloud">
           <span class="status-dot" id="sidebarStatusDot"></span>
-          <span id="sidebarBackendText">Đang kiểm tra cấu hình...</span>
-        </div>
-        <button id="sidebarThemeToggle" type="button" class="btn btn-secondary btn-sm" style="width:100%;">
-          <span id="sidebarThemeIcon" aria-hidden="true">☀</span>
-          <span id="sidebarThemeLabel">Chuyển sang giao diện Sáng</span>
+          <span id="sidebarBackendText">Đang kiểm tra kết nối...</span>
         </button>
       </div>
     </aside>
@@ -82,51 +78,67 @@
       <header class="topbar">
         <div class="topbar-left">
           <button id="mobileMenuBtn" type="button" class="btn btn-secondary mobile-menu-btn" aria-label="Mở menu điều hướng">☰</button>
-          <div>
+          <div style="min-width:0;">
             <h1 id="pageTitle" class="topbar-title">Tổng quan</h1>
-            <div id="pageSubtitle" class="topbar-subtitle">Theo dõi trạng thái phiên phân loại, phân bổ PER/FIX và tiến độ đã xác minh.</div>
+            <div id="pageSubtitle" class="topbar-subtitle">Theo dõi phiên phân loại, phân bổ kết quả và tiến độ đã xác minh.</div>
           </div>
         </div>
         <div class="topbar-actions">
           <span id="headerModeBadge" class="badge badge-warn">Chế độ thử nghiệm</span>
           <button id="topbarThemeBtn" type="button" class="btn btn-secondary btn-sm" aria-label="Đổi giao diện Sáng hoặc Tối">
-            <span id="topbarThemeLabel">Giao diện Tối</span>
+            <span id="topbarThemeIcon" aria-hidden="true">☀</span>
+            <span id="topbarThemeLabel">Sáng</span>
           </button>
           <button id="topbarNewBtn" type="button" class="btn btn-primary btn-sm">+ Phân loại mới</button>
         </div>
       </header>
 
       <main id="mainContent" class="main-content" tabindex="-1">
-        <!-- Global mode notice -->
+        <!-- Global concise mode notice (F08) -->
         <div id="modeNoticeBanner" class="banner banner-warn" role="status">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-          <div id="modeNoticeText">
-            <strong>Chế độ thử nghiệm:</strong> Hệ thống tách biệt hoàn toàn giữa <strong>Chế độ thử nghiệm</strong> (giả lập cục bộ) và <strong>Phân loại bằng AI thật</strong> (C05 đã phê duyệt).
+          <div class="banner-lead">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+            <div id="modeNoticeText">
+              <strong>Chế độ thử nghiệm (Giả lập):</strong> Kết quả chỉ dùng để làm quen quy trình, <strong>không phải suy luận AI thật</strong>.
+            </div>
           </div>
+          <button id="modeNoticeActionBtn" type="button" class="btn btn-secondary btn-sm" data-go="settings">Kết nối Cloud</button>
         </div>
 
-        <!-- ==================== SCREEN 1: DASHBOARD ==================== -->
+        <!-- ==================== SCREEN 1: DASHBOARD (F01 & F12) ==================== -->
         <section id="view-dashboard" class="view-panel" aria-labelledby="nav-dashboard">
+          <div class="scope-bar">
+            <div class="scope-bar-meta">
+              <strong style="color:var(--text-primary);font-size:0.84rem;">Phạm vi thống kê:</strong>
+              <span class="badge" id="dashScopeSummaryBadge">Chưa có dữ liệu</span>
+            </div>
+            <div class="segmented" id="dashScopeControl" role="group" aria-label="Chọn phạm vi thống kê tổng quan">
+              <button type="button" data-dash-scope="real" id="dashScopeReal">AI thật</button>
+              <button type="button" data-dash-scope="demo" id="dashScopeDemo">Thử nghiệm (Demo)</button>
+              <button type="button" data-dash-scope="all" id="dashScopeAll">Tất cả</button>
+            </div>
+          </div>
+
           <div class="grid-4" style="margin-bottom:16px;">
             <div class="kpi-card">
-              <div class="kpi-label"><span>Phiên đã lưu</span><span class="badge badge-teal" id="dashRealCountBadge">0 AI thật</span></div>
+              <div class="kpi-label"><span>Số phiên trong phạm vi</span><span class="badge badge-teal" id="dashRealCountBadge">0 phiên</span></div>
               <div class="kpi-value teal" id="dashKpiJobs">0</div>
-              <div class="kpi-foot" id="dashKpiJobsFoot">Gồm phiên đã xác minh trên máy</div>
+              <div class="kpi-foot" id="dashKpiJobsFoot">Chưa có phiên đã lưu</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label"><span>Cá nhân hóa (PER)</span><span class="badge badge-per">PER</span></div>
               <div class="kpi-value per" id="dashKpiPer">0</div>
-              <div class="kpi-foot" id="dashKpiPerFoot">Tổng dòng PER từ AI thật đã xác minh</div>
+              <div class="kpi-foot" id="dashKpiPerFoot">Theo phạm vi đang chọn</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label"><span>Cố định (FIX)</span><span class="badge badge-fix">FIX</span></div>
               <div class="kpi-value fix" id="dashKpiFix">0</div>
-              <div class="kpi-foot" id="dashKpiFixFoot">Tổng dòng FIX từ AI thật đã xác minh</div>
+              <div class="kpi-foot" id="dashKpiFixFoot">Theo phạm vi đang chọn</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-label"><span>Lỗi xử lý (FAILED)</span><span class="badge badge-fail">FAILED</span></div>
               <div class="kpi-value fail" id="dashKpiFail">0</div>
-              <div class="kpi-foot" id="dashKpiFailFoot">Lỗi kỹ thuật từ phiên AI thật</div>
+              <div class="kpi-foot" id="dashKpiFailFoot">Trạng thái kỹ thuật</div>
             </div>
           </div>
 
@@ -134,14 +146,14 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Phân bổ kết quả đã xác minh</h2>
-                  <p class="card-subtitle" id="dashDistSubtitle">Tỷ lệ PER / FIX / FAILED trên phiên đang xem hoặc tổng hợp</p>
+                  <h2 class="card-title">Phân bổ kết quả</h2>
+                  <p class="card-subtitle" id="dashDistSubtitle">Đồng bộ cùng phạm vi thống kê phía trên</p>
                 </div>
                 <span class="badge" id="dashDistScope">Chưa có dữ liệu</span>
               </div>
               <div class="donut-layout">
                 <div class="donut-wrap">
-                  <svg viewBox="0 0 120 120" width="148" height="148" role="img" aria-label="Biểu đồ phân bổ PER, FIX và Lỗi xử lý">
+                  <svg viewBox="0 0 120 120" width="144" height="144" role="img" aria-label="Biểu đồ phân bổ PER, FIX và Lỗi xử lý">
                     <circle cx="60" cy="60" r="46" fill="none" stroke="var(--bg-subtle)" stroke-width="14"></circle>
                     <circle id="donutPer" cx="60" cy="60" r="46" fill="none" stroke="var(--per)" stroke-width="14" stroke-dasharray="0 289" stroke-dashoffset="0" transform="rotate(-90 60 60)"></circle>
                     <circle id="donutFix" cx="60" cy="60" r="46" fill="none" stroke="var(--fix)" stroke-width="14" stroke-dasharray="0 289" stroke-dashoffset="0" transform="rotate(-90 60 60)"></circle>
@@ -149,7 +161,7 @@
                   </svg>
                   <div class="donut-center">
                     <div class="donut-total" id="donutTotal">0</div>
-                    <div class="donut-caption">dòng xác minh</div>
+                    <div class="donut-caption" id="donutCaption">dòng</div>
                   </div>
                 </div>
                 <div class="dist-legend">
@@ -172,15 +184,15 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Phiên hiện tại / Gần nhất</h2>
-                  <p class="card-subtitle">Tách biệt hoàn toàn với trạng thái nhập tệp mới</p>
+                  <h2 class="card-title">Phiên gần nhất</h2>
+                  <p class="card-subtitle">Mở nhanh tiến độ, kết quả hoặc xuất tệp</p>
                 </div>
-                <span class="badge" id="dashCurrentBadge">Chưa chọn phiên</span>
+                <span class="badge" id="dashCurrentBadge">Chưa có phiên</span>
               </div>
               <div id="dashCurrentBody">
-                <div class="empty-state" style="padding:20px 10px;">
-                  <h3>Chưa có phiên phân loại nào</h3>
-                  <p>Tải tệp CSV hoặc XLSX để bắt đầu phân loại sản phẩm theo hợp đồng V2.</p>
+                <div class="empty-state" style="padding:18px 10px;">
+                  <h3>Sẵn sàng phân loại sản phẩm</h3>
+                  <p>Tải tệp CSV hoặc Excel (.xlsx) để bắt đầu.</p>
                   <button type="button" class="btn btn-primary" data-go="new">Bắt đầu phân loại mới</button>
                 </div>
               </div>
@@ -191,7 +203,7 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Các phiên gần đây</h2>
-                <p class="card-subtitle">Mở lại trạng thái, xem kết quả hoặc tiếp tục phiên tạm dừng từ checkpoint</p>
+                <p class="card-subtitle">Hiển thị tối đa 5 phiên mới nhất lưu trên máy</p>
               </div>
               <button type="button" class="btn btn-secondary btn-sm" data-go="history">Xem toàn bộ lịch sử</button>
             </div>
@@ -199,78 +211,91 @@
           </div>
         </section>
 
-        <!-- ==================== SCREEN 2: NEW CLASSIFICATION ==================== -->
+        <!-- ==================== SCREEN 2: NEW CLASSIFICATION (F10 & F11) ==================== -->
         <section id="view-new" class="view-panel hidden" aria-labelledby="nav-new">
           <div id="newActiveConflictBanner" class="banner banner-warn hidden">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-            <div style="flex:1;">
-              <strong>Đang có phiên AI thật chưa hoàn tất:</strong>
-              <span id="newActiveConflictText"></span>
-              <div style="margin-top:8px;">
-                <button type="button" class="btn btn-secondary btn-sm" id="openConflictingJobBtn">Mở phiên đang chạy</button>
+            <div class="banner-lead">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+              <div>
+                <strong>Đang có phiên AI thật chưa kết thúc:</strong>
+                <span id="newActiveConflictText"></span>
               </div>
             </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="openConflictingJobBtn">Mở phiên đang chạy</button>
           </div>
 
           <div class="card">
-            <div class="card-header">
+            <div class="card-header" id="uploadCardHeader">
               <div>
-                <h2 class="card-title">Bước 1 · Chọn tệp sản phẩm (CSV hoặc XLSX)</h2>
-                <p class="card-subtitle">Tự động khảo sát sheet, tiêu đề cột và số dòng dữ liệu qua API R03-UX-01</p>
+                <h2 class="card-title">Bước 1 · Chọn tệp sản phẩm</h2>
+                <p class="card-subtitle">Hỗ trợ CSV (<code>;</code> / <code>,</code>) và Excel <code>.xlsx</code> tối đa 15 MiB</p>
               </div>
-              <button id="resetDraftBtn" type="button" class="btn btn-ghost btn-sm hidden">Chọn tệp khác</button>
+              <button id="resetDraftBtn" type="button" class="btn btn-secondary btn-sm hidden">Đổi tệp khác</button>
             </div>
 
+            <!-- Full dropzone (collapses after successful import — F10) -->
             <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-label="Kéo thả hoặc nhấn để chọn tệp CSV hoặc XLSX">
               <div class="dropzone-icon" aria-hidden="true">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
               </div>
-              <p style="margin:0 0 4px;font-weight:700;font-size:0.95rem;">Kéo và thả tệp CSV hoặc XLSX vào đây</p>
-              <p style="margin:0 0 12px;color:var(--text-muted);font-size:0.83rem;">Hỗ trợ CSV (<code>;</code> / <code>,</code>, UTF-8 BOM) và Excel <code>.xlsx</code> (tối đa 15 MiB). Tự động nhận diện tên cột phổ biến.</p>
+              <p style="margin:0 0 4px;font-weight:700;font-size:0.94rem;">Kéo và thả tệp CSV hoặc XLSX vào đây</p>
+              <p style="margin:0 0 12px;color:var(--text-muted);font-size:0.82rem;">Hệ thống tự động nhận diện bảng tính, tiêu đề cột và số dòng dữ liệu.</p>
               <button id="browseBtn" type="button" class="btn btn-secondary">Chọn tệp từ máy tính</button>
               <input id="fileInput" type="file" accept=".csv,.xlsx" class="hidden" />
             </div>
-            <div id="draftErrorBox" style="margin-top:12px;"></div>
-          </div>
 
-          <!-- Step 2: Sheet, Row Range, and Column Mapping -->
-          <div id="draftConfigCard" class="card hidden">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Bước 2 · Chọn Worksheet, khoảng dòng &amp; ánh xạ cột</h2>
-                <p class="card-subtitle" id="draftInspectMeta"></p>
+            <!-- Compact file summary bar shown after import (F10) -->
+            <div id="uploadedFileBar" class="file-summary-bar hidden">
+              <div class="file-summary-info">
+                <div class="file-summary-icon" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                </div>
+                <div style="min-width:0;">
+                  <div id="uploadedFileName" style="font-weight:700;font-size:0.92rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">—</div>
+                  <div id="uploadedFileMeta" style="font-size:0.79rem;color:var(--text-secondary);">—</div>
+                </div>
               </div>
               <span class="badge badge-teal" id="draftFileBadge"></span>
             </div>
 
-            <div class="grid-2" style="margin-bottom:16px;">
+            <div id="draftErrorBox" style="margin-top:10px;"></div>
+          </div>
+
+          <!-- Step 2: Sheet, Row Range, and Column Mapping (F11 streamlined) -->
+          <div id="draftConfigCard" class="card hidden">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Bước 2 · Phạm vi dữ liệu &amp; Khớp cột</h2>
+                <p class="card-subtitle" id="draftInspectMeta"></p>
+              </div>
+              <button id="validateSelectionBtn" type="button" class="btn btn-secondary btn-sm">Cập nhật xem trước</button>
+            </div>
+
+            <div class="grid-2" style="margin-bottom:14px;">
               <div class="field" id="sheetSelectGroup">
-                <label for="sheetSelect">Worksheet Excel <span class="badge" id="sheetCountBadge">CSV</span></label>
+                <label for="sheetSelect">Bảng tính (Worksheet) <span class="badge" id="sheetCountBadge">CSV</span></label>
                 <select id="sheetSelect" class="select"></select>
               </div>
               <div class="field">
-                <label>Phạm vi dòng dữ liệu <span style="font-weight:400;color:var(--text-muted);">(tính từ 1 sau dòng tiêu đề)</span></label>
-                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <label>Phạm vi dòng dữ liệu <span style="font-weight:400;color:var(--text-muted);">(sau dòng tiêu đề)</span></label>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <div class="segmented" role="group" aria-label="Chọn phạm vi dòng">
                     <button type="button" id="rangeAllBtn" class="active">Toàn bộ tệp</button>
-                    <button type="button" id="rangeCustomBtn">Khoảng dòng tùy chọn</button>
+                    <button type="button" id="rangeCustomBtn">Chọn khoảng dòng</button>
                   </div>
-                  <div id="customRangeInputs" class="hidden" style="display:flex;align-items:center;gap:8px;">
+                  <div id="customRangeInputs" class="hidden" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <label for="startRowInput" style="font-size:0.78rem;color:var(--text-muted);">Từ</label>
-                    <input id="startRowInput" type="number" min="1" class="input" style="width:88px;" />
+                    <input id="startRowInput" type="number" min="1" class="input" style="width:84px;" />
                     <label for="endRowInput" style="font-size:0.78rem;color:var(--text-muted);">Đến</label>
-                    <input id="endRowInput" type="number" min="1" class="input" style="width:88px;" />
+                    <input id="endRowInput" type="number" min="1" class="input" style="width:84px;" />
                   </div>
                 </div>
               </div>
             </div>
 
-            <div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-              <div>
-                <strong style="font-size:0.88rem;">Ánh xạ cột dữ liệu (C05)</strong>
-                <span style="font-size:0.79rem;color:var(--text-muted);margin-left:6px;">4 trường bắt buộc + ít nhất 1 cột ảnh (Design hoặc Thumbnail)</span>
-              </div>
-              <button id="validateSelectionBtn" type="button" class="btn btn-secondary btn-sm">Cập nhật xem trước &amp; Xác thực</button>
+            <div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+              <strong style="font-size:0.86rem;">Khớp cột dữ liệu</strong>
+              <span style="font-size:0.78rem;color:var(--text-muted);">4 trường thông tin bắt buộc + ít nhất 1 cột ảnh (Thiết kế hoặc Ảnh thu nhỏ)</span>
             </div>
             <div id="mappingGrid" class="form-grid"></div>
           </div>
@@ -279,7 +304,7 @@
           <div id="draftPreviewCard" class="card hidden">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Bước 3 · Xem trước dữ liệu &amp; Xác nhận bắt đầu</h2>
+                <h2 class="card-title">Bước 3 · Xem trước &amp; Bắt đầu</h2>
                 <p class="card-subtitle" id="draftPreviewSummary"></p>
               </div>
               <span class="badge badge-per" id="draftSelectedCountBadge">0 sản phẩm</span>
@@ -287,28 +312,28 @@
 
             <div id="draftPreviewTable"></div>
 
-            <details class="card" style="margin-top:14px;margin-bottom:14px;background:var(--bg-elevated);">
-              <summary>Tùy chọn nâng cao cho lượt chạy (mặc định thu gọn)</summary>
+            <details class="card" style="margin-top:12px;margin-bottom:12px;background:var(--bg-elevated);">
+              <summary>Tùy chọn chia đợt xử lý (nâng cao)</summary>
               <div class="grid-2" style="margin-top:12px;">
                 <div class="field">
-                  <label for="advMaxRowsInput">Giới hạn số dòng mỗi lượt (max_rows, bỏ trống = chạy hết)</label>
-                  <input id="advMaxRowsInput" type="number" min="1" placeholder="Ví dụ: 50 (để chạy theo từng đợt checkpoint)" class="input" />
+                  <label for="advMaxRowsInput">Số dòng tối đa mỗi lượt (bỏ trống = chạy hết)</label>
+                  <input id="advMaxRowsInput" type="number" min="1" placeholder="Ví dụ: 50 (để chạy theo từng đợt)" class="input" />
                 </div>
                 <div class="field">
-                  <label for="advAutoResumeSelect">Tự động tiếp tục khi tạm dừng (auto_resume)</label>
+                  <label for="advAutoResumeSelect">Tự động tiếp tục khi tạm dừng</label>
                   <select id="advAutoResumeSelect" class="select">
-                    <option value="default">Theo cấu hình Quản trị viên</option>
+                    <option value="default">Theo cấu hình hệ thống</option>
                     <option value="true">Bật tự động tiếp tục</option>
-                    <option value="false">Tắt (dừng ở PARTIAL để kiểm tra)</option>
+                    <option value="false">Tắt (tạm dừng để kiểm tra)</option>
                   </select>
                 </div>
               </div>
             </details>
 
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:12px;border-top:1px solid var(--border);">
-              <div>
+              <div style="min-width:0;flex:1 1 240px;">
                 <div style="font-weight:700;font-size:0.9rem;" id="startConfirmSummary">Sẵn sàng khởi chạy</div>
-                <div style="font-size:0.8rem;color:var(--text-muted);" id="draftStatusHint">Lựa chọn worksheet, cột và khoảng dòng sẽ được khóa bất biến cho phiên này.</div>
+                <div style="font-size:0.79rem;color:var(--text-muted);" id="draftStatusHint">Bảng tính, cột đã khớp và khoảng dòng sẽ được cố định cho toàn bộ phiên này.</div>
               </div>
               <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 <button id="startBtn" type="button" class="btn btn-secondary btn-lg" disabled>Chạy thử nghiệm (Giả lập)</button>
@@ -324,7 +349,7 @@
           <div id="processingEmpty" class="card">
             <div class="empty-state">
               <h3>Chưa chọn phiên xử lý nào</h3>
-              <p>Tạo một phiên phân loại mới hoặc chọn một phiên đã lưu từ Lịch sử để theo dõi tiến độ đã xác minh.</p>
+              <p>Tạo phiên phân loại mới hoặc mở lại một phiên từ Lịch sử.</p>
               <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
                 <button type="button" class="btn btn-primary" data-go="new">Phân loại mới</button>
                 <button type="button" class="btn btn-secondary" data-go="history">Mở lịch sử phiên</button>
@@ -335,7 +360,7 @@
           <div id="processingContent" class="hidden">
             <div class="card">
               <div class="card-header">
-                <div>
+                <div style="min-width:0;">
                   <h2 class="card-title">
                     <span id="procFilename">—</span>
                     <span id="procModeBadge" class="badge badge-teal">AI thật</span>
@@ -346,22 +371,22 @@
                   <button id="procMonitorBtn" type="button" class="btn btn-secondary btn-sm hidden">Theo dõi lại</button>
                   <button id="resumeEngineBtn" type="button" class="btn btn-primary btn-sm hidden">Tiếp tục phiên</button>
                   <button id="procGoResultsBtn" type="button" class="btn btn-secondary btn-sm hidden">Xem kết quả</button>
-                  <button id="procGoExportsBtn" type="button" class="btn btn-primary btn-sm hidden">Trung tâm xuất tệp</button>
+                  <button id="procGoExportsBtn" type="button" class="btn btn-primary btn-sm hidden">Xuất tệp</button>
                 </div>
               </div>
 
               <!-- Honest Stage Stepper -->
               <div class="stepper" id="procStepper" aria-label="Các giai đoạn xử lý">
                 <div class="step-node" data-step="prepare"><span class="step-num">1</span><span>Chuẩn bị</span></div>
-                <div class="step-node" data-step="queue"><span class="step-num">2</span><span>Khởi tạo / Chờ</span></div>
+                <div class="step-node" data-step="queue"><span class="step-num">2</span><span>Khởi tạo</span></div>
                 <div class="step-node" data-step="run"><span class="step-num">3</span><span>Đang xử lý</span></div>
-                <div class="step-node" data-step="transfer"><span class="step-num">4</span><span>Xác minh artifact</span></div>
+                <div class="step-node" data-step="transfer"><span class="step-num">4</span><span>Xác minh kết quả</span></div>
                 <div class="step-node" data-step="done"><span class="step-num">5</span><span>Hoàn tất</span></div>
               </div>
 
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap;">
                 <strong id="procProgressLabel" style="font-size:0.86rem;">Chưa có số dòng xác minh</strong>
-                <span id="procEtaLabel" style="font-size:0.8rem;color:var(--text-muted);">Ước tính còn lại: Chưa khả dụng</span>
+                <span id="procEtaLabel" style="font-size:0.79rem;color:var(--text-muted);">Ước tính còn lại: Chưa khả dụng</span>
               </div>
               <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="procProgressBarWrap">
                 <div id="procProgressFill" class="progress-fill" style="width:0%;"></div>
@@ -370,7 +395,7 @@
 
               <div class="metrics">
                 <div class="metric metric-status"><div class="label">Trạng thái</div><div id="mState" class="val">—</div></div>
-                <div class="metric"><div id="mElapsedLabel" class="label">Thời gian lượt đã xác minh</div><div id="mElapsed" class="val">—</div></div>
+                <div class="metric"><div id="mElapsedLabel" class="label">Thời gian đã xác minh</div><div id="mElapsed" class="val">—</div></div>
                 <div class="metric"><div class="label">Cá nhân hóa (PER)</div><div id="mPer" class="val per">—</div></div>
                 <div class="metric"><div class="label">Cố định (FIX)</div><div id="mFix" class="val fix">—</div></div>
                 <div class="metric"><div class="label">Lỗi xử lý (FAILED)</div><div id="mFail" class="val fail">—</div></div>
@@ -382,29 +407,29 @@
 
             <div class="grid-2">
               <div class="card">
-                <h3 class="card-title" style="margin-bottom:10px;">Thông tin nhà cung cấp &amp; thực thi</h3>
+                <h3 class="card-title" style="margin-bottom:10px;">Thông tin thực thi &amp; kết nối</h3>
                 <dl class="detail-kv" id="procProviderDetails"></dl>
               </div>
               <div class="card">
-                <h3 class="card-title" style="margin-bottom:10px;">Phạm vi dữ liệu đã khóa (R03-UX-01)</h3>
+                <h3 class="card-title" style="margin-bottom:10px;">Phạm vi dữ liệu đã khóa</h3>
                 <dl class="detail-kv" id="procSelectionDetails"></dl>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- ==================== SCREEN 4: HISTORY ==================== -->
+        <!-- ==================== SCREEN 4: HISTORY (F13) ==================== -->
         <section id="view-history" class="view-panel hidden" aria-labelledby="nav-history">
           <div class="card">
             <div class="card-header">
               <div>
                 <h2 class="card-title">Lịch sử các phiên phân loại</h2>
-                <p class="card-subtitle">Đọc cục bộ từ thư mục lưu trữ trên máy (không gọi mạng khi tải lại)</p>
+                <p class="card-subtitle">Đọc từ bộ nhớ cục bộ trên máy — xem lại kết quả ngoại tuyến không cần kết nối Cloud</p>
               </div>
-              <button id="refreshHistoryBtn" type="button" class="btn btn-secondary btn-sm">Làm mới danh sách</button>
+              <button id="refreshHistoryBtn" type="button" class="btn btn-secondary btn-sm">Làm mới</button>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-              <input id="historySearchInput" type="search" class="input" style="max-width:300px;" placeholder="Tìm theo tên tệp, mã phiên, sheet..." aria-label="Tìm kiếm phiên" />
+              <input id="historySearchInput" type="search" class="input" style="max-width:290px;" placeholder="Tìm tên tệp, mã phiên, bảng tính..." aria-label="Tìm kiếm phiên" />
               <select id="historyModeFilter" class="select" style="max-width:190px;" aria-label="Lọc theo chế độ">
                 <option value="all">Tất cả chế độ</option>
                 <option value="v2_engine">Phân loại AI thật</option>
@@ -413,45 +438,47 @@
               <select id="historyStateFilter" class="select" style="max-width:190px;" aria-label="Lọc theo trạng thái">
                 <option value="all">Tất cả trạng thái</option>
                 <option value="COMPLETED">Hoàn tất</option>
-                <option value="INTERRUPTED">Tạm dừng (PARTIAL)</option>
+                <option value="INTERRUPTED">Tạm dừng</option>
                 <option value="ACTIVE">Đang chạy / Chờ</option>
-                <option value="ERROR">Lỗi / UNKNOWN</option>
+                <option value="ERROR">Lỗi / Chưa xác định</option>
               </select>
             </div>
             <div id="historyTableContainer"></div>
           </div>
         </section>
 
-        <!-- ==================== SCREEN 5: RESULTS ==================== -->
+        <!-- ==================== SCREEN 5: RESULTS (F02, F03 & F14) ==================== -->
         <section id="view-results" class="view-panel hidden" aria-labelledby="nav-results">
-          <div class="banner banner-teal">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-            <div>
-              <strong>Lưu ý về Độ tin cậy AI (Confidence):</strong> Chỉ số phần trăm hiển thị bên dưới là <strong>độ tự tin tự ước lượng của mô hình AI</strong> cho từng sản phẩm, <strong>không phải độ chính xác đo kiểm thực tế (measured accuracy)</strong>. Sản phẩm gắn cờ <code>Cần rà soát</code> hoặc <code>FAILED</code> nên được nhân viên kiểm tra thủ công.
+          <div id="resultsNoticeBanner" class="banner banner-teal">
+            <div class="banner-lead">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+              <div id="resultsNoticeText">
+                <strong>Lưu ý về Độ tin cậy &amp; Rà soát Pilot:</strong> Phần trăm hiển thị là điểm tự ước lượng của mô hình, <strong>không phải độ chính xác đo kiểm thực tế</strong>. Cột <em>Cờ rà soát tự động</em> chỉ là gợi ý ưu tiên, không phải phê duyệt của con người — trong giai đoạn pilot cần rà soát thủ công <strong>100% dòng PER, FIX và FAILED</strong>.
+              </div>
             </div>
           </div>
 
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Khám phá kết quả chi tiết</h2>
-                <p class="card-subtitle" id="resultsJobSubtitle">Chọn một phiên đã hoàn tất hoặc tạm dừng có kết quả xác minh</p>
+                <h2 class="card-title">Kết quả chi tiết</h2>
+                <p class="card-subtitle" id="resultsJobSubtitle">Chọn một phiên có kết quả đã xác minh</p>
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                <select id="resultsJobSelect" class="select" style="min-width:240px;" aria-label="Chọn phiên để xem kết quả"></select>
-                <button type="button" class="btn btn-secondary btn-sm" data-go="exports">Đi tới xuất tệp</button>
+                <select id="resultsJobSelect" class="select" style="min-width:230px;max-width:360px;" aria-label="Chọn phiên để xem kết quả"></select>
+                <button type="button" class="btn btn-secondary btn-sm" data-go="exports">Xuất tệp</button>
               </div>
             </div>
 
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
               <div class="filter-pills" id="resultsFilterPills" role="group" aria-label="Lọc kết quả theo phân loại">
                 <button type="button" class="filter-pill active" data-rfilter="ALL">Tất cả (<span id="rfAll">0</span>)</button>
-                <button type="button" class="filter-pill" data-rfilter="PER">Cá nhân hóa · PER (<span id="rfPer">0</span>)</button>
-                <button type="button" class="filter-pill" data-rfilter="FIX">Cố định · FIX (<span id="rfFix">0</span>)</button>
-                <button type="button" class="filter-pill" data-rfilter="FAILED">Lỗi xử lý · FAILED (<span id="rfFail">0</span>)</button>
-                <button type="button" class="filter-pill" data-rfilter="REVIEW">Cần rà soát (<span id="rfReview">0</span>)</button>
+                <button type="button" class="filter-pill" data-rfilter="PER">PER (<span id="rfPer">0</span>)</button>
+                <button type="button" class="filter-pill" data-rfilter="FIX">FIX (<span id="rfFix">0</span>)</button>
+                <button type="button" class="filter-pill" data-rfilter="FAILED">FAILED (<span id="rfFail">0</span>)</button>
+                <button type="button" class="filter-pill" data-rfilter="REVIEW">Cờ ưu tiên rà soát (<span id="rfReview">0</span>)</button>
               </div>
-              <input id="resultsSearchInput" type="search" class="input" style="max-width:280px;" placeholder="Tìm tiêu đề, nhà cung cấp, mã lý do..." aria-label="Tìm trong kết quả" />
+              <input id="resultsSearchInput" type="search" class="input" style="max-width:260px;" placeholder="Tìm tiêu đề, nhà cung cấp..." aria-label="Tìm trong kết quả" />
             </div>
 
             <div id="resultsErrorBox"></div>
@@ -459,99 +486,136 @@
             <div class="results-split">
               <div id="resultsTableWrap"></div>
               <div class="card inspector-card" id="resultInspectorCard" style="margin-bottom:0;background:var(--bg-elevated);">
-                <h3 class="card-title" style="margin-bottom:6px;">Chi tiết dòng sản phẩm</h3>
+                <h3 class="card-title" style="margin-bottom:6px;">Chi tiết sản phẩm</h3>
                 <div id="resultInspectorBody" style="font-size:0.83rem;color:var(--text-muted);">
-                  Chọn một dòng trong bảng bên trái để xem thông tin gốc, giải thích bằng chứng và trạng thái media.
+                  Chọn một dòng trong bảng để xem chi tiết, bằng chứng và thông tin media.
                 </div>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- ==================== SCREEN 6: EXPORT CENTER ==================== -->
+        <!-- ==================== SCREEN 6: EXPORT CENTER (F15) ==================== -->
         <section id="view-exports" class="view-panel hidden" aria-labelledby="nav-exports">
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Trung tâm xuất tệp kết quả</h2>
-                <p class="card-subtitle">Bảo toàn 5 tệp chuẩn CSV (UTF-8 BOM, dấu <code>;</code>) &amp; XLSX, bảo vệ chống công thức độc hại</p>
+                <h2 class="card-title">Trung tâm xuất tệp</h2>
+                <p class="card-subtitle">Đủ 5 tệp chuẩn CSV (UTF-8 BOM, dấu <code>;</code>) và Excel <code>.xlsx</code>, bảo vệ chống công thức bảng tính</p>
               </div>
-              <select id="exportsJobSelect" class="select" style="min-width:250px;" aria-label="Chọn phiên để xuất tệp"></select>
+              <select id="exportsJobSelect" class="select" style="min-width:230px;max-width:360px;" aria-label="Chọn phiên để xuất tệp"></select>
             </div>
             <div id="exportStatusBanners"></div>
-            <div id="exportCenterGrid" class="export-grid"></div>
+            <div id="exportCenterGrid"></div>
           </div>
         </section>
 
-        <!-- ==================== SCREEN 7: SETTINGS & ADMIN ==================== -->
+        <!-- ==================== SCREEN 7: SETTINGS & CLOUD CONNECTION (F04, F16 & Task 3) ==================== -->
         <section id="view-settings" class="view-panel hidden" aria-labelledby="nav-settings">
-          <div class="grid-2">
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Giao diện hiển thị</h2>
-                  <p class="card-subtitle">Tùy chọn được lưu bền vững trên trình duyệt của bạn</p>
-                </div>
-              </div>
-              <div class="theme-cards" role="group" aria-label="Chọn chế độ giao diện">
-                <button type="button" class="theme-card" id="themeCardDark" data-theme-choice="dark">
-                  <div class="theme-preview dark-prev">
-                    <span class="theme-swatch" style="background:#14b8a6;"></span>
-                    <span class="theme-swatch" style="background:#22c55e;"></span>
-                    <span class="theme-swatch" style="background:#3b82f6;"></span>
-                  </div>
-                  <strong>Chế độ Tối (Dark Mode)</strong>
-                  <span style="font-size:0.76rem;color:var(--text-muted);">Dịu mắt khi làm việc lâu</span>
-                </button>
-                <button type="button" class="theme-card" id="themeCardLight" data-theme-choice="light">
-                  <div class="theme-preview light-prev">
-                    <span class="theme-swatch" style="background:#0d9488;"></span>
-                    <span class="theme-swatch" style="background:#16a34a;"></span>
-                    <span class="theme-swatch" style="background:#2563eb;"></span>
-                  </div>
-                  <strong>Chế độ Sáng (Light Mode)</strong>
-                  <span style="font-size:0.76rem;color:var(--text-muted);">Tương phản cao trong văn phòng</span>
-                </button>
+          <!-- Section A: User Preferences (F16) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Cài đặt người dùng · Giao diện hiển thị</h2>
+                <p class="card-subtitle">Tùy chọn cá nhân, tự động lưu trên máy của bạn</p>
               </div>
             </div>
-
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Trạng thái Backend đã cấu hình</h2>
-                  <p class="card-subtitle">Chỉ hiển thị cờ sẵn sàng an toàn — không bao giờ hiển thị token hay khóa bí mật</p>
+            <div class="theme-cards" role="group" aria-label="Chọn chế độ giao diện">
+              <button type="button" class="theme-card" id="themeCardDark" data-theme-choice="dark">
+                <div class="theme-preview dark-prev">
+                  <span class="theme-swatch" style="background:#14b8a6;"></span>
+                  <span class="theme-swatch" style="background:#4ade80;"></span>
+                  <span class="theme-swatch" style="background:#60a5fa;"></span>
                 </div>
-                <span id="adminBadge" class="badge">Đang kiểm tra cấu hình...</span>
-              </div>
-              <p id="adminNote" style="margin:0 0 12px;font-size:0.84rem;color:var(--text-secondary);"></p>
-              <dl class="detail-kv" id="settingsBackendSummary"></dl>
+                <strong>Giao diện Tối (Dark Mode)</strong>
+                <span style="font-size:0.77rem;color:var(--text-muted);">Dịu mắt, tương phản cao đạt chuẩn</span>
+              </button>
+              <button type="button" class="theme-card" id="themeCardLight" data-theme-choice="light">
+                <div class="theme-preview light-prev">
+                  <span class="theme-swatch" style="background:#0f766e;"></span>
+                  <span class="theme-swatch" style="background:#15803d;"></span>
+                  <span class="theme-swatch" style="background:#1d4ed8;"></span>
+                </div>
+                <strong>Giao diện Sáng (Light Mode)</strong>
+                <span style="font-size:0.77rem;color:var(--text-muted);">Rõ nét trong môi trường văn phòng</span>
+              </button>
             </div>
           </div>
 
-          <!-- Collapsed Technical Admin & C03 Diagnostics (preserves A05/A06 contract) -->
+          <!-- Section B: Cloud Connection Management (Task 3) -->
+          <div class="card" id="cloudConnectionCard">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Kết nối Cloud (Quản trị viên Modal)</h2>
+                <p class="card-subtitle">Chọn hồ sơ do IT cấu hình sẵn — không nhập hoặc hiển thị token bí mật trên trình duyệt</p>
+              </div>
+              <span id="modalConnBadge" class="badge badge-warn">Đang kiểm tra...</span>
+            </div>
+
+            <div id="modalConnLockNotice" class="banner banner-warn hidden">
+              <div class="banner-lead">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+                <div><strong>Khóa chuyển kết nối:</strong> Đang có phiên AI hoạt động hoặc ở trạng thái chưa xác định (UNKNOWN). Chỉ có thể <em>Kiểm tra kết nối</em> hiện tại cho đến khi phiên hoàn tất hoặc tạm dừng.</div>
+              </div>
+            </div>
+
+            <p id="modalConnReason" style="margin:0 0 10px;font-size:0.84rem;color:var(--text-secondary);"></p>
+
+            <div id="modalConnControls" class="cloud-controls">
+              <div class="field">
+                <label for="modalProfileSelect">Hồ sơ Modal do IT cấp phát</label>
+                <select id="modalProfileSelect" class="select" aria-label="Chọn hồ sơ Modal"></select>
+              </div>
+              <div class="cloud-btn-group">
+                <button id="modalConnectBtn" type="button" class="btn btn-primary">Kết nối</button>
+                <button id="modalCheckBtn" type="button" class="btn btn-secondary" disabled>Kiểm tra kết nối</button>
+                <button id="modalDisconnectBtn" type="button" class="btn btn-danger" disabled>Ngắt kết nối</button>
+              </div>
+            </div>
+
+            <div id="modalConnErrorBox"></div>
+
+            <div id="modalConnBindingBox" class="cloud-binding-box">
+              <strong style="font-size:0.82rem;color:var(--text-secondary);">Thông tin kết nối đã xác minh</strong>
+              <dl class="detail-kv" id="modalConnBinding"></dl>
+            </div>
+          </div>
+
+          <!-- Section C: Collapsed Technical Administration (F16) -->
           <details class="card">
-            <summary>Khu vực Quản trị viên &amp; Kiểm thử kỹ thuật (C03 / C05)</summary>
+            <summary>Khu vực Quản trị viên &amp; Chẩn đoán kỹ thuật</summary>
             <div style="margin-top:14px;">
-              <p style="margin:0 0 12px;font-size:0.84rem;color:var(--text-muted);">
-                Khu vực dành riêng cho Quản trị viên để chạy kiểm thử kỹ thuật C03 (24 dòng tổng hợp đóng băng) và xem nhật ký chẩn đoán thô. Nhân viên vận hành bình thường không cần thao tác tại đây.
-              </p>
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px;">
-                <button id="c03StartBtn" type="button" class="btn btn-primary btn-sm" disabled>Chạy kiểm thử kỹ thuật C03 (24 dòng tổng hợp)</button>
-                <button id="c03ResumeBtn" type="button" class="btn btn-secondary btn-sm hidden">Tiếp tục phiên C03</button>
-                <span id="c03StatusText" style="color:var(--text-muted);font-size:0.84rem;"></span>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+                <strong style="font-size:0.86rem;">Cờ sẵn sàng hệ thống cục bộ</strong>
+                <span id="adminBadge" class="badge">Đang kiểm tra...</span>
               </div>
-              <div id="c03Metrics" class="metrics hidden">
-                <div class="metric"><div class="label">Trạng thái C03</div><div id="rState" class="val">—</div></div>
-                <div class="metric"><div class="label">Thời gian chạy</div><div id="rElapsed" class="val">0.0s</div></div>
-                <div class="metric"><div class="label">Cá nhân hóa (PER)</div><div id="rPer" class="val per">—</div></div>
-                <div class="metric"><div class="label">Cố định (FIX)</div><div id="rFix" class="val fix">—</div></div>
-                <div class="metric"><div class="label">Lỗi xử lý (FAILED)</div><div id="rFail" class="val fail">—</div></div>
+              <p id="adminNote" style="margin:0 0 10px;font-size:0.83rem;color:var(--text-secondary);"></p>
+              <dl class="detail-kv" id="settingsBackendSummary"></dl>
+
+              <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+                <strong style="font-size:0.84rem;display:block;margin-bottom:6px;">Kiểm thử kỹ thuật C03 (24 dòng tổng hợp đóng băng)</strong>
+                <p style="margin:0 0 10px;font-size:0.81rem;color:var(--text-muted);">
+                  Khu vực kiểm thử kỹ thuật cũ dành riêng cho quản trị viên. Nhân viên vận hành bình thường không cần thao tác tại đây.
+                </p>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px;">
+                  <button id="c03StartBtn" type="button" class="btn btn-secondary btn-sm" disabled>Chạy kiểm thử kỹ thuật C03 (24 dòng tổng hợp)</button>
+                  <button id="c03ResumeBtn" type="button" class="btn btn-secondary btn-sm hidden">Tiếp tục phiên C03</button>
+                  <span id="c03StatusText" style="color:var(--text-muted);font-size:0.82rem;"></span>
+                </div>
+                <div id="c03Metrics" class="metrics hidden">
+                  <div class="metric"><div class="label">Trạng thái C03</div><div id="rState" class="val">—</div></div>
+                  <div class="metric"><div class="label">Thời gian chạy</div><div id="rElapsed" class="val">0.0s</div></div>
+                  <div class="metric"><div class="label">Cá nhân hóa (PER)</div><div id="rPer" class="val per">—</div></div>
+                  <div class="metric"><div class="label">Cố định (FIX)</div><div id="rFix" class="val fix">—</div></div>
+                  <div class="metric"><div class="label">Lỗi xử lý (FAILED)</div><div id="rFail" class="val fail">—</div></div>
+                </div>
+                <div id="c03ProgressNote" style="font-size:0.81rem;color:var(--text-muted);"></div>
+                <div id="c03ErrorBox"></div>
+                <div id="c03ExportLinks" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;"></div>
               </div>
-              <div id="c03ProgressNote" style="font-size:0.82rem;color:var(--text-muted);"></div>
-              <div id="c03ErrorBox"></div>
-              <div id="c03ExportLinks" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;"></div>
+
               <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
-                <strong style="font-size:0.82rem;color:var(--text-muted);">Chẩn đoán kỹ thuật (chỉ dành cho Quản trị viên)</strong>
+                <strong style="font-size:0.82rem;color:var(--text-muted);">Nhật ký chẩn đoán kỹ thuật</strong>
                 <pre id="adminDiagLog" class="diag-log">Chưa có thông tin chẩn đoán.</pre>
               </div>
             </div>
