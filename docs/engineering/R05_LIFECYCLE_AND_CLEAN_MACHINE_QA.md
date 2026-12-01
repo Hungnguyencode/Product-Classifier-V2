@@ -3,6 +3,7 @@
 - **Nhánh:** `feature/r05-r06-handover`
 - **Nền R04 được kiểm chứng:** `d35c288e453fbdd98f874f2cc35c5e53dc650e3f` (`0.4.0-rc.1`, **giữ nguyên 100% artifact R04 đã xác minh, không build đè**)
 - **Trạng thái G7 (Máy sạch độc lập):** **`NOT TESTED`** (chưa có môi trường Windows sạch độc lập được cấp quyền trên máy này)
+- **Bản dùng cho G7:** `0.4.0-rc.2` sau khi IT duyệt. Các kết quả `rc.1` bên dưới là bằng chứng lịch sử. [Kiểm toán và hash R07](R07_FINAL_RELEASE_AUDIT.md)
 
 ---
 
@@ -39,8 +40,8 @@ Toàn bộ 12 hạng mục máy phát triển của R04 (`PASS 12/12` từ `d35c
 1. Một máy **Windows 10/11 x64 sạch**: chưa cài Python, Git, VS Code, không có biến môi trường dev, đăng nhập bằng **tài khoản Windows chuẩn (không quyền Administrator)**.
 2. Đã cài **Microsoft Excel native** để kiểm tra mở trực tiếp `Combined.xlsx`.
 3. Chép nguyên vẹn thư mục phân phối (chỉ gồm 3 tệp sau, **không** mang theo `admin.json`, credential hay dữ liệu khách hàng):
-   - `ProductClassifierV2-0.4.0-rc.1-x64-Setup.exe`
-   - `ProductClassifierV2-0.4.0-rc.1-x64-Portable.zip`
+   - `ProductClassifierV2-0.4.0-rc.2-x64-Setup.exe`
+   - `ProductClassifierV2-0.4.0-rc.2-x64-Portable.zip`
    - `SHA256.json`
    - Kèm script không cần Python: `verification/r05/clean_machine_check.ps1` và 1 bộ tệp mẫu tổng hợp (CSV + XLSX đa sheet không có dữ liệu khách hàng thật).
 4. IT duyệt bộ cài, nguồn phân phối và phương thức chạy script theo chính sách endpoint. Nếu Windows Defender hoặc SmartScreen hiển thị cảnh báo hay chặn, dừng và chuyển IT xử lý. Không thay đổi cấu hình bảo vệ của máy.

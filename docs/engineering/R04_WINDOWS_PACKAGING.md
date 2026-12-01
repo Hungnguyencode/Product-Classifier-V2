@@ -5,6 +5,7 @@
 - **Mốc R03 gốc đã xác minh:** `2c139bad55504e7add4f1d27a6e8b613a2a893ef`
 - **Phiên bản phát hành ứng viên:** `0.4.0-rc.1` (Windows `FileVersion` / `ProductVersion`: `0.4.0.1`, kiến trúc `x64`, **chưa ký số / `signed: false`**)
 - **Phạm vi:** Ứng viên phát hành nội bộ (Internal Release Candidate), **chưa phải bản phát hành production**. Cổng **G5-B**, **G6** và kiểm thử máy sạch độc lập **R05 (G7)** vẫn đang mở.
+- **Cập nhật R07:** Giữ `rc.1` làm bằng chứng lịch sử. Dùng `rc.2` đã được IT phê duyệt cho đợt kiểm máy sạch. [Phát hiện, phạm vi và hash R07](R07_FINAL_RELEASE_AUDIT.md)
 
 ---
 

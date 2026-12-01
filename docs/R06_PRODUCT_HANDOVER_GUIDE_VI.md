@@ -1,12 +1,12 @@
 # R06 · Tài liệu Bàn giao Sản phẩm — Product Classifier V2 (Desktop Windows)
 
-- **Phiên bản ứng viên:** `0.4.0-rc.1` (Windows x64, chưa ký số — bản nội bộ)
+- **Phiên bản ứng viên kỹ thuật:** `0.4.0-rc.2` (Windows x64, chưa ký số). `rc.1` được giữ làm bằng chứng và không dùng để cài mới. [Kiểm toán và hash R07](engineering/R07_FINAL_RELEASE_AUDIT.md)
 - **Engine AI mặc định:** V2 Baseline (`v2-po-direction-1`), 1 GPU (`CUDA:0`), duy trì 4 model đã chốt (`Qwen/Qwen3.5-4B` NF4, `RapidOCR`, `YuNet`, `CLIP openai/clip-vit-base-patch32`).
 - **Phạm vi sử dụng hiện tại:** **Pilot nội bộ có giám sát** sau khi hoàn tất các cổng nghiệm thu G5-B, G6 và G7. **Chưa phải bản phát hành production tự động hóa hoàn toàn.**
 
 > **Cảnh báo vận hành quan trọng (Pilot có giám sát):**
 > 1. Ứng dụng tách biệt hoàn toàn giữa **Chế độ thử nghiệm (Demo — giả lập cục bộ, KHÔNG phải AI thật)** và **Phân loại bằng AI thật (C05 đã được quản trị viên phê duyệt)**.
-> 2. Trong giai đoạn pilot hiện tại, **nhân viên bắt buộc phải rà soát thủ công mọi dòng `PER`, `FIX` và `FAILED`** trước khi sử dụng kết quả cho bất kỳ thao tác nghiệp vụ nào.
+> 2. Khi pilot được duyệt, **nhân viên bắt buộc phải rà soát thủ công mọi dòng `PER`, `FIX` và `FAILED`** trước khi sử dụng kết quả cho thao tác nghiệp vụ.
 
 ---
 
@@ -26,10 +26,10 @@ Nhân viên không cần cài Python, Git, VS Code hoặc dùng PowerShell. Qu�
 ## 2. Cài đặt và Nâng cấp Ứng dụng Windows
 
 ### Cài đặt mới (không cần quyền Administrator)
-1. Xác minh tệp `ProductClassifierV2-0.4.0-rc.1-x64-Setup.exe` khớp SHA-256 trong `SHA256.json`.
+1. Đối chiếu `ProductClassifierV2-0.4.0-rc.2-x64-Setup.exe` với manifest và hash đã được IT xác nhận.
 2. Chỉ cài tệp do IT phân phối và phê duyệt theo chính sách máy. Nếu SmartScreen hoặc phần mềm bảo vệ chặn hay cảnh báo, dừng và liên hệ IT để nhận gói hoặc kênh triển khai được phép. SHA-256 xác nhận toàn vẹn tệp, không thay thế chữ ký hay phê duyệt.
 3. Bộ cài tự cài vào `%LOCALAPPDATA%\Programs\ProductClassifierV2` (tài khoản hiện tại, không hỏi UAC Admin) và tạo lối tắt ở Desktop & Start Menu.
-4. Nếu dùng bản di động: giải nén `ProductClassifierV2-0.4.0-rc.1-x64-Portable.zip` vào bất kỳ thư mục nào có quyền ghi (hỗ trợ đường dẫn tiếng Việt) và nhấp đúp `ProductClassifierV2.exe`.
+4. Nếu IT duyệt bản di động, giải nén `ProductClassifierV2-0.4.0-rc.2-x64-Portable.zip` vào thư mục được phép. Bản Portable dùng cùng đường dẫn runtime mặc định theo tài khoản.
 
 ### Nâng cấp lên phiên bản mới
 1. **Đóng hẳn** ứng dụng Product Classifier V2 đang chạy (bộ cài sẽ tự chặn nâng cấp với mã `2` nếu ứng dụng còn mở).
@@ -193,7 +193,7 @@ Quản trị viên cấu hình **một lần duy nhất** trên máy đã đư�
 ### Rollback về phiên bản trước
 1. Đóng ứng dụng Product Classifier V2 đang chạy.
 2. IT dùng bộ cài phiên bản trước đã duyệt sau khi sao lưu và kiểm tương thích schema trên bản sao. Gói Portable mặc định dùng chung runtime theo người dùng. Dùng thư mục dữ liệu QA riêng để diễn tập.
-3. Bằng chứng hiện tại gồm cài lại cùng phiên bản và phục hồi staging/backup mô phỏng. Với đổi số phiên bản, cần đối chiếu khôi phục lịch sử, cấu hình và checkpoint trước khi quay lại dữ liệu vận hành.
+3. Đã kiểm cài lại cùng phiên bản, phục hồi staging/backup mô phỏng và vòng rc.2 → rc.1 → rc.2 trên dữ liệu Demo tổng hợp. Kiểm lại lịch sử, cấu hình và checkpoint trên bản sao của runtime tương thích trước khi thao tác với dữ liệu vận hành.
 
 ---
 
@@ -207,7 +207,7 @@ Chi tiết đầy đủ nằm tại [R04_WINDOWS_PACKAGING.md](engineering/R04_W
   & .\packaging\windows\build.ps1 `
       -Python "runtime/r04-build-env/Scripts/python.exe" `
       -MakeNsis "<ĐƯỜNG_DẪN>\makensis.exe" `
-      -Version "0.4.0-rc.1"
+      -Version "<phiên-bản-build-mới>"
   ```
 - Script tự động xác minh tài nguyên giao diện, chặn rò rỉ tệp riêng tư, chạy `ProductClassifierV2.exe --self-check` và sinh bảng kê `SHA256.json` ghi nhận `source_commit`, `source_dirty` và `signed: false`.
 
