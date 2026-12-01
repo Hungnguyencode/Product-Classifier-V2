@@ -64,7 +64,7 @@ def main() -> None:
         stale_next = install_dir / "app-next"
         stale_next.mkdir(parents=True, exist_ok=True)
         (stale_next / "half_written.tmp").write_text("stale", encoding="utf-8")
-        rc_cleanup = subprocess.run(f'"{setup_exe}" /S', check=False).returncode
+        rc_cleanup = subprocess.run(f'"{setup_exe}" /S /D={install_dir}', check=False).returncode
         results["stale_app_next_recovery"] = {
             "exit_code": rc_cleanup,
             "stale_next_removed": not stale_next.exists(),
@@ -162,7 +162,7 @@ def main() -> None:
 
         # GAP 6: Config + data preserved across simulated rollback / reinstall + uninstall
         cfg_path.write_text(json.dumps({"provider": "kaggle", "provider_permitted": False}), encoding="utf-8")
-        rc_reinstall = subprocess.run(f'"{setup_exe}" /S', check=False).returncode
+        rc_reinstall = subprocess.run(f'"{setup_exe}" /S /D={install_dir}', check=False).returncode
         assert rc_reinstall == 0 and cfg_path.is_file()
 
         subprocess.run(f'"{uninstall_exe}" /S _?={install_dir}', check=False, timeout=30)

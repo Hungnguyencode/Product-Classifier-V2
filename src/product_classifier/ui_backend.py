@@ -248,15 +248,18 @@ class AdminRemoteConfig:
         data: dict[str, Any] = {}
         if config_path is not None and Path(config_path).is_file():
             raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                data.update(raw)
+            if not isinstance(raw, dict):
+                raise ValueError("Administrator configuration must be a JSON object")
+            data = raw
 
         provider = data.get("provider", "kaggle")
         # Modal must have its own approval. Kaggle environment overrides must not authorize it.
         overrides = os.environ if provider == "kaggle" else {}
-        owner = overrides.get("PC_ADMIN_KAGGLE_OWNER", str(data.get("kaggle_owner", "")))
-        approval = overrides.get("PC_ADMIN_WRITTEN_APPROVAL", str(data.get("written_approval", "")))
-        data_approval = overrides.get("PC_ADMIN_DATA_APPROVAL", str(data.get("data_approval", "")))
+        owner = overrides.get("PC_ADMIN_KAGGLE_OWNER", data.get("kaggle_owner", ""))
+        approval = overrides.get("PC_ADMIN_WRITTEN_APPROVAL", data.get("written_approval", ""))
+        data_approval = overrides.get("PC_ADMIN_DATA_APPROVAL", data.get("data_approval", ""))
+        if not all(isinstance(value, str) for value in (owner, approval, data_approval)):
+            raise ValueError("Administrator identity and approval references must be strings")
 
         env_perm = overrides.get("PC_ADMIN_PROVIDER_PERMITTED")
         if env_perm is not None:

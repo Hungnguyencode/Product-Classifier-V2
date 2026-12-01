@@ -9,7 +9,23 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from product_classifier.local_ui import LocalUIApp
+from product_classifier.ui_backend import AdminRemoteConfig
+
+
+@pytest.mark.parametrize("value", [None, False, 4, [], {}])
+def test_r07_invalid_modal_approval_never_enables_local_backend(tmp_path, value):
+    config = tmp_path / "admin.json"
+    config.write_text(json.dumps({
+        "provider": "modal", "kaggle_owner": "fixture-owner", "provider_permitted": True,
+        "written_approval": value, "data_approval": "fixture-data-reference",
+        "media_hosts": ["media.example.invalid"], "qwen_devices": [0], "max_seconds": 120,
+        "modal_app": "fixture-app", "modal_environment": "main",
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="approval references must be strings"):
+        AdminRemoteConfig.load(config)
 
 
 def test_r05_demo_recovery_rejects_zero_byte_export_unsafe_filename_and_bool_elapsed(tmp_path: Path) -> None:

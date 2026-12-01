@@ -63,7 +63,7 @@ def desktop(root, data_dir, open_browser):
     if config_path.is_file():
         try:
             config = AdminRemoteConfig.load(config_path)
-        except (OSError, ValueError) as exc:
+        except (OSError, OverflowError, TypeError, ValueError) as exc:
             logging.warning("Invalid admin.json ignored (%s); falling back to Demo mode", type(exc).__name__)
     work = data_dir / "jobs"
     engine = build_c05_engine_if_authorized(config, work)

@@ -220,7 +220,7 @@ def main() -> None:
             assert rc_dup == 2
 
             # 6. Installer blocked while app is running
-            rc_upgrade_running = subprocess.run(f'"{setup_exe}" /S', timeout=20).returncode
+            rc_upgrade_running = subprocess.run(f'"{setup_exe}" /S /D={install_dir}', timeout=20).returncode
             results["installer_blocked_while_running_exit_code"] = rc_upgrade_running
             assert rc_upgrade_running == 2
 
@@ -334,10 +334,10 @@ def main() -> None:
                 proc2.wait(timeout=5)
 
         # 10. Upgrade & backup recovery
-        rc_upgrade = subprocess.run(f'"{setup_exe}" /S', check=False).returncode
+        rc_upgrade = subprocess.run(f'"{setup_exe}" /S /D={install_dir}', check=False).returncode
         assert rc_upgrade == 0 and installed_exe.is_file()
         shutil.move(str(install_dir / "app"), str(install_dir / "app-backup"))
-        rc_recover_upgrade = subprocess.run(f'"{setup_exe}" /S', check=False).returncode
+        rc_recover_upgrade = subprocess.run(f'"{setup_exe}" /S /D={install_dir}', check=False).returncode
         assert rc_recover_upgrade == 0 and installed_exe.is_file() and not (install_dir / "app-backup").exists()
         results["upgrade_and_backup_recovery"] = {"upgrade_rc": rc_upgrade, "backup_recovery_rc": rc_recover_upgrade}
 

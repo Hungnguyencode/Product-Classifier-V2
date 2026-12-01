@@ -53,11 +53,11 @@ FunctionEnd
 Section "Install" SEC_APP
     SetShellVarContext current
     IfFileExists "$INSTDIR\.pcv2-install" owned_install
-    IfFileExists "$INSTDIR\*" install_failed
+    IfFileExists "$INSTDIR\*" install_refused
     SetOutPath "$INSTDIR"
     ClearErrors
     FileOpen $3 "$INSTDIR\.pcv2-install" w
-    IfErrors install_failed
+    IfErrors install_refused
     FileWrite $3 "ProductClassifierV2"
     FileClose $3
     owned_install:
@@ -103,6 +103,7 @@ Section "Install" SEC_APP
     Rename "$INSTDIR\app-backup" "$INSTDIR\app"
     install_failed:
     RMDir /r "$INSTDIR\app-next"
+    install_refused:
     MessageBox MB_OK|MB_ICONSTOP "Installation failed. Close the application and check disk space and permissions." /SD IDOK
     SetErrorLevel 1
     Abort
