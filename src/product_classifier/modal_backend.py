@@ -71,8 +71,10 @@ class ModalTransport:
         kwargs = {"environment_name": env}
         if self.client is not None:
             kwargs["client"] = self.client
-        function_args = {"version": self.binding["deployment_version"]} if self.binding else {}
-        resources = (sdk.Function.from_name(app, FUNCTION, **kwargs, **function_args),
+        # Omit `version=` for Modal Starter compatibility (Starter rejects version-pinned
+        # Function.from_name lookups). Exact deployment pinning is preserved via object_id
+        # checks below plus deployment_version verification in modal_connection.check().
+        resources = (sdk.Function.from_name(app, FUNCTION, **kwargs),
                      sdk.Volume.from_name(f"{app}-jobs", **kwargs),
                      sdk.Dict.from_name(f"{app}-attempts", **kwargs))
         if self.binding:

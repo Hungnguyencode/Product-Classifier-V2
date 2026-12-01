@@ -105,24 +105,52 @@ def test_explicit_credentials_and_server_scope_fail_closed(setup, monkeypatch):
 
 def test_sdk_identity_uses_explicit_client_and_server_deployment(monkeypatch):
     modal = pytest.importorskip("modal")
+    from modal._grpc_client import UnaryUnaryWrapper
     from modal.client import _Client
     from modal_proto import api_pb2
 
     assert version("modal") == "1.6.4"
 
+    # Use real Modal SDK 1.6.4 UnaryUnaryWrapper instances so calling any RPC with
+    # `timeout=` without `retry=None` genuinely raises `InvalidError`.
+    def wrap_rpc(name, handler):
+        wrapper = UnaryUnaryWrapper(SimpleNamespace(name=name), None, "https://api.modal.com")
+        async def direct(req, *, timeout=None, metadata=None):
+            return handler(req, timeout=timeout)
+        wrapper.direct = direct
+        return wrapper
+
+    ws_value = {"name": "company"}
+
     class Stub:
-        async def WorkspaceNameLookup(self, _, *, timeout):
-            assert timeout == 10
-            return SimpleNamespace(workspace_name="company", username="developer")
+        TokenInfoGet = staticmethod(wrap_rpc(
+            "/modal.client.ModalClient/TokenInfoGet",
+            lambda req, *, timeout: (
+                assert_eq((type(req), timeout), (api_pb2.TokenInfoGetRequest, 10)),
+                api_pb2.TokenInfoGetResponse(workspace_name=ws_value["name"]),
+            )[1],
+        ))
+        AppGetByDeploymentName = staticmethod(wrap_rpc(
+            "/modal.client.ModalClient/AppGetByDeploymentName",
+            lambda req, *, timeout: (
+                assert_eq((req.name, req.environment_name, timeout), ("pc-fixture", "pilot", 10)),
+                api_pb2.AppGetByDeploymentNameResponse(
+                    app_id="ap-fixture",
+                    environment_name="pilot",
+                    lifecycle=api_pb2.AppLifecycle(app_state=api_pb2.APP_STATE_DEPLOYED),
+                ),
+            )[1],
+        ))
+        AppDeploymentHistory = staticmethod(wrap_rpc(
+            "/modal.client.ModalClient/AppDeploymentHistory",
+            lambda req, *, timeout: (
+                assert_eq((req.app_id, timeout), ("ap-fixture", 10)),
+                api_pb2.AppDeploymentHistoryResponse(production_app_version=3),
+            )[1],
+        ))
 
-        async def AppGetByDeploymentName(self, request, *, timeout):
-            assert (request.name, request.environment_name, timeout) == ("pc-fixture", "pilot", 10)
-            return api_pb2.AppGetByDeploymentNameResponse(app_id="ap-fixture", environment_name="pilot",
-                lifecycle=api_pb2.AppLifecycle(app_state=api_pb2.APP_STATE_DEPLOYED))
-
-        async def AppDeploymentHistory(self, request, *, timeout):
-            assert (request.app_id, timeout) == ("ap-fixture", 10)
-            return api_pb2.AppDeploymentHistoryResponse(production_app_version=3)
+    def assert_eq(actual, expected):
+        assert actual == expected
 
     async def mock_open(client):
         assert client._credentials == ("company-token", "company-key")
@@ -135,8 +163,95 @@ def test_sdk_identity_uses_explicit_client_and_server_deployment(monkeypatch):
     try:
         assert mc.lookup_workspace(client) == "company"
         assert mc.lookup_deployment(client, "pc-fixture", "pilot") == ("ap-fixture", 3)
+        # Empty workspace_name must fail closed rather than silently succeeding
+        ws_value["name"] = ""
+        with pytest.raises(ValueError, match="Missing workspace name"):
+            mc.lookup_workspace(client)
     finally:
         client.close()
+
+
+def test_starter_function_lookup_omits_version_and_preserves_full_binding_guards(tmp_path, monkeypatch):
+    cfg = configuration()
+    directory = tmp_path / "config"
+    (directory / "modal-credentials").mkdir(parents=True)
+    profiles = {"company-a": dict(workspace="company-a", scope=asdict(cfg), expires_at="2099-01-01T00:00:00+00:00")}
+    (directory / "modal-profiles.json").write_text(json.dumps(profiles), encoding="utf-8")
+    (directory / "modal-credentials" / "company-a.json").write_text(
+        json.dumps({"token_id": "company-a", "token_secret": "PRIVATE-FIXTURE"}), encoding="utf-8"
+    )
+
+    state = {"version": 4, "fn_suffix": "v4", "vol_suffix": "v4", "dict_suffix": "v4", "scope_suffix": "v4"}
+
+    class Client:
+        @classmethod
+        def from_credentials(cls, identity, secret):
+            c = SimpleNamespace(workspace=identity, closed=False)
+            c.close = lambda: setattr(c, "closed", True)
+            return c
+
+    class Handle:
+        def __init__(self, obj_id):
+            self.object_id = obj_id
+
+        def hydrate(self):
+            return None
+
+        def remote(self, digest):
+            return digest == mc.scope_sha(cfg)
+
+    def fn_from_name(app_name, fn_name, *, environment_name, client, **kwargs):
+        # Modal Starter rejects version-pinned Function.from_name lookups
+        assert "version" not in kwargs, "Must omit version= for Modal Starter compatibility"
+        assert environment_name == "pilot"
+        suffix = state["scope_suffix"] if fn_name == "check_connection_scope" else state["fn_suffix"]
+        return Handle(f"{client.workspace}:{fn_name}:{suffix}")
+
+    def vol_from_name(name, *, environment_name, client):
+        return Handle(f"{client.workspace}:{name}:{state['vol_suffix']}")
+
+    def dict_from_name(name, *, environment_name, client):
+        return Handle(f"{client.workspace}:{name}:{state['dict_suffix']}")
+
+    sdk = SimpleNamespace(
+        Client=Client,
+        Function=SimpleNamespace(from_name=fn_from_name),
+        Volume=SimpleNamespace(from_name=vol_from_name),
+        Dict=SimpleNamespace(from_name=dict_from_name),
+    )
+    real_connect = mc.connect
+    monkeypatch.setattr(
+        mc,
+        "connect",
+        lambda profile, creds: real_connect(
+            profile,
+            creds,
+            sdk=sdk,
+            workspace_lookup=lambda c: c.workspace,
+            deployment_lookup=lambda c, a, e: (f"{c.workspace}:app", state["version"]),
+        ),
+    )
+
+    engine = build_managed_modal_engine(tmp_path / "work", directory)
+    conn = engine.change_connection("select", "company-a")
+    assert conn["state"] == "CONNECTED"
+    assert conn["binding"]["deployment_version"] == 4
+    assert conn["binding"]["function_id"] == "company-a:run_gpu:v4"
+
+    # Mutating ANY pinned deployment/object identifier must trigger DEPLOYMENT_CHANGED
+    for field, mutated in (
+        ("version", 5),
+        ("fn_suffix", "v5"),
+        ("vol_suffix", "v5"),
+        ("dict_suffix", "v5"),
+        ("scope_suffix", "v5"),
+    ):
+        original = state[field]
+        state[field] = mutated
+        with pytest.raises(mc.ConnectionError, match="DEPLOYMENT_CHANGED"):
+            engine.change_connection("check")
+        state[field] = original
+    assert engine.change_connection("check")["state"] == "CONNECTED"
 
 
 def test_switch_binding_and_historical_snapshot(setup):

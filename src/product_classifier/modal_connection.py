@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .modal_backend import ModalTransport, SDK_VERSION, SCOPE_FUNCTION
 from .production import ProductionConfig
+from .remote import RemoteError
 from .remote_artifacts import json_bytes, sha256
 
 
@@ -89,12 +90,17 @@ class ModalProfiles:
 
 
 def lookup_workspace(client):
-    # SDK 1.6.4 Workspace.name uses `username`, not `workspace_name`.
-    from google.protobuf.empty_pb2 import Empty
+    # SDK 1.6.4 requires retry=None when timeout is set, and TokenInfoGet reliably
+    # returns workspace_name across both Starter/personal and Team workspaces.
     from modal._utils.async_utils import synchronize_api
+    from modal_proto import api_pb2
 
     async def lookup(bound_client):
-        response = await bound_client._stub.WorkspaceNameLookup(Empty(), timeout=10)
+        response = await bound_client._stub.TokenInfoGet(
+            api_pb2.TokenInfoGetRequest(), retry=None, timeout=10
+        )
+        if not isinstance(response.workspace_name, str) or not response.workspace_name:
+            raise ValueError("Missing workspace name")
         return response.workspace_name
 
     return synchronize_api(lookup)(client)
@@ -107,11 +113,18 @@ def lookup_deployment(client, app, environment):
     async def lookup(bound_client, name, env):
         stub = bound_client._stub
         response = await stub.AppGetByDeploymentName(
-            api_pb2.AppGetByDeploymentNameRequest(name=name, environment_name=env), timeout=10)
+            api_pb2.AppGetByDeploymentNameRequest(name=name, environment_name=env),
+            retry=None,
+            timeout=10,
+        )
         if (not response.app_id or response.environment_name != env
                 or response.lifecycle.app_state != api_pb2.APP_STATE_DEPLOYED):
             raise ValueError("Wrong deployment environment")
-        history = await stub.AppDeploymentHistory(api_pb2.AppDeploymentHistoryRequest(app_id=response.app_id), timeout=10)
+        history = await stub.AppDeploymentHistory(
+            api_pb2.AppDeploymentHistoryRequest(app_id=response.app_id),
+            retry=None,
+            timeout=10,
+        )
         if history.production_app_version < 1:
             raise ValueError("No production app version")
         return response.app_id, history.production_app_version
@@ -143,10 +156,15 @@ def connect(profile, credentials, *, sdk=None, workspace_lookup=lookup_workspace
         try:
             identity = deployment_lookup(client, cfg.modal_app, cfg.modal_environment)
             resources = transport.resources()
+            # Omit `version=` for Modal Starter compatibility (Starter rejects version-pinned
+            # Function.from_name lookups). Exact deployment pinning is enforced by checking
+            # (app_id, production_app_version) before & after hydration plus all object_ids.
             probe = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION, environment_name=cfg.modal_environment,
-                                           client=client, version=identity[1])
+                                           client=client)
             for handle in (*resources, probe):
                 handle.hydrate()
+            if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
+                raise ValueError("Deployment changed during initial hydration")
             transport.binding = {"workspace": workspace, **transport.deployment,
                                  "app_id": identity[0], "deployment_version": identity[1],
                                  **{key: handle.object_id for handle, key in zip(
@@ -163,14 +181,21 @@ def connect(profile, credentials, *, sdk=None, workspace_lookup=lookup_workspace
                     raise ConnectionError("WORKSPACE_MISMATCH")
                 if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
-                transport.resources()
+                try:
+                    current_resources = transport.resources()
+                except RemoteError as exc:
+                    if "deployment or storage changed" in str(exc).lower():
+                        raise ConnectionError("DEPLOYMENT_CHANGED") from None
+                    raise
                 current = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION, environment_name=cfg.modal_environment,
-                                                 client=client, version=identity[1])
+                                                 client=client)
                 current.hydrate()
                 if current.object_id != transport.binding["scope_function_id"]:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
                 if current.remote(transport.binding["scope_sha256"]) is not True:
                     raise ConnectionError("SCOPE_MISMATCH")
+                if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
+                    raise ConnectionError("DEPLOYMENT_CHANGED")
             except ConnectionError:
                 raise
             except Exception:
