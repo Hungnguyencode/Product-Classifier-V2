@@ -1,0 +1,526 @@
+"""Offline tests for Modal Account Onboarding, workspace inspection, and explicit admin setup."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import shlex
+import threading
+import time
+from dataclasses import asdict
+from importlib.metadata import version
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from product_classifier import modal_connection as mc
+from product_classifier import modal_onboarding as mo
+from product_classifier.local_ui import LocalUIApp, create_server
+from product_classifier.production import ProductionBackend
+from product_classifier.ui_backend import build_managed_modal_engine
+from tests.parity.test_production_backend import HOST, products
+from tests.ui.test_local_ui import _get_json, _post_json
+
+
+def _make_fake_sdk(
+    *,
+    workspace_map: dict[str, str],
+    envs: list[str] | None = None,
+    has_deployment: bool = False,
+    has_storage: bool = False,
+    has_secret: bool = False,
+    cache_hf: list[str] | None = None,
+    cache_helpers: list[str] | None = None,
+    env_create_error: Exception | None = None,
+    preflight_status: str = "PASS",
+):
+    state = {
+        "envs": list(envs if envs is not None else ["main"]),
+        "has_deployment": has_deployment,
+        "has_storage": has_storage,
+        "has_secret": has_secret,
+        "cache_hf": list(cache_hf or []),
+        "cache_helpers": list(cache_helpers or []),
+        "deployed_calls": [],
+        "secret_calls": [],
+        "spawn_calls": [],
+        "clients": [],
+    }
+
+    class Client:
+        @classmethod
+        def from_credentials(cls, tid, tsec):
+            if tid not in workspace_map or tsec != "VALID-SECRET":
+                raise RuntimeError("auth rejected")
+            c = SimpleNamespace(workspace=workspace_map[tid], closed=False)
+            c.close = lambda: setattr(c, "closed", True)
+            state["clients"].append(c)
+            return c
+
+    class Handle:
+        def __init__(self, obj_id, *, exists=True, kind="fn"):
+            self.object_id = obj_id
+            self._exists = exists
+            self._kind = kind
+
+        def hydrate(self):
+            if not self._exists:
+                raise FileNotFoundError(self.object_id)
+
+        def listdir(self, path, *, recursive=False):
+            if path == "/hf/hub":
+                return [SimpleNamespace(path=f"hf/hub/{name}") for name in state["cache_hf"]]
+            if path == "/helpers":
+                return [SimpleNamespace(path=f"helpers/{name}") for name in state["cache_helpers"]]
+            return []
+
+        def spawn(self, key):
+            state["spawn_calls"].append(key)
+            return SimpleNamespace(
+                object_id="fc-fixture-preflight",
+                get=lambda timeout=1000: {"status": preflight_status},
+            )
+
+    class EnvManager:
+        @staticmethod
+        def list(*, client):
+            return [SimpleNamespace(name=e) for e in state["envs"]]
+
+        @staticmethod
+        def create(name, *, client):
+            if env_create_error is not None:
+                raise env_create_error
+            state["envs"].append(name)
+
+    class SecretManager:
+        @staticmethod
+        def create(name, env_dict, *, allow_existing=False, environment_name=None, client=None):
+            state["secret_calls"].append((name, env_dict, environment_name))
+            state["has_secret"] = True
+
+    def fn_from_name(app_name, fn_name, *, environment_name, client):
+        return Handle(f"fu-{fn_name}", exists=state["has_deployment"], kind="fn")
+
+    def vol_from_name(name, *, environment_name, client):
+        return Handle(f"vo-{name}", exists=state["has_storage"], kind="vol")
+
+    def dict_from_name(name, *, environment_name, client):
+        return Handle(f"di-{name}", exists=state["has_storage"], kind="dict")
+
+    def secret_from_name(name, *, environment_name, client):
+        return Handle(f"st-{name}", exists=state["has_secret"], kind="secret")
+
+    sdk = SimpleNamespace(
+        Client=Client,
+        Environment=SimpleNamespace(objects=EnvManager),
+        Function=SimpleNamespace(from_name=fn_from_name),
+        Volume=SimpleNamespace(from_name=vol_from_name),
+        Dict=SimpleNamespace(from_name=dict_from_name),
+        Secret=SimpleNamespace(from_name=secret_from_name, objects=SecretManager),
+    )
+
+    def dep_lookup(client, app_name, env_name):
+        if not state["has_deployment"]:
+            raise ValueError("not deployed")
+        return ("ap-fixture", 1)
+
+    return sdk, state, dep_lookup
+
+
+def test_read_only_inspection_distinguishes_account_verified_from_ai_ready(tmp_path):
+    scope = mo.build_profile_scope(modal_app="pc-company-v2", modal_environment="main", media_hosts=(HOST,))
+    profile = mo.save_profile_entry(
+        tmp_path,
+        profile_id="company-new",
+        workspace="company-ws",
+        scope=scope,
+        expires_at="2099-01-01T00:00:00+00:00",
+    )
+
+    # Case 1: Fresh brand-new workspace — account authenticated, NO deployment/storage/secret/cache
+    sdk, st, dep_lookup = _make_fake_sdk(workspace_map={"ak-co": "company-ws"}, has_deployment=False)
+    insp = mo.inspect_workspace(
+        profile,
+        ("ak-co", "VALID-SECRET"),
+        sdk=sdk,
+        workspace_lookup=lambda c: c.workspace,
+        deployment_lookup=dep_lookup,
+    )
+    assert insp["account_verified"] is True
+    assert insp["actual_workspace"] == "company-ws"
+    assert insp["workspace_matches"] is True
+    assert insp["readiness_state"] == "NEEDS_DEPLOY"
+    assert insp["ready_for_ai"] is False
+    assert set(insp["missing_components"]) == {"deployment", "storage", "scope_secret", "model_cache"}
+    assert not st["secret_calls"] and not st["spawn_calls"]
+    assert all(c.closed for c in st["clients"])
+
+    # Case 2: Deployed + storage + secret exist, but model cache is still empty
+    sdk2, st2, dep2 = _make_fake_sdk(
+        workspace_map={"ak-co": "company-ws"},
+        has_deployment=True,
+        has_storage=True,
+        has_secret=True,
+        cache_hf=[],
+        cache_helpers=[],
+    )
+    insp2 = mo.inspect_workspace(
+        profile,
+        ("ak-co", "VALID-SECRET"),
+        sdk=sdk2,
+        workspace_lookup=lambda c: c.workspace,
+        deployment_lookup=dep2,
+    )
+    assert insp2["readiness_state"] == "NEEDS_MODEL_CACHE"
+    assert insp2["ready_for_ai"] is False
+    assert insp2["missing_components"] == ["model_cache"]
+    assert insp2["model_cache"]["status"] == "empty"
+
+    # Case 3: Fully deployed with all 4 pinned model families cached
+    sdk3, _, dep3 = _make_fake_sdk(
+        workspace_map={"ak-co": "company-ws"},
+        has_deployment=True,
+        has_storage=True,
+        has_secret=True,
+        cache_hf=[d for _, d in mo.EXPECTED_HF_MODEL_DIRS],
+        cache_helpers=list(mo.EXPECTED_RAPIDOCR_FILES),
+    )
+    insp3 = mo.inspect_workspace(
+        profile,
+        ("ak-co", "VALID-SECRET"),
+        sdk=sdk3,
+        workspace_lookup=lambda c: c.workspace,
+        deployment_lookup=dep3,
+    )
+    assert insp3["readiness_state"] == "READY_TO_CONNECT"
+    assert insp3["ready_for_ai"] is True
+    assert insp3["missing_components"] == []
+    assert insp3["model_cache"]["present_count"] == 4
+
+    # Case 4: Credential belongs to a different workspace -> WORKSPACE_MISMATCH
+    sdk4, _, dep4 = _make_fake_sdk(workspace_map={"ak-other": "personal-ws"})
+    insp4 = mo.inspect_workspace(
+        profile,
+        ("ak-other", "VALID-SECRET"),
+        sdk=sdk4,
+        workspace_lookup=lambda c: c.workspace,
+        deployment_lookup=dep4,
+    )
+    assert insp4["account_verified"] is True
+    assert insp4["workspace_matches"] is False
+    assert insp4["readiness_state"] == "WORKSPACE_MISMATCH"
+
+
+def test_browser_auth_manager_never_exposes_tokens_and_runs_readonly_inspect(tmp_path):
+    sdk, st, dep_lookup = _make_fake_sdk(workspace_map={"ak-new": "company-alpha"}, has_deployment=False)
+    gate = threading.Event()
+
+    def fake_token_flow(*, on_ready, cancel_event):
+        on_ready("https://modal.com/token-flow/tf-123", "ABCD-1234")
+        gate.wait(timeout=5.0)
+        if cancel_event.is_set():
+            return None
+        return {"token_id": "ak-new", "token_secret": "VALID-SECRET", "sdk": sdk}
+
+    mgr = mo.BrowserAuthManager(
+        tmp_path / "config",
+        token_flow_runner=fake_token_flow,
+        workspace_lookup=lambda c: c.workspace,
+        inspect_fn=lambda prof, creds, **kw: mo.inspect_workspace(
+            prof, creds, sdk=sdk, workspace_lookup=lambda c: c.workspace, deployment_lookup=dep_lookup
+        ),
+    )
+    started = mgr.start({"modal_app": "pc-company-v2", "modal_environment": "main", "media_hosts": [HOST]})
+    assert started["state"] == "WAITING"
+    assert started["web_url"] == "https://modal.com/token-flow/tf-123"
+    assert started["code"] == "ABCD-1234"
+    assert "ak-new" not in json.dumps(started) and "VALID-SECRET" not in json.dumps(started)
+
+    gate.set()
+    deadline = time.monotonic() + 5.0
+    snap = started
+    while time.monotonic() < deadline:
+        snap = mgr.status(started["flow_id"])
+        if snap["state"] == "COMPLETED":
+            break
+        time.sleep(0.05)
+
+    assert snap["state"] == "COMPLETED"
+    assert snap["workspace"] == "company-alpha"
+    assert snap["profile_id"] == "company-alpha"
+    assert snap["inspection"]["readiness_state"] == "NEEDS_DEPLOY"
+    # Raw credentials MUST NEVER appear in status JSON
+    dumped = json.dumps(snap)
+    assert "ak-new" not in dumped and "VALID-SECRET" not in dumped
+    # Credentials saved locally and readable by ModalProfiles
+    cred_file = tmp_path / "config" / "modal-credentials" / "company-alpha.json"
+    assert cred_file.is_file()
+    assert mc.ModalProfiles(tmp_path / "config").credentials(
+        mc.ModalProfiles(tmp_path / "config").profiles()["company-alpha"]
+    ) == ("ak-new", "VALID-SECRET")
+    # Zero auto-deploy, zero GPU calls during account linking
+    assert not st["secret_calls"] and not st["spawn_calls"]
+
+
+def test_explicit_admin_setup_enforces_confirmation_and_handles_starter_env_error(tmp_path):
+    scope_custom = mo.build_profile_scope(modal_app="pc-co-v2", modal_environment="pilot", media_hosts=(HOST,))
+    profile_custom = mo.save_profile_entry(
+        tmp_path,
+        profile_id="co-pilot",
+        workspace="company-ws",
+        scope=scope_custom,
+        expires_at="2099-01-01T00:00:00+00:00",
+    )
+
+    # Modal Starter rejecting custom environment creation must surface ENVIRONMENT_CREATE_UNSUPPORTED
+    sdk_starter, _, dep_lookup = _make_fake_sdk(
+        workspace_map={"ak-co": "company-ws"},
+        envs=["main"],
+        env_create_error=RuntimeError("Starter plan cannot create environments"),
+    )
+    with pytest.raises(mc.ConnectionError, match="ENVIRONMENT_CREATE_UNSUPPORTED"):
+        mo.deploy_workspace_infrastructure(
+            profile_custom,
+            ("ak-co", "VALID-SECRET"),
+            sdk=sdk_starter,
+            workspace_lookup=lambda c: c.workspace,
+        )
+
+    # On 'main', explicit deploy creates <app>-scope Secret (no tokens!) and deploys app
+    scope_main = mo.build_profile_scope(modal_app="pc-co-v2", modal_environment="main", media_hosts=(HOST,))
+    profile_main = mo.save_profile_entry(
+        tmp_path,
+        profile_id="co-main",
+        workspace="company-ws",
+        scope=scope_main,
+        expires_at="2099-01-01T00:00:00+00:00",
+    )
+    sdk_ok, st_ok, dep_ok = _make_fake_sdk(workspace_map={"ak-co": "company-ws"}, envs=["main"])
+
+    def fake_deploy(*, app_name, environment_name, client):
+        st_ok["deployed_calls"].append((app_name, environment_name))
+        st_ok["has_deployment"] = True
+        st_ok["has_storage"] = True
+        return SimpleNamespace(app_id="ap-deployed")
+
+    res = mo.deploy_workspace_infrastructure(
+        profile_main,
+        ("ak-co", "VALID-SECRET"),
+        sdk=sdk_ok,
+        workspace_lookup=lambda c: c.workspace,
+        deploy_fn=fake_deploy,
+        inspect_fn=lambda prof, creds, **kw: mo.inspect_workspace(
+            prof, creds, sdk=sdk_ok, workspace_lookup=lambda c: c.workspace, deployment_lookup=dep_ok
+        ),
+    )
+    assert res["status"] == "COMPLETED"
+    assert st_ok["deployed_calls"] == [("pc-co-v2", "main")]
+    assert len(st_ok["secret_calls"]) == 1
+    sec_name, sec_env_dict, sec_env = st_ok["secret_calls"][0]
+    assert sec_name == "pc-co-v2-scope" and sec_env == "main"
+    assert "VALID-SECRET" not in json.dumps(sec_env_dict) and "ak-co" not in json.dumps(sec_env_dict)
+    assert json.loads(sec_env_dict["C05_MODAL_ADMIN_JSON"])["modal_app"] == "pc-co-v2"
+    assert res["inspection"]["readiness_state"] == "NEEDS_MODEL_CACHE"
+
+    # Explicit Step 2: bootstrap model cache spawns preflight-hf04
+    cache_res = mo.bootstrap_workspace_model_cache(
+        profile_main,
+        ("ak-co", "VALID-SECRET"),
+        sdk=sdk_ok,
+        workspace_lookup=lambda c: c.workspace,
+        inspect_fn=lambda prof, creds, **kw: mo.inspect_workspace(
+            prof, creds, sdk=sdk_ok, workspace_lookup=lambda c: c.workspace, deployment_lookup=dep_ok
+        ),
+    )
+    assert cache_res["preflight_status"] == "PASS"
+    assert st_ok["spawn_calls"] == [mo.PREFLIGHT_KEY]
+
+
+def test_http_onboarding_blocks_raw_tokens_enforces_job_locks_and_preserves_history(tmp_path):
+    config_dir = tmp_path / "config"
+    scope = mo.build_profile_scope(modal_app="pc-co", modal_environment="main", media_hosts=(HOST,))
+    mo.save_profile_entry(
+        config_dir,
+        profile_id="company-a",
+        workspace="company-a",
+        scope=scope,
+        expires_at="2099-01-01T00:00:00+00:00",
+    )
+    mo.write_credentials_atomic(config_dir, "company-a", "ak-a", "VALID-SECRET")
+
+    engine = build_managed_modal_engine(tmp_path / "work", config_dir)
+    launched_native = []
+    engine.set_native_credential_opener(lambda meta: launched_native.append(meta))
+
+    # Persist a local completed/partial job to verify delete preserves local history
+    backend = ProductionBackend(engine.jobs_root / "c05_history1", scope)
+    job = backend.prepare_rows(products())
+    backend._save(dict(job, state="PARTIAL", attempt=1))
+
+    app = LocalUIApp(tmp_path / "work", classification_engine=engine)
+    with create_server(app, port=0) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        headers = {"Origin": url}
+        try:
+            # 1. Raw tokens/passwords MUST be rejected at the HTTP boundary
+            for bad_body in (
+                {"token_id": "ak-x", "token_secret": "as-y"},
+                {"profile_id": "p1", "password": "secret"},
+                {"nested": {"credentials": "nope"}},
+            ):
+                st, payload = _post_json(url + "/api/modal/onboarding/auth/start", bad_body, headers=headers)
+                assert st == 400 and payload["error"] == "RAW_CREDENTIALS_FORBIDDEN_IN_BROWSER_API"
+
+            # 2. Missing Origin header rejected (403)
+            st, _ = _post_json(url + "/api/modal/onboarding/profile/delete", {"profile_id": "company-a", "confirm_profile_id": "company-a"})
+            assert st == 403
+
+            # 3. Native OS dialog hook passes non-secret defaults only
+            st, payload = _post_json(
+                url + "/api/modal/onboarding/native-credential",
+                {"modal_app": "pc-co", "modal_environment": "main"},
+                headers=headers,
+            )
+            assert st == 200 and payload["launched"] is True
+            assert launched_native == [{"modal_app": "pc-co", "modal_environment": "main"}]
+
+            # 4. Admin setup rejects missing confirmation
+            st, payload = _post_json(
+                url + "/api/modal/onboarding/setup/start",
+                {
+                    "profile_id": "company-a",
+                    "action": "deploy_app_and_scope",
+                    "confirm_workspace": "wrong-ws",
+                    "acknowledge_cost_and_permissions": True,
+                },
+                headers=headers,
+            )
+            assert st == 400 and payload["error"] == "ADMIN_CONFIRMATION_REQUIRED"
+
+            # 5. Active/UNKNOWN job blocks delete AND setup AND auth start
+            backend._save(dict(job, state="RUNNING", attempt=1))
+            st, payload = _post_json(
+                url + "/api/modal/onboarding/profile/delete",
+                {"profile_id": "company-a", "confirm_profile_id": "company-a"},
+                headers=headers,
+            )
+            assert st == 409 and payload["error"] == "JOB_ACTIVE_OR_UNKNOWN"
+
+            # 6. Once job is PARTIAL (safe), delete requires exact confirmation and preserves history
+            backend._save(dict(job, state="PARTIAL", attempt=1))
+            st, payload = _post_json(
+                url + "/api/modal/onboarding/profile/delete",
+                {"profile_id": "company-a", "confirm_profile_id": "wrong"},
+                headers=headers,
+            )
+            assert st == 400 and payload["error"] == "DELETE_CONFIRMATION_REQUIRED"
+
+            st, payload = _post_json(
+                url + "/api/modal/onboarding/profile/delete",
+                {"profile_id": "company-a", "confirm_profile_id": "company-a"},
+                headers=headers,
+            )
+            assert st == 200
+            assert payload["deleted"]["credential_deleted"] is True
+            assert payload["deleted"]["history_preserved"] is True
+            assert payload["deleted"]["remote_token_revoked"] is False
+            assert payload["deleted"]["cloud_resources_stopped"] is False
+            assert not (config_dir / "modal-credentials" / "company-a.json").exists()
+            assert _get_json(url + "/api/modal/connection")[1]["profiles"] == []
+            # Local job history MUST still be intact and readable
+            assert len(engine.discover_jobs()) == 1
+            assert engine.load_input_rows(job["job_id"]) == products()
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_parse_it_json_file_supports_credential_and_bundle_formats(tmp_path):
+    cred_path = tmp_path / "cred.json"
+    cred_path.write_text(json.dumps({"token_id": "ak-1", "token_secret": "as-1"}), encoding="utf-8-sig")
+    parsed = mo.parse_it_json_file(cred_path)
+    assert parsed["credentials"] == ("ak-1", "as-1") and parsed["profile"] is None
+
+    bundle_path = tmp_path / "bundle.json"
+    bundle_path.write_text(
+        json.dumps(
+            {
+                "profile_id": "co-1",
+                "workspace": "co-ws",
+                "expires_at": "2099-01-01T00:00:00+00:00",
+                "scope": {"modal_app": "pc-co", "modal_environment": "main"},
+                "credentials": {"token_id": "ak-2", "token_secret": "as-2"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed2 = mo.parse_it_json_file(bundle_path)
+    assert parsed2["credentials"] == ("ak-2", "as-2")
+    assert parsed2["profile"]["profile_id"] == "co-1"
+
+    bad_path = tmp_path / "bad.json"
+    bad_path.write_text(json.dumps({"password": "never"}), encoding="utf-8")
+    with pytest.raises(mc.ConnectionError, match="INVALID_CREDENTIALS"):
+        mo.parse_it_json_file(bad_path)
+
+
+def test_modal_app_entry_builds_non_serialized_posix_image_from_packaged_dir(tmp_path, monkeypatch):
+    modal = pytest.importorskip("modal", reason="Install modal==1.6.4 to inspect real Dockerfile definitions")
+    assert version("modal") == "1.6.4"
+    from modal._image import LATEST_IMAGE_BUILDER_VERSION, _Image
+    from modal.mount import _select_files
+
+    # Simulate an extracted PyInstaller _MEIPASS/product_classifier directory containing worker .py files
+    fake_pkg = tmp_path / "meipass" / "product_classifier"
+    fake_pkg.mkdir(parents=True)
+    src_root = Path(__file__).resolve().parents[2] / "src" / "product_classifier"
+    for py_file in src_root.glob("*.py"):
+        (fake_pkg / py_file.name).write_bytes(py_file.read_bytes())
+
+    monkeypatch.setenv("PC_MODAL_APP", "pc-company-onboard")
+    monkeypatch.setenv("PC_MODAL_ENVIRONMENT", "main")
+    monkeypatch.setenv("PC_MODAL_SOURCE_DIR", str(fake_pkg))
+
+    layers, source_targets = [], []
+    original = _Image._from_args
+
+    def capture(*args, **kwargs):
+        build = kwargs.get("dockerfile_function")
+        if build is not None:
+            layers.append(build(LATEST_IMAGE_BUILDER_VERSION).commands)
+        context = kwargs.get("context_mount_function")
+        if context is not None:
+            mount = context(LATEST_IMAGE_BUILDER_VERSION)
+            if mount is not None:
+                source_targets.extend(remote.as_posix() for _, remote in _select_files(mount._entries))
+        return original(*args, **kwargs)
+
+    with patch.object(_Image, "_from_args", side_effect=capture):
+        from product_classifier import modal_app_entry
+
+        entry = importlib.reload(modal_app_entry)
+
+    # Functions MUST be global non-serialized so Python 3.12 Windows deploys cleanly to Python 3.13 Linux
+    from modal._utils.async_utils import synchronizer
+
+    for fn_name, fn in (("check_connection_scope", entry.check_connection_scope), ("run_gpu", entry.run_gpu)):
+        raw_fn = synchronizer._translate_in(fn)
+        assert raw_fn._source_info.function_name == fn_name
+        assert raw_fn._source_info.module_name == "product_classifier.modal_app_entry"
+        assert raw_fn._source_info.is_serialized() is False
+    assert layers[-2] == [
+        "FROM base",
+        "ENV HF_HOME=/c05-models/hf",
+        "ENV CUDA_VISIBLE_DEVICES=0",
+        "ENV PC_MODAL_APP=pc-company-onboard",
+        "ENV PC_MODAL_ENVIRONMENT=main",
+    ]
+    assert "/root/product_classifier/modal_app_entry.py" in source_targets
+    assert "/root/product_classifier/modal_worker.py" in source_targets
+    assert "/root/product_classifier/production_worker.py" in source_targets
+    assert all(p.startswith("/root/product_classifier/") and "\\" not in p for p in source_targets)

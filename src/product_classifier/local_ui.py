@@ -1223,6 +1223,30 @@ def create_server(
                     self._send_json(HTTPStatus.OK, engine.connection_status())
                 return
 
+            if path.startswith("/api/modal/onboarding/auth/status/"):
+                engine = self._managed_modal()
+                if engine is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "UNAVAILABLE"})
+                    return
+                flow_id = path.removeprefix("/api/modal/onboarding/auth/status/")
+                try:
+                    self._send_json(HTTPStatus.OK, engine.get_browser_auth(flow_id))
+                except ModalConnectionError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": exc.code})
+                return
+
+            if path.startswith("/api/modal/onboarding/setup/status/"):
+                engine = self._managed_modal()
+                if engine is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "UNAVAILABLE"})
+                    return
+                setup_id = path.removeprefix("/api/modal/onboarding/setup/status/")
+                try:
+                    self._send_json(HTTPStatus.OK, engine.get_workspace_setup(setup_id))
+                except ModalConnectionError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": exc.code})
+                return
+
             if path == "/api/engine/jobs":
                 self._send_json(HTTPStatus.OK, {"jobs": app.list_engine_jobs()})
                 return
@@ -1354,6 +1378,122 @@ def create_server(
                     self._send_json(HTTPStatus.OK, engine.change_connection(operation, body.get("profile_id")))
                 except ModalConnectionError as exc:
                     status = HTTPStatus.CONFLICT if exc.code in ("JOB_ACTIVE_OR_UNKNOWN", "DISCONNECTED") else HTTPStatus.BAD_REQUEST
+                    self._send_json(status, {"error": exc.code})
+                except RuntimeError:
+                    self._send_json(HTTPStatus.CONFLICT, {"error": "CONNECTION_BUSY"})
+                except (ValueError, OSError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "INVALID_CONNECTION_REQUEST"})
+                return
+
+            if path.startswith("/api/modal/onboarding/"):
+                engine = self._managed_modal()
+                if engine is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "UNAVAILABLE"})
+                    return
+                if not self.headers.get("Origin") or self.headers.get_content_type() != "application/json":
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "SAME_ORIGIN_JSON_REQUIRED"})
+                    return
+                try:
+                    body = self._read_json_body()
+                    # Hard security boundary: never allow raw tokens, secrets, or passwords over browser HTTP API.
+                    def _has_forbidden_secret_key(obj: Any) -> bool:
+                        if isinstance(obj, dict):
+                            for k, v in obj.items():
+                                kl = str(k).lower()
+                                if any(tok in kl for tok in ("token", "secret", "password", "credential")):
+                                    return True
+                                if _has_forbidden_secret_key(v):
+                                    return True
+                        elif isinstance(obj, list):
+                            return any(_has_forbidden_secret_key(item) for item in obj)
+                        return False
+
+                    if _has_forbidden_secret_key(body):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "RAW_CREDENTIALS_FORBIDDEN_IN_BROWSER_API"})
+                        return
+
+                    if path == "/api/modal/onboarding/auth/start":
+                        allowed = {
+                            "profile_id", "modal_app", "modal_environment", "kaggle_owner",
+                            "written_approval", "data_approval", "media_hosts", "expires_at",
+                            "max_seconds", "replace",
+                        }
+                        if body.keys() - allowed:
+                            raise ValueError("Unexpected field")
+                        self._send_json(HTTPStatus.OK, engine.start_browser_auth(body))
+                        return
+                    if path == "/api/modal/onboarding/auth/cancel":
+                        if body.keys() != {"flow_id"} or type(body["flow_id"]) is not str:
+                            raise ValueError("Invalid flow_id")
+                        self._send_json(HTTPStatus.OK, engine.cancel_browser_auth(body["flow_id"]))
+                        return
+                    if path == "/api/modal/onboarding/native-credential":
+                        allowed = {
+                            "profile_id", "modal_app", "modal_environment", "kaggle_owner",
+                            "written_approval", "data_approval", "media_hosts", "expires_at",
+                            "max_seconds",
+                        }
+                        if body.keys() - allowed:
+                            raise ValueError("Unexpected field")
+                        self._send_json(HTTPStatus.OK, engine.trigger_native_credential_dialog(body))
+                        return
+                    if path == "/api/modal/onboarding/inspect":
+                        if body.keys() != {"profile_id"} or type(body["profile_id"]) is not str:
+                            raise ValueError("Invalid profile_id")
+                        self._send_json(HTTPStatus.OK, engine.inspect_profile(body["profile_id"]))
+                        return
+                    if path == "/api/modal/onboarding/profile/update":
+                        if "profile_id" not in body or type(body["profile_id"]) is not str:
+                            raise ValueError("Invalid profile_id")
+                        allowed = {
+                            "profile_id", "modal_app", "modal_environment", "kaggle_owner",
+                            "written_approval", "data_approval", "media_hosts", "expires_at",
+                            "max_seconds",
+                        }
+                        if body.keys() - allowed:
+                            raise ValueError("Unexpected field")
+                        self._send_json(HTTPStatus.OK, engine.update_profile_settings(body["profile_id"], body))
+                        return
+                    if path == "/api/modal/onboarding/profile/delete":
+                        if body.keys() != {"profile_id", "confirm_profile_id"} or not all(
+                            type(body[k]) is str for k in ("profile_id", "confirm_profile_id")
+                        ):
+                            raise ValueError("Invalid delete request")
+                        self._send_json(
+                            HTTPStatus.OK,
+                            engine.delete_profile(
+                                body["profile_id"],
+                                confirm_profile_id=body["confirm_profile_id"],
+                            ),
+                        )
+                        return
+                    if path == "/api/modal/onboarding/setup/start":
+                        required = {
+                            "profile_id", "action", "confirm_workspace", "acknowledge_cost_and_permissions",
+                        }
+                        if (
+                            body.keys() != required
+                            or type(body["profile_id"]) is not str
+                            or type(body["action"]) is not str
+                            or type(body["confirm_workspace"]) is not str
+                            or type(body["acknowledge_cost_and_permissions"]) is not bool
+                        ):
+                            raise ValueError("Invalid setup request")
+                        self._send_json(
+                            HTTPStatus.OK,
+                            engine.start_workspace_setup(
+                                body["profile_id"],
+                                action=body["action"],
+                                confirm_workspace=body["confirm_workspace"],
+                                acknowledge_cost_and_permissions=body["acknowledge_cost_and_permissions"],
+                            ),
+                        )
+                        return
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                    return
+                except ModalConnectionError as exc:
+                    conflict_codes = ("JOB_ACTIVE_OR_UNKNOWN", "PROFILE_IN_USE", "SETUP_BUSY", "PROFILE_ALREADY_EXISTS")
+                    status = HTTPStatus.CONFLICT if exc.code in conflict_codes else HTTPStatus.BAD_REQUEST
                     self._send_json(status, {"error": exc.code})
                 except RuntimeError:
                     self._send_json(HTTPStatus.CONFLICT, {"error": "CONNECTION_BUSY"})

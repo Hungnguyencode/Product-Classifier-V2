@@ -542,12 +542,12 @@
             </div>
           </div>
 
-          <!-- Section B: Cloud Connection Management (Task 3) -->
+          <!-- Section B: Cloud Connection & Modal Account Onboarding (Task 3 + Final Onboarding) -->
           <div class="card" id="cloudConnectionCard">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Kết nối Cloud (Quản trị viên Modal)</h2>
-                <p class="card-subtitle">Chọn hồ sơ do IT cấu hình sẵn — không nhập hoặc hiển thị token bí mật trên trình duyệt</p>
+                <h2 class="card-title">Kết nối Cloud (Quản lý tài khoản Modal)</h2>
+                <p class="card-subtitle">Thêm, xác thực, chuyển đổi hoặc xóa hồ sơ Modal ngay trên ứng dụng — không thu thập mật khẩu hay truyền token bí mật qua trình duyệt</p>
               </div>
               <span id="modalConnBadge" class="badge badge-warn">Đang kiểm tra...</span>
             </div>
@@ -555,7 +555,7 @@
             <div id="modalConnLockNotice" class="banner banner-warn hidden">
               <div class="banner-lead">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-                <div><strong>Khóa chuyển kết nối:</strong> Đang có phiên AI hoạt động hoặc ở trạng thái chưa xác định (UNKNOWN). Hãy kiểm tra kết nối hiện tại hoặc chọn lại hồ sơ gốc nếu ứng dụng vừa khởi động lại.</div>
+                <div><strong>Khóa chuyển/xóa hồ sơ:</strong> Đang có phiên AI hoạt động hoặc ở trạng thái chưa xác định (UNKNOWN). Hãy kiểm tra kết nối hiện tại hoặc chọn lại hồ sơ gốc nếu ứng dụng vừa khởi động lại.</div>
               </div>
             </div>
 
@@ -563,7 +563,7 @@
 
             <div id="modalConnControls" class="cloud-controls">
               <div class="field">
-                <label for="modalProfileSelect">Hồ sơ Modal do IT cấp phát</label>
+                <label for="modalProfileSelect">Hồ sơ Modal đã cấu hình cục bộ</label>
                 <select id="modalProfileSelect" class="select" aria-label="Chọn hồ sơ Modal"></select>
               </div>
               <div class="cloud-btn-group">
@@ -573,12 +573,97 @@
               </div>
             </div>
 
+            <div id="modalAccountActions" class="onboarding-action-bar">
+              <button id="modalToggleAddBtn" type="button" class="btn btn-secondary btn-sm">+ Thêm tài khoản Modal</button>
+              <button id="modalInspectBtn" type="button" class="btn btn-secondary btn-sm" disabled>Kiểm tra hạ tầng Workspace</button>
+              <button id="modalRefreshConnBtn" type="button" class="btn btn-ghost btn-sm">Làm mới danh sách</button>
+              <button id="modalToggleDeleteBtn" type="button" class="btn btn-danger btn-sm" disabled>Xóa hồ sơ cục bộ</button>
+            </div>
+
             <div id="modalConnErrorBox"></div>
+
+            <!-- Inline Add Modal Account Panel (zero passwords, zero raw tokens in browser) -->
+            <div id="modalAddAccountPanel" class="onboarding-panel hidden">
+              <div class="onboarding-panel-header">
+                <strong>Thêm tài khoản / hồ sơ Modal mới</strong>
+                <button id="modalCloseAddBtn" type="button" class="btn btn-ghost btn-sm">Đóng</button>
+              </div>
+              <div class="banner banner-teal" style="margin-bottom:12px;">
+                <div class="banner-lead">
+                  <div>
+                    <strong>Bảo mật &amp; Không tự chạy compute:</strong> Ứng dụng dùng luồng đăng nhập trình duyệt chính thức của Modal hoặc cửa sổ bảo mật của Windows — <strong>không thu thập mật khẩu Modal và không truyền raw token qua API trình duyệt</strong>. Liên kết tài khoản chỉ xác minh workspace và kiểm tra hạ tầng ở chế độ chỉ đọc (không tự deploy, tải model hay gọi GPU).
+                  </div>
+                </div>
+              </div>
+              <div class="form-grid" style="margin-bottom:12px;">
+                <div class="field">
+                  <label for="onbProfileId">Tên hồ sơ (tùy chọn — để trống tự lấy theo workspace)</label>
+                  <input id="onbProfileId" type="text" class="input mono" placeholder="vd: company-pilot" />
+                </div>
+                <div class="field">
+                  <label for="onbModalApp">Tên ứng dụng AI trên Modal</label>
+                  <input id="onbModalApp" type="text" class="input mono" value="pc-c05-v2" />
+                </div>
+                <div class="field">
+                  <label for="onbModalEnv">Môi trường Modal (Starter mặc định: main)</label>
+                  <input id="onbModalEnv" type="text" class="input mono" value="main" />
+                </div>
+                <div class="field">
+                  <label for="onbMediaHosts">Tên miền HTTPS ảnh được phép (phân tách bằng dấu phẩy)</label>
+                  <input id="onbMediaHosts" type="text" class="input mono" value="raw.githubusercontent.com" />
+                </div>
+                <div class="field">
+                  <label for="onbOwner">Mã đơn vị vận hành</label>
+                  <input id="onbOwner" type="text" class="input mono" value="company-ops" />
+                </div>
+                <div class="field">
+                  <label for="onbWrittenApproval">Mã phê duyệt hạ tầng</label>
+                  <input id="onbWrittenApproval" type="text" class="input" value="ADMIN-ONBOARDED" />
+                </div>
+                <div class="field">
+                  <label for="onbDataApproval">Mã phê duyệt dữ liệu</label>
+                  <input id="onbDataApproval" type="text" class="input" value="ADMIN-DATA-APPROVED" />
+                </div>
+                <div class="field">
+                  <label for="onbExpiresAt">Hạn hiệu lực (ISO-8601 có múi giờ; để trống = +90 ngày)</label>
+                  <input id="onbExpiresAt" type="text" class="input mono" placeholder="2026-12-31T23:59:59+07:00" />
+                </div>
+              </div>
+              <div class="onboarding-action-bar" style="margin-top:0;">
+                <button id="onbStartBrowserAuthBtn" type="button" class="btn btn-primary btn-sm">Đăng nhập Modal qua trình duyệt (Khuyến nghị)</button>
+                <button id="onbOpenNativeCredBtn" type="button" class="btn btn-secondary btn-sm">Nhập chứng thực cục bộ / tệp IT (Cửa sổ bảo mật)</button>
+              </div>
+              <div id="onbAuthFlowBox" class="hidden" style="margin-top:12px;"></div>
+            </div>
+
+            <!-- Inline Delete Local Profile Confirmation Panel -->
+            <div id="modalDeleteConfirmBox" class="onboarding-panel onboarding-panel-danger hidden">
+              <div class="onboarding-panel-header">
+                <strong>Xác nhận xóa hồ sơ và chứng thực cục bộ</strong>
+                <button id="modalCancelDeleteBtn" type="button" class="btn btn-ghost btn-sm">Hủy</button>
+              </div>
+              <p id="modalDeleteSummary" style="margin:0 0 8px;font-size:0.83rem;color:var(--text-secondary);"></p>
+              <ul class="onboarding-notes-list">
+                <li><strong>Ngắt kết nối:</strong> chỉ kết thúc phiên làm việc hiện tại; giữ hồ sơ và lịch sử cục bộ.</li>
+                <li><strong>Xóa hồ sơ cục bộ:</strong> xóa hồ sơ khỏi <code>modal-profiles.json</code> và xóa tệp chứng thực trên máy này; <strong>giữ nguyên 100% lịch sử job cục bộ</strong>.</li>
+                <li><strong>Thu hồi token phía Modal:</strong> thao tác này KHÔNG thu hồi token trên máy chủ Modal — quản trị viên thu hồi riêng tại Modal Dashboard (<em>Settings → API Tokens</em>) nếu cần.</li>
+                <li><strong>Dừng tài nguyên Cloud:</strong> thao tác này KHÔNG xóa App, Volume, Dict hay Secret trên Modal.</li>
+              </ul>
+              <div class="onboarding-confirm-row">
+                <input id="modalDeleteConfirmInput" type="text" class="input mono" placeholder="Nhập chính xác tên hồ sơ để xác nhận xóa" aria-label="Xác nhận tên hồ sơ cần xóa" />
+                <button id="modalDeleteConfirmBtn" type="button" class="btn btn-danger btn-sm" disabled>Xác nhận xóa cục bộ</button>
+              </div>
+            </div>
+
+            <!-- Workspace Inspection & First-Time Admin Setup Panel -->
+            <div id="modalInspectionBox" class="hidden" style="margin-top:14px;"></div>
 
             <div id="modalConnBindingBox" class="cloud-binding-box">
               <strong style="font-size:0.82rem;color:var(--text-secondary);">Thông tin kết nối đã xác minh</strong>
               <dl class="detail-kv" id="modalConnBinding"></dl>
             </div>
+
+            <div id="modalProfilesList" style="margin-top:14px;"></div>
           </div>
 
           <!-- Section C: Collapsed Technical Administration (F16) -->

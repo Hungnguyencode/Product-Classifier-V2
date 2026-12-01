@@ -418,17 +418,48 @@ class C05ProductionEngineAdapter:
         self.profiles = profiles
         self._connection = None
         self._connection_error = None
+        self._inspections: dict[str, dict[str, Any]] = {}
+        self._browser_auth = None
+        self._setup_manager = None
+        self._native_credential_opener: Callable[[dict[str, Any]], None] | None = None
         self._backends: dict[str, ProductionBackend] = {}
         self._job_dirs: dict[str, Path] = {}
         self._started_at: dict[str, float] = {}
         self._last_observed_remote_state: dict[str, str] = {}
         self._scan_persisted_jobs()
 
+    def set_native_credential_opener(self, opener: Callable[[dict[str, Any]], None] | None) -> None:
+        """Attach an OS-native credential dialog callback from the Windows desktop host."""
+        self._native_credential_opener = opener
+
+    def _get_browser_auth(self):
+        if self._browser_auth is None:
+            from .modal_onboarding import BrowserAuthManager
+
+            self._browser_auth = BrowserAuthManager(self.profiles.directory)
+        return self._browser_auth
+
+    def _get_setup_manager(self):
+        if self._setup_manager is None:
+            from .modal_onboarding import WorkspaceSetupManager
+
+            self._setup_manager = WorkspaceSetupManager()
+        return self._setup_manager
+
     def connection_status(self):
         from .modal_connection import ConnectionError
+        from .modal_onboarding import has_credentials_file
 
         try:
-            profiles = [profile.public() for profile in self.profiles.profiles().values()]
+            loaded = self.profiles.profiles()
+            profiles = []
+            for profile in loaded.values():
+                pub = profile.public()
+                pub["has_credentials"] = has_credentials_file(self.profiles.directory, profile.id)
+                pub["media_hosts"] = list(profile.config.media_hosts)
+                pub["max_seconds"] = int(profile.config.max_seconds)
+                pub["last_inspection"] = self._inspections.get(profile.id)
+                profiles.append(pub)
             error = None
         except ConnectionError as exc:
             profiles, error = [], exc.code
@@ -439,7 +470,136 @@ class C05ProductionEngineAdapter:
         state = "INVALID" if session and error else "CONNECTED" if session else "DISCONNECTED"
         return {"state": state, "profiles": profiles,
                 "profile_id": session[0].id if session else None,
-                "binding": _public_binding(session[1].binding) if session else None, "error": error}
+                "binding": _public_binding(session[1].binding) if session else None, "error": error,
+                "native_credential_supported": self._native_credential_opener is not None}
+
+    def inspect_profile(self, profile_id: str) -> dict[str, Any]:
+        """Read-only workspace & infrastructure inspection for a saved profile (zero compute)."""
+        from .modal_connection import ConnectionError
+        from .modal_onboarding import inspect_workspace
+
+        profile = self.profiles.profiles().get(profile_id)
+        if profile is None:
+            raise ConnectionError("UNKNOWN_PROFILE")
+        credentials = self.profiles.credentials(profile)
+        result = inspect_workspace(profile, credentials)
+        self._inspections[profile_id] = result
+        return result
+
+    def start_browser_auth(self, request_meta: dict[str, Any]) -> dict[str, Any]:
+        from .modal_connection import ConnectionError
+
+        if self.find_active_or_unknown_job() is not None:
+            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+        return self._get_browser_auth().start(request_meta)
+
+    def get_browser_auth(self, flow_id: str) -> dict[str, Any]:
+        snap = self._get_browser_auth().status(flow_id)
+        if snap.get("state") == "COMPLETED" and snap.get("profile_id") and isinstance(snap.get("inspection"), dict):
+            self._inspections[snap["profile_id"]] = snap["inspection"]
+        return snap
+
+    def cancel_browser_auth(self, flow_id: str) -> dict[str, Any]:
+        return self._get_browser_auth().cancel(flow_id)
+
+    def trigger_native_credential_dialog(self, request_meta: dict[str, Any]) -> dict[str, Any]:
+        from .modal_connection import ConnectionError
+
+        if self.find_active_or_unknown_job() is not None:
+            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+        if self._native_credential_opener is None:
+            raise ConnectionError("NATIVE_DIALOG_UNAVAILABLE")
+        self._native_credential_opener(dict(request_meta))
+        return {"launched": True}
+
+    def update_profile_settings(self, profile_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        from .modal_connection import ConnectionError
+        from .modal_onboarding import build_profile_scope, save_profile_entry
+
+        with _submission_lock(self.jobs_root):
+            if self.find_active_or_unknown_job() is not None:
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+            if self._connection is not None and self._connection[0].id == profile_id:
+                raise ConnectionError("PROFILE_IN_USE")
+            existing = self.profiles.profiles().get(profile_id)
+            if existing is None:
+                raise ConnectionError("UNKNOWN_PROFILE")
+            cfg = existing.config
+            try:
+                new_scope = build_profile_scope(
+                    modal_app=payload.get("modal_app", cfg.modal_app),
+                    modal_environment=payload.get("modal_environment", cfg.modal_environment),
+                    kaggle_owner=payload.get("kaggle_owner", cfg.kaggle_owner),
+                    written_approval=payload.get("written_approval", cfg.written_approval),
+                    data_approval=payload.get("data_approval", cfg.data_approval),
+                    media_hosts=payload.get("media_hosts", cfg.media_hosts),
+                    max_seconds=payload.get("max_seconds", cfg.max_seconds),
+                    provider_permitted=True,
+                )
+            except Exception as exc:
+                raise ConnectionError("INVALID_PROFILE_CONFIG") from exc
+            expires_at = str(payload.get("expires_at") or "").strip() or existing.expires_at.isoformat()
+            save_profile_entry(
+                self.profiles.directory,
+                profile_id=profile_id,
+                workspace=existing.workspace,
+                scope=new_scope,
+                expires_at=expires_at,
+                replace=True,
+            )
+            self._inspections.pop(profile_id, None)
+        return self.connection_status()
+
+    def delete_profile(self, profile_id: str, *, confirm_profile_id: str) -> dict[str, Any]:
+        from .modal_connection import ConnectionError, close_client
+        from .modal_onboarding import delete_profile_local
+
+        if confirm_profile_id != profile_id:
+            raise ConnectionError("DELETE_CONFIRMATION_REQUIRED")
+        with _submission_lock(self.jobs_root):
+            if self.find_active_or_unknown_job() is not None:
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+            previous = self._connection
+            if previous is not None and previous[0].id == profile_id:
+                self._connection = None
+                self._connection_error = None
+                close_client(previous[1].client)
+            receipt = delete_profile_local(self.profiles.directory, profile_id)
+            self._inspections.pop(profile_id, None)
+        return {"deleted": receipt, "connection": self.connection_status()}
+
+    def start_workspace_setup(
+        self,
+        profile_id: str,
+        *,
+        action: str,
+        confirm_workspace: str,
+        acknowledge_cost_and_permissions: bool,
+    ) -> dict[str, Any]:
+        from .modal_connection import ConnectionError
+
+        with _submission_lock(self.jobs_root):
+            if self.find_active_or_unknown_job() is not None:
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+            profile = self.profiles.profiles().get(profile_id)
+            if profile is None:
+                raise ConnectionError("UNKNOWN_PROFILE")
+            credentials = self.profiles.credentials(profile)
+            return self._get_setup_manager().start(
+                action=action,
+                profile=profile,
+                credentials=credentials,
+                confirm_workspace=confirm_workspace,
+                acknowledge_cost_and_permissions=acknowledge_cost_and_permissions,
+            )
+
+    def get_workspace_setup(self, setup_id: str) -> dict[str, Any]:
+        snap = self._get_setup_manager().status(setup_id)
+        if snap.get("state") == "COMPLETED" and isinstance(snap.get("result"), dict):
+            insp = snap["result"].get("inspection")
+            if isinstance(insp, dict) and snap.get("profile_id"):
+                self._inspections[snap["profile_id"]] = insp
+        return snap
 
     def change_connection(self, operation, profile_id=None):
         from .modal_connection import ConnectionError, close_client, connect

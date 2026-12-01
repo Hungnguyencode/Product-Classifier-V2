@@ -56,8 +56,9 @@ function createHarness() {
     script.slice(0, boundary) + `
       globalThis.app = {
         state, bindEvents, formatTimestampVi, renderDashboard, renderHistory, renderResults,
-        renderExportCenter, renderCloudConnection, loadModalConnection, handleModalSelect,
-        handleModalCheck, handleModalDisconnect, modalResumeCheck, inspectCurrentDraft,
+        renderExportCenter, renderCloudConnection, renderCloudOnboardingPanels, loadModalConnection, handleModalSelect,
+        handleModalCheck, handleModalDisconnect, handleOnboardingBrowserAuthStart, handleModalInspectProfile,
+        handleModalDeleteProfile, handleWorkspaceSetupStart, modalResumeCheck, inspectCurrentDraft,
         resetImportDraft, renderProcessing
       };
     })();`,
@@ -208,4 +209,89 @@ test('Task 3: Cloud Connection states, active-job lock, and cross-workspace Resu
   await l2;
   assert.equal(get('modalConnBadge').textContent, 'Không khả dụng');
   assert.equal(get('modalConnectBtn').disabled, true);
+});
+
+test('Modal Onboarding UI: browser auth sends no secrets, separates account verified vs AI ready, and gates delete/setup', async () => {
+  const {
+    state, requests, get, renderCloudConnection, renderCloudOnboardingPanels,
+    handleOnboardingBrowserAuthStart, handleModalInspectProfile, handleWorkspaceSetupStart,
+  } = createHarness();
+
+  state.modalConnection = {
+    supported: true,
+    state: 'DISCONNECTED',
+    profiles: [
+      { profile_id: 'company-new', expected_workspace: 'company-ws', app: 'pc-co', environment: 'main', expires_at: '2099-01-01T00:00:00+00:00', has_credentials: true },
+    ],
+    profile_id: null,
+    binding: null,
+    error: null,
+    busy: false,
+    native_credential_supported: true,
+  };
+  get('modalProfileSelect').value = 'company-new';
+  renderCloudConnection();
+
+  // 1. Browser auth request contains ONLY non-secret profile metadata (zero token/password fields)
+  get('onbModalApp').value = 'pc-co';
+  get('onbModalEnv').value = 'main';
+  get('onbMediaHosts').value = 'cdn.company.com';
+  const authPromise = handleOnboardingBrowserAuthStart();
+  const req = requests[0];
+  assert.equal(req.url, '/api/modal/onboarding/auth/start');
+  const sentBody = JSON.parse(req.options.body);
+  assert.equal(sentBody.modal_app, 'pc-co');
+  assert.equal('token_id' in sentBody, false);
+  assert.equal('token_secret' in sentBody, false);
+  assert.equal('password' in sentBody, false);
+  req.respond({ flow_id: 'f1', state: 'WAITING', web_url: 'https://modal.com/token-flow/f1', code: 'XY-99' });
+  await authPromise;
+  assert.match(get('onbAuthFlowBox').innerHTML, /https:\/\/modal\.com\/token-flow\/f1/);
+  assert.match(get('onbAuthFlowBox').innerHTML, /XY-99/);
+
+  // 2. Read-only inspection separates authenticated account from unready AI infrastructure and shows disclosures
+  const inspPromise = handleModalInspectProfile('company-new');
+  requests[1].respond({
+    profile_id: 'company-new',
+    expected_workspace: 'company-ws',
+    actual_workspace: 'company-ws',
+    account_verified: true,
+    workspace_matches: true,
+    environment: { target: 'main', exists: true, available: ['main'] },
+    deployment: { app: 'pc-co', exists: false, run_gpu_ready: false, scope_fn_ready: false },
+    storage: { jobs_volume: false, models_volume: false, attempts_dict: false, all_ready: false },
+    model_cache: { status: 'missing_volume', present_count: 0, expected_count: 4 },
+    scope_secret: { name: 'pc-co-scope', exists: false },
+    readiness_state: 'NEEDS_DEPLOY',
+    ready_for_ai: false,
+    disclosures: {
+      deploy_step: { title: 'Bước 1', estimated_cost: '~$0.02-$0.08 CPU', isolation_note: 'Không sao chép dữ liệu cá nhân' },
+      cache_step: { title: 'Bước 2', estimated_cost: '~$0.05-$0.12 GPU T4' },
+    },
+  });
+  // loadModalConnection fires in finally; answer it
+  setTimeout(() => {
+    if (requests[2]) requests[2].respond({ state: 'DISCONNECTED', profiles: state.modalConnection.profiles, profile_id: null, binding: null, error: null });
+  }, 0);
+  await inspPromise;
+  const inspHtml = get('modalInspectionBox').innerHTML;
+  assert.match(inspHtml, /Đã xác thực tài khoản — Chưa triển khai AI/);
+  assert.match(inspHtml, /Đã xác minh: company-ws/);
+  assert.match(inspHtml, /Không sao chép dữ liệu cá nhân/);
+
+  // 3. Setup refuses to POST without admin checkbox AND exact workspace confirmation
+  const countBefore = requests.length;
+  get('setupAckCheckbox').checked = false;
+  get('setupConfirmWorkspaceInput').value = 'company-ws';
+  await handleWorkspaceSetupStart('deploy_app_and_scope');
+  assert.equal(requests.length, countBefore);
+
+  // 4. Delete confirmation button stays disabled until exact profile_id is typed
+  state.modalOnboarding.deleteOpen = true;
+  get('modalDeleteConfirmInput').value = 'wrong';
+  renderCloudOnboardingPanels();
+  assert.equal(get('modalDeleteConfirmBtn').disabled, true);
+  get('modalDeleteConfirmInput').value = 'company-new';
+  renderCloudOnboardingPanels();
+  assert.equal(get('modalDeleteConfirmBtn').disabled, false);
 });
