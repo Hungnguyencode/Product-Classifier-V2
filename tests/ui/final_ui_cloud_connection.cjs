@@ -434,3 +434,27 @@ test('RC.10: Đổi tài khoản switches directly without snap-back, renders sa
   await handleWorkspaceSetupStart();
   assert.equal(requests.length, reqBeforeDup);
 });
+test('legacy worker offers one code-only update confirmation despite earlier infrastructure inventory', async () => {
+  const {state, requests, get, renderCloudOnboardingPanels, openScopeDialog, handleWorkspaceSetupStart} = createHarness();
+  const old = {profile_id:'company', workspace_matches:true, actual_workspace:'ws', infrastructure_ready:true,
+    deployment:{app:'pc-co', app_id:'ap-1', deployment_version:4}, environment:{target:'main'}};
+  state.modalOnboarding.inspection = old;
+  state.modalConnection.supported = true;
+  state.modalConnection.profiles = [{profile_id:'company', last_inspection:{...old,
+    infrastructure_ready:false, readiness_state:'WORKER_VERSION_MISMATCH'}}];
+  get('modalProfileSelect').value = 'company';
+  get('modalScopeDialog').showModal = () => {};
+  get('modalScopeDialog').close = () => {};
+  renderCloudOnboardingPanels();
+  assert.match(get('modalInspectionBox').innerHTML, /data-setup-action="update_ai">Cập nhật AI/);
+  openScopeDialog('update_ai');
+  assert.doesNotMatch(get('modalScopeDialogBody').innerHTML, /setupAckCheckbox|<input/);
+  const request = handleWorkspaceSetupStart();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/api/modal/onboarding/setup/start');
+  assert.deepEqual(JSON.parse(requests[0].options.body), {profile_id:'company', action:'update_ai',
+    confirm_workspace:'ws', app:'pc-co', environment:'main', upload_job_id:null, hosts:[], acknowledge_cost_and_permissions:true});
+  requests[0].respond({error:'JOB_ACTIVE_OR_UNKNOWN'}, 409);
+  await request;
+  assert.equal(requests.length, 1);
+});

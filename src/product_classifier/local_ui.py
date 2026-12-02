@@ -1480,7 +1480,7 @@ def create_server(
                             body.keys() != required
                             or any(type(body[k]) is not str for k in ("profile_id", "action", "confirm_workspace", "app", "environment"))
                             or type(body["acknowledge_cost_and_permissions"]) is not bool
-                            or body["action"] not in ("setup_ai", "enable_scope")
+                            or body["action"] not in ("setup_ai", "enable_scope", "update_ai")
                             or type(body["hosts"]) is not list or len(body["hosts"]) > 200
                             or any(type(host) is not str for host in body["hosts"])
                         ):
@@ -1496,7 +1496,8 @@ def create_server(
                             candidates = {item["hostname"] for item in media_host_summary(upload.loaded.rows)["hosts"]}
                             input_hash = upload.loaded.input_sha256
                         selected = tuple(sorted(set(body["hosts"])))
-                        if (not set(selected) <= candidates or (body["action"] == "enable_scope" and not selected)):
+                        if (not set(selected) <= candidates or (body["action"] == "enable_scope" and not selected)
+                                or (body["action"] == "update_ai" and (selected or input_hash is not None))):
                             raise ModalConnectionError("INVALID_SCOPE_SOURCES")
                         self._send_json(
                             HTTPStatus.OK,

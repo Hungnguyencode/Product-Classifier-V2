@@ -495,6 +495,13 @@ class C05ProductionEngineAdapter:
                                                  workspace=target.workspace, scope=target.config,
                                                  expires_at=target.expires_at.isoformat(), replace=True)
         result = inspect_workspace(profile, credentials)
+        previous = self._inspections.get(profile_id) or {}
+        if previous.get("readiness_state") == "WORKER_VERSION_MISMATCH":
+            keys = ("app_id", "deployment_version")
+            old, new = previous["deployment"], result["deployment"]
+            if all(old.get(key) and old[key] == new.get(key) for key in keys):
+                result = dict(result, infrastructure_ready=False, worker_compatible=False,
+                              readiness_state="WORKER_VERSION_MISMATCH")
         self._inspections[profile_id] = result
         return result
 
@@ -595,7 +602,7 @@ class C05ProductionEngineAdapter:
         expected_environment: str,
     ) -> dict[str, Any]:
         from .modal_connection import ConnectionError
-        from .modal_onboarding import guided_setup
+        from .modal_onboarding import guided_setup, update_existing_worker
 
         with _submission_lock(self.jobs_root):
             if self.find_active_or_unknown_job() is not None:
@@ -616,15 +623,28 @@ class C05ProductionEngineAdapter:
             credentials = self.profiles.credentials(profile)
             if self._connection and self._connection[0].id == profile_id:
                 raise ConnectionError("PROFILE_IN_USE")
+            inspection = self._inspections.get(profile_id) or {}
+            worker_mismatch = inspection.get("readiness_state") == "WORKER_VERSION_MISMATCH"
+            if action == "update_ai":
+                deployment = inspection.get("deployment") or {}
+                if (not worker_mismatch or not deployment.get("app_id") or
+                        type(deployment.get("deployment_version")) is not int):
+                    raise ConnectionError("UPDATE_NOT_REQUIRED")
+                identity = deployment["app_id"], deployment["deployment_version"]
+                runner = lambda saved, pair: update_existing_worker(saved, pair, expected_deployment=identity)
+            elif worker_mismatch:
+                raise ConnectionError("WORKER_VERSION_MISMATCH")
+            else:
+                runner = lambda saved, pair: guided_setup(
+                    saved, pair, directory=self.profiles.directory, action=action,
+                    hosts=hosts, upload_sha256=upload_sha256)
             return self._get_setup_manager().start(
                 action=action,
                 profile=profile,
                 credentials=credentials,
                 confirm_workspace=confirm_workspace,
                 acknowledge_cost_and_permissions=acknowledge_cost_and_permissions,
-                guided_runner=lambda saved, pair: guided_setup(
-                    saved, pair, directory=self.profiles.directory, action=action,
-                    hosts=hosts, upload_sha256=upload_sha256),
+                guided_runner=runner,
             )
 
     def _setup_busy(self):
@@ -683,9 +703,7 @@ class C05ProductionEngineAdapter:
                         transport = connect(profile, credentials)
                     except ConnectionError as exc:
                         if exc.code == "WORKER_VERSION_MISMATCH":
-                            inspection = self._inspections.get(profile_id)
-                            if inspection is None:
-                                inspection = inspect_workspace(profile, credentials)
+                            inspection = inspect_workspace(profile, credentials)
                             self._inspections[profile_id] = dict(
                                 inspection, infrastructure_ready=False, worker_compatible=False,
                                 readiness_state="WORKER_VERSION_MISMATCH",

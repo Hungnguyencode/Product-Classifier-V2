@@ -89,6 +89,9 @@
     INCOMPATIBLE_DEPLOYMENT: "Đích đang có ứng dụng không tương thích. Kiểm tra trong Nâng cao.",
     RESUMABLE_JOB_SCOPE_LOCKED: "Hoàn tất phiên tạm dừng trước khi đổi tài khoản hoặc thiết lập lại.",
     SETUP_REQUIRED: "Workspace này chưa có hạ tầng AI. Nhấn Thiết lập AI để cài đặt tự động.",
+    WORKER_VERSION_MISMATCH: "Worker Modal cũ. Chọn Cập nhật AI.",
+    UPDATE_ACTIVITY_UNKNOWN: "Chưa xác minh được các lượt trên Modal. Đối soát trước khi cập nhật.",
+    UPDATE_NOT_REQUIRED: "Kiểm tra kết nối lại để xác nhận phiên bản hiện tại.",
   };
 
   const FIELD_META = [
@@ -823,6 +826,7 @@
     const id = $("modalProfileSelect")?.value;
     const selected = (state.modalConnection.profiles || []).find(profile => profile.profile_id === id);
     const inspection = state.modalOnboarding.inspection;
+    if (selected?.last_inspection?.readiness_state === "WORKER_VERSION_MISMATCH") return selected.last_inspection;
     return inspection?.profile_id === id ? inspection : selected?.last_inspection;
   }
 
@@ -884,9 +888,17 @@
     }
   }
 
-  function openScopeDialog() {
+  function openScopeDialog(action = "setup_ai") {
     const insp = selectedInspection();
     if (!insp?.workspace_matches) return;
+    if (action === "update_ai") {
+      $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Cập nhật AI</h2>
+        <p>${escapeHtml(insp.actual_workspace)} · ${escapeHtml(insp.deployment.app)} / ${escapeHtml(insp.environment.target)}</p>
+        <p>Cập nhật worker có thể phát sinh phí dựng image. Phạm vi, model cache và dữ liệu giữ nguyên.</p>`;
+      state.modalOnboarding.confirmation = { action, insp, draft: null, hosts: [] };
+      $("modalScopeDialog").showModal();
+      return;
+    }
     const draft = state.importDraft.validated;
     const hosts = draft?.media_sources?.hosts?.map(item => item.hostname) || [];
     $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Thiết lập AI cho Modal</h2>
@@ -901,9 +913,10 @@
   async function handleWorkspaceSetupStart() {
     const confirmation = state.modalOnboarding.confirmation;
     const setupActive = state.modalOnboarding.setupSubmitting || ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
-    if (!confirmation || !$("setupAckCheckbox")?.checked || setupActive) return;
-    const { insp, draft, hosts } = confirmation;
-    if (selectedInspection()?.profile_id !== insp.profile_id || state.importDraft.validated !== draft) return;
+    if (!confirmation || setupActive) return;
+    const { action, insp, draft, hosts } = confirmation;
+    if (selectedInspection()?.profile_id !== insp.profile_id ||
+        (action !== "update_ai" && (!$("setupAckCheckbox")?.checked || state.importDraft.validated !== draft))) return;
     $("modalScopeDialog").close();
     state.modalOnboarding.setupSubmitting = true;
     const confirmBtn = $("modalScopeConfirmBtn");
@@ -913,7 +926,7 @@
     try {
       const resp = await fetch("/api/modal/onboarding/setup/start", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          profile_id: insp.profile_id, action: "setup_ai", confirm_workspace: insp.actual_workspace,
+          profile_id: insp.profile_id, action, confirm_workspace: insp.actual_workspace,
           app: insp.deployment.app, environment: insp.environment.target,
           upload_job_id: draft?.job_id || null, hosts, acknowledge_cost_and_permissions: true
         })
@@ -2594,13 +2607,15 @@
         const job = onb.setupJob?.profile_id === insp.profile_id ? onb.setupJob : null;
         const locked = hasActiveOrUnknownEngineJob() || onb.setupSubmitting || ["STARTING", "RUNNING"].includes(job?.state);
         const connected = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id;
+        const outdated = insp.readiness_state === "WORKER_VERSION_MISMATCH";
         const ready = insp.infrastructure_ready && insp.worker_compatible !== false;
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)
           : connected ? "Đã kết nối · Sẵn sàng phân loại AI"
-            : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
+            : outdated ? "Worker Modal cần cập nhật"
+              : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
               : "Chưa có hạ tầng AI · Nhấn Thiết lập AI";
         const button = !locked && !connected && insp.workspace_matches && (!ready || !insp.approval_ready || state.importDraft.validated)
-          ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="setup_ai">Thiết lập AI</button>` : "";
+          ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="${outdated ? "update_ai" : "setup_ai"}">${outdated ? "Cập nhật AI" : "Thiết lập AI"}</button>` : "";
         inspBox.innerHTML = `<div class="onboarding-panel">
           <div class="onboarding-panel-header"><strong>${escapeHtml(insp.actual_workspace || insp.expected_workspace)}</strong><span>${escapeHtml(title)}</span></div>
           ${button}${job ? renderSetupJobStatusHtml(job) : ""}
@@ -2648,10 +2663,13 @@
   }
 
   function renderSetupJobStatusHtml(job) {
+    const update = job.action === "update_ai";
     if (job.state === "RUNNING" || job.state === "STARTING") {
+      if (update) return `<div class="banner banner-warn">Đang cập nhật worker Modal. Giữ ứng dụng mở.</div>`;
       return `<div class="banner banner-warn">Đang thiết lập AI (cài ứng dụng và tải 4 mô hình). Giữ ứng dụng mở đến khi hoàn tất.</div>`;
     }
     if (job.state === "COMPLETED") {
+      if (update) return `<div class="banner banner-per">Đã cập nhật AI và xác minh worker. Có thể tiếp tục kết nối.</div>`;
       return `<div class="banner banner-per">Đã thiết lập AI hoàn tất. Bạn có thể vào Phân loại mới ngay.</div>`;
     }
     const diag = job.error_stage || job.error_type

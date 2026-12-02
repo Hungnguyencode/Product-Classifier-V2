@@ -195,13 +195,13 @@ def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256
         return
     try:
         matched = probe.remote(expected_scope_sha256, expected_worker_sha256)
-    except TypeError:
-        # Legacy Modal deployment (e.g. v4) whose check_connection_scope only accepts 1 arg.
-        raise ConnectionError("WORKER_VERSION_MISMATCH") from None
     except Exception as exc:
-        msg = str(exc)
-        if "positional argument" in msg or "unexpected keyword argument" in msg:
-            raise ConnectionError("WORKER_VERSION_MISMATCH") from None
+        # SDK 1.6.4 may wrap the remote Python TypeError. Match the observed
+        # signature exactly so an unrelated runtime exception cannot offer redeploy.
+        legacy = "check_connection_scope() takes 1 positional argument but 2 were given"
+        if legacy in str(exc):
+            raise ConnectionError("WORKER_VERSION_MISMATCH", stage="scope_probe",
+                                  error_type="TypeError", detail=legacy) from None
         raise
     if matched is True:
         return

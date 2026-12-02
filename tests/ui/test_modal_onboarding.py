@@ -1331,3 +1331,71 @@ def test_rc11_guided_setup_upgrades_outdated_worker_without_running_gpu_prefligh
     assert worker_state["deploy_calls"] == 1
     assert worker_state["cache_calls"] == 0
     assert res["inspection"]["model_cache"]["status"] == "ready"
+
+
+def test_update_worker_only_preserves_scope_storage_and_checks_remote_attempts(tmp_path, monkeypatch):
+    from modal_proto import api_pb2
+
+    profile = mo.save_profile_entry(tmp_path, profile_id="company", workspace="company-ws",
+                                    scope=_approved_scope(), expires_at="2099-01-01T00:00:00+00:00")
+    profiles = (tmp_path / "modal-profiles.json").read_bytes()
+    running, dep_version = 0, 4
+    claim_key = "a" * 16 + "/a1"
+    claim = "b" * 64
+    entries = {"submit:" + claim_key: claim}
+    mutations = []
+
+    class Stub:
+        async def AppList(self, req, *, retry, timeout):
+            assert req.environment_name == profile.config.modal_environment and retry is None and timeout == 10
+            return api_pb2.AppListResponse(apps=[api_pb2.AppListResponse.AppListItem(
+                app_id="ap-one", state=api_pb2.APP_STATE_DEPLOYED, n_running_tasks=running)])
+
+    client = SimpleNamespace(_stub=Stub(), close=lambda: None)
+
+    def resource(name, **kwargs):
+        assert kwargs == {"client": client, "environment_name": profile.config.modal_environment}
+        return SimpleNamespace(object_id=name, hydrate=lambda: None, items=entries.items, remote=probe)
+
+    def probe(*args):
+        if dep_version == 4:
+            raise TypeError("check_connection_scope() takes 1 positional argument but 2 were given")
+        return args == (mc.scope_sha(profile.config), mo.worker_compatibility_sha256())
+
+    sdk = SimpleNamespace(Client=SimpleNamespace(from_credentials=lambda *args: client),
+                          Function=SimpleNamespace(from_name=lambda app, name, **kw: resource(name, **kw)),
+                          Dict=SimpleNamespace(from_name=resource), Volume=SimpleNamespace(from_name=resource))
+
+    def deploy(bound, app, env):
+        nonlocal dep_version
+        assert bound is client and app == profile.config.modal_app and env == profile.config.modal_environment
+        mutations.append("deploy")
+        dep_version = 5
+
+    def connect(saved, credentials, *, sdk, expected_worker_sha256):
+        assert saved == profile and probe(mc.scope_sha(saved.config), expected_worker_sha256)
+        return SimpleNamespace(client=client, binding={"app_id": "ap-one", "deployment_version": dep_version})
+
+    monkeypatch.setattr(mo, "_check_sdk_runtime", lambda: sdk)
+    monkeypatch.setattr(mo, "_role_and_identity", lambda *a: None)
+    monkeypatch.setattr(mo, "lookup_deployment", lambda *a: ("ap-one", dep_version))
+    monkeypatch.setattr(mo, "_deploy_packaged_app", deploy)
+    monkeypatch.setattr(mo, "inspect_workspace", lambda *a, **kw: {"model_cache": {"status": "ready"}})
+    monkeypatch.setattr(mc, "connect", connect)
+    credentials = ("ak-fixture", "as-fixture")
+
+    for remote_state in (None, "RUNNING", "OUTPUT_READY"):
+        if remote_state is not None:
+            entries["run:" + claim_key] = dict(key=claim_key, input_sha256=claim, state=remote_state)
+        running = 1 if remote_state == "OUTPUT_READY" else 0
+        with pytest.raises(mc.ConnectionError, match="JOB_ACTIVE_OR_UNKNOWN"):
+            mo.update_existing_worker(profile, credentials, expected_deployment=("ap-one", 4))
+    with pytest.raises(mc.ConnectionError, match="DEPLOYMENT_CHANGED"):
+        mo.update_existing_worker(profile, credentials, expected_deployment=("ap-one", 3))
+    assert mutations == []
+
+    running = 0
+    result = mo.update_existing_worker(profile, credentials, expected_deployment=("ap-one", 4))
+    assert result["deployment_version"] == 5 and mutations == ["deploy"]
+    assert (tmp_path / "modal-profiles.json").read_bytes() == profiles
+    assert not (tmp_path / "modal-scope-audit").exists()

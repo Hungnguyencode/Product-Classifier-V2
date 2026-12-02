@@ -788,6 +788,106 @@ def _scope_payload(profile):
     return payload
 
 
+def _deploy_packaged_app(client, app, environment):
+    from modal import runner
+
+    with _APP_DEPLOY_LOCK:
+        overrides = {"PC_MODAL_APP": app, "PC_MODAL_ENVIRONMENT": environment}
+        original = {key: os.environ.get(key) for key in overrides}
+        os.environ.update(overrides)
+        try:
+            from . import modal_app_entry
+
+            entry = importlib.reload(modal_app_entry)
+            return runner.deploy_app(entry.app, name=app, environment_name=environment, client=client)
+        finally:
+            for key, value in original.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def _assert_update_idle(client, ledger, app_id, environment):
+    from modal._utils.async_utils import synchronize_api
+    from modal_proto import api_pb2
+
+    async def list_apps(bound):
+        return await bound._stub.AppList(api_pb2.AppListRequest(environment_name=environment), retry=None, timeout=10)
+
+    try:
+        apps = [app for app in synchronize_api(list_apps)(client).apps if app.app_id == app_id]
+        entries = {key: value for key, value in ledger.items() if isinstance(key, str) and
+                   key.startswith(("submit:", "run:"))}
+    except Exception:
+        raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
+    if len(apps) != 1 or apps[0].state != api_pb2.APP_STATE_DEPLOYED:
+        raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard")
+    if apps[0].n_running_tasks:
+        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+    keys = {key.split(":", 1)[1] for key in entries}
+    for key in keys:
+        receipt = entries.get(f"run:{key}")
+        claim = entries.get(f"submit:{key}")
+        if (not isinstance(receipt, dict) or receipt.get("key") != key or
+                not claim or receipt.get("input_sha256") != claim or
+                receipt.get("state") not in ("OUTPUT_READY", "FAILED")):
+            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+
+
+def update_existing_worker(profile, credentials, *, expected_deployment):
+    """Upgrade code only, using the pre-existing scope and storage without bootstrapping GPU."""
+    from .modal_connection import connect
+
+    _require_workspace_setup_approval(profile)
+    sdk = _check_sdk_runtime()
+    cfg = profile.config
+    app, env = cfg.modal_app, cfg.modal_environment
+    expected_worker = worker_compatibility_sha256()
+    client = sdk.Client.from_credentials(*credentials)
+    try:
+        _role_and_identity(client, profile.workspace)
+        identity = lookup_deployment(client, app, env)
+        if identity != expected_deployment:
+            raise ConnectionError("DEPLOYMENT_CHANGED")
+        ledger = sdk.Dict.from_name(f"{app}-attempts", environment_name=env, client=client)
+        jobs = sdk.Volume.from_name(f"{app}-jobs", environment_name=env, client=client)
+        cache = sdk.Volume.from_name(f"{app}-models", environment_name=env, client=client)
+        probe = sdk.Function.from_name(app, SCOPE_FUNCTION, environment_name=env, client=client)
+        for resource in (ledger, jobs, cache, probe):
+            resource.hydrate()
+        try:
+            verify_scope_and_worker(probe, scope_sha(cfg), expected_worker)
+            raise ConnectionError("UPDATE_NOT_REQUIRED")
+        except ConnectionError as exc:
+            if exc.code != "WORKER_VERSION_MISMATCH":
+                raise
+        _assert_update_idle(client, ledger, identity[0], env)
+        if lookup_deployment(client, app, env) != identity:
+            raise ConnectionError("DEPLOYMENT_CHANGED")
+        _require_workspace_setup_approval(profile)
+        _deploy_packaged_app(client, app, env)
+        current = lookup_deployment(client, app, env)
+        if current[0] != identity[0] or current[1] <= identity[1]:
+            raise ConnectionError("DEPLOYMENT_CHANGED")
+        handles = (sdk.Dict.from_name(f"{app}-attempts", environment_name=env, client=client),
+                   sdk.Volume.from_name(f"{app}-jobs", environment_name=env, client=client),
+                   sdk.Volume.from_name(f"{app}-models", environment_name=env, client=client))
+        for before, after in zip((ledger, jobs, cache), handles):
+            after.hydrate()
+            if before.object_id != after.object_id:
+                raise ConnectionError("DEPLOYMENT_CHANGED")
+        transport = connect(profile, credentials, sdk=sdk, expected_worker_sha256=expected_worker)
+        try:
+            if (transport.binding["app_id"], transport.binding["deployment_version"]) != current:
+                raise ConnectionError("DEPLOYMENT_CHANGED")
+        finally:
+            close_client(transport.client)
+        return {"inspection": inspect_workspace(profile, credentials, sdk=sdk), "deployment_version": current[1]}
+    finally:
+        close_client(client)
+
+
 def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sha256=None):
     """Convert an explicit confirmation and a verified role into a bounded provider operation."""
     from .modal_connection import connect
@@ -1010,32 +1110,7 @@ def deploy_workspace_infrastructure(
             if deploy_fn is not None:
                 deploy_result = deploy_fn(app_name=app_name, environment_name=env_name, client=client)
             else:
-                from modal import runner as modal_runner
-
-                with _APP_DEPLOY_LOCK:
-                    prev_app = os.environ.get("PC_MODAL_APP")
-                    prev_env = os.environ.get("PC_MODAL_ENVIRONMENT")
-                    os.environ["PC_MODAL_APP"] = app_name
-                    os.environ["PC_MODAL_ENVIRONMENT"] = env_name
-                    try:
-                        from . import modal_app_entry
-
-                        entry = importlib.reload(modal_app_entry)
-                        deploy_result = modal_runner.deploy_app(
-                            entry.app,
-                            name=app_name,
-                            environment_name=env_name,
-                            client=client,
-                        )
-                    finally:
-                        if prev_app is None:
-                            os.environ.pop("PC_MODAL_APP", None)
-                        else:
-                            os.environ["PC_MODAL_APP"] = prev_app
-                        if prev_env is None:
-                            os.environ.pop("PC_MODAL_ENVIRONMENT", None)
-                        else:
-                            os.environ["PC_MODAL_ENVIRONMENT"] = prev_env
+                deploy_result = _deploy_packaged_app(client, app_name, env_name)
                 # Ensure <app>-attempts Dict exists so storage['all_ready'] is True for partial-setup resume.
                 try:
                     sdk.Dict.from_name(
@@ -1392,7 +1467,7 @@ class WorkspaceSetupManager:
         acknowledge_cost_and_permissions: bool,
         guided_runner: Callable[..., dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        actions = ("setup_ai", "enable_scope") if guided_runner else ("deploy_app_and_scope", "bootstrap_model_cache")
+        actions = ("setup_ai", "enable_scope", "update_ai") if guided_runner else ("deploy_app_and_scope", "bootstrap_model_cache")
         if action not in actions:
             raise ConnectionError("INVALID_SETUP_REQUEST")
         if acknowledge_cost_and_permissions is not True or confirm_workspace != profile.workspace:

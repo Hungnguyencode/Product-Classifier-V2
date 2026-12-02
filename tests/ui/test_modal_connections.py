@@ -410,3 +410,7 @@ def test_worker_version_compatibility_check_blocks_outdated_deployment_and_match
             deployment_lookup=lambda c, a, e: ("ap-1", 5),
             expected_worker_sha256=expected_worker,
         )
+
+    unrelated = SimpleNamespace(remote=lambda *args: (_ for _ in ()).throw(TypeError("unrelated worker error")))
+    with pytest.raises(TypeError, match="unrelated worker error"):
+        mc.verify_scope_and_worker(unrelated, mc.scope_sha(cfg), expected_worker)
