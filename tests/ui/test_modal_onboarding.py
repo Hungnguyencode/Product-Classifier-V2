@@ -8,7 +8,8 @@ import os
 import shlex
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
@@ -572,6 +573,25 @@ def test_parse_it_json_file_supports_credential_and_bundle_formats(tmp_path):
         mo.parse_it_json_file(bad_path)
 
 
+def test_expired_approval_blocks_setup_before_any_provider_access(tmp_path):
+    profile = mo.save_profile_entry(
+        tmp_path, profile_id="company-expired", workspace="company-ws",
+        scope=mo.build_profile_scope(written_approval="OPS-4601", data_approval="DATA-4602",
+                                     media_hosts=[HOST], provider_permitted=True),
+        expires_at="2099-01-01T00:00:00+00:00",
+    )
+    profile = replace(profile, expires_at=datetime(2000, 1, 1, tzinfo=timezone.utc))
+    creds = ("ak-fixture", "as-fixture")
+    manager = mo.WorkspaceSetupManager()
+    for action, runner in (("deploy_app_and_scope", mo.deploy_workspace_infrastructure),
+                           ("bootstrap_model_cache", mo.bootstrap_workspace_model_cache)):
+        with pytest.raises(mc.ConnectionError, match="APPROVAL_EXPIRED"):
+            manager.start(action=action, profile=profile, credentials=creds,
+                          confirm_workspace=profile.workspace, acknowledge_cost_and_permissions=True)
+        with pytest.raises(mc.ConnectionError, match="APPROVAL_EXPIRED"):
+            runner(profile, creds, sdk=object())
+
+
 def test_modal_app_entry_builds_non_serialized_posix_image_from_packaged_dir(tmp_path, monkeypatch):
     modal = pytest.importorskip("modal", reason="Install modal==1.6.4 to inspect real Dockerfile definitions")
     assert version("modal") == "1.6.4"
@@ -616,6 +636,11 @@ def test_modal_app_entry_builds_non_serialized_posix_image_from_packaged_dir(tmp
         assert raw_fn._source_info.function_name == fn_name
         assert raw_fn._source_info.module_name == "product_classifier.modal_app_entry"
         assert raw_fn._source_info.is_serialized() is False
+    docker_commands = [line for layer in layers for line in layer]
+    install, constraint = sorted({line for line in docker_commands if "torchvision==" in line},
+                                 key=lambda line: line.startswith("RUN printf "))
+    assert "torch==2.11.0+cu130" in install and "torchvision==0.26.0+cu130" in install
+    assert constraint == r"RUN printf '%s\n' 'torch==2.11.0+cu130' 'torchvision==0.26.0+cu130' > /c05-constraints.txt"
     assert layers[-2] == [
         "FROM base",
         "ENV HF_HOME=/c05-models/hf",

@@ -624,6 +624,13 @@ def inspect_workspace(
             close_client(client)
 
 
+def _require_workspace_setup_approval(profile: Profile) -> None:
+    if not is_profile_approved_for_ai(profile):
+        raise ConnectionError("APPROVAL_REQUIRED", stage="approval")
+    if profile.expires_at <= datetime.now(timezone.utc):
+        raise ConnectionError("APPROVAL_EXPIRED", stage="approval")
+
+
 def deploy_workspace_infrastructure(
     profile: Profile,
     credentials: tuple[str, str],
@@ -636,8 +643,7 @@ def deploy_workspace_infrastructure(
     inspect_fn: Callable[..., dict[str, Any]] = inspect_workspace,
 ) -> dict[str, Any]:
     """Explicit admin-confirmed deployment of <app>-scope Secret and Modal App (CPU build only)."""
-    if not is_profile_approved_for_ai(profile):
-        raise ConnectionError("APPROVAL_REQUIRED", stage="approval")
+    _require_workspace_setup_approval(profile)
     tid, tsec = _validate_credentials_pair(*credentials)
     sdk = _check_sdk_runtime(sdk)
     cfg = profile.config
@@ -658,6 +664,7 @@ def deploy_workspace_infrastructure(
             logger.error("Modal setup rejected at stage=auth error_type=WorkspaceMismatch workspace=%s", profile.workspace)
             raise ConnectionError("WORKSPACE_MISMATCH", stage="auth", error_type="WorkspaceMismatch")
 
+        _require_workspace_setup_approval(profile)
         # 1. Ensure environment exists (Starter workspaces only support 'main'; surface clearly)
         envs = _list_environments(sdk, client)
         if envs is not None and env_name not in envs:
@@ -680,6 +687,7 @@ def deploy_workspace_infrastructure(
                 raise ConnectionError("ENVIRONMENT_CREATE_UNSUPPORTED", stage="environment", error_type=exc_type) from None
 
         # 2. Create/update <app>-scope Secret in the target environment (never includes tokens)
+        _require_workspace_setup_approval(profile)
         scope_payload = {"C05_MODAL_ADMIN_JSON": json.dumps(asdict(cfg), ensure_ascii=False)}
         try:
             if secret_create_fn is not None:
@@ -710,6 +718,7 @@ def deploy_workspace_infrastructure(
             raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=exc_type) from None
 
         # 3. Deploy the exact packaged modal_app_entry reusing C05 modal_worker (CPU build only)
+        _require_workspace_setup_approval(profile)
         try:
             if deploy_fn is not None:
                 deploy_result = deploy_fn(app_name=app_name, environment_name=env_name, client=client)
@@ -778,8 +787,7 @@ def bootstrap_workspace_model_cache(
     timeout_seconds: int = 1000,
 ) -> dict[str, Any]:
     """Explicit admin-confirmed one-time GPU T4 preflight-hf04 model cache bootstrap."""
-    if not is_profile_approved_for_ai(profile):
-        raise ConnectionError("APPROVAL_REQUIRED", stage="approval")
+    _require_workspace_setup_approval(profile)
     tid, tsec = _validate_credentials_pair(*credentials)
     sdk = _check_sdk_runtime(sdk)
     cfg = profile.config
@@ -801,9 +809,12 @@ def bootstrap_workspace_model_cache(
         try:
             fn = sdk.Function.from_name(app_name, FUNCTION, environment_name=env_name, client=client)
             fn.hydrate()
+            _require_workspace_setup_approval(profile)
             call = fn.spawn(PREFLIGHT_KEY)
             call_id = getattr(call, "object_id", None)
             outcome = call.get(timeout=timeout_seconds)
+        except ConnectionError:
+            raise
         except Exception as exc:
             exc_type = _safe_exc_name(exc)
             logger.error(
@@ -1095,6 +1106,7 @@ class WorkspaceSetupManager:
         if acknowledge_cost_and_permissions is not True or confirm_workspace != profile.workspace:
             raise ConnectionError("ADMIN_CONFIRMATION_REQUIRED")
 
+        _require_workspace_setup_approval(profile)
         with self._lock:
             if self._active_job_id is not None:
                 active = self._jobs.get(self._active_job_id)

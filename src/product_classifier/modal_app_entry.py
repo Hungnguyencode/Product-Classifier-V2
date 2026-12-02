@@ -55,10 +55,10 @@ image = (
     .apt_install("libgl1", "libglib2.0-0")
     .pip_install(
         "torch==2.11.0+cu130",
-        "torchvision==2.26.0+cu130",
+        "torchvision==0.26.0+cu130",
         index_url="https://download.pytorch.org/whl/cu130",
     )
-    .run_commands(r"printf '%s\n' 'torch==2.11.0+cu130' 'torchvision==2.26.0+cu130' > /c05-constraints.txt")
+    .run_commands(r"printf '%s\n' 'torch==2.11.0+cu130' 'torchvision==0.26.0+cu130' > /c05-constraints.txt")
     .pip_install(
         "openpyxl==3.1.5",
         *(f"{name}=={version}" for name, version in PACKAGES.items()),
