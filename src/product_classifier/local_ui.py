@@ -1416,7 +1416,7 @@ def create_server(
                         allowed = {
                             "profile_id", "modal_app", "modal_environment", "kaggle_owner",
                             "written_approval", "data_approval", "media_hosts", "expires_at",
-                            "max_seconds", "replace",
+                            "max_seconds", "provider_permitted", "replace",
                         }
                         if body.keys() - allowed:
                             raise ValueError("Unexpected field")
@@ -1431,7 +1431,7 @@ def create_server(
                         allowed = {
                             "profile_id", "modal_app", "modal_environment", "kaggle_owner",
                             "written_approval", "data_approval", "media_hosts", "expires_at",
-                            "max_seconds",
+                            "max_seconds", "provider_permitted",
                         }
                         if body.keys() - allowed:
                             raise ValueError("Unexpected field")
@@ -1448,7 +1448,7 @@ def create_server(
                         allowed = {
                             "profile_id", "modal_app", "modal_environment", "kaggle_owner",
                             "written_approval", "data_approval", "media_hosts", "expires_at",
-                            "max_seconds",
+                            "max_seconds", "provider_permitted",
                         }
                         if body.keys() - allowed:
                             raise ValueError("Unexpected field")

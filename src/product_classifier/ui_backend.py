@@ -448,7 +448,7 @@ class C05ProductionEngineAdapter:
 
     def connection_status(self):
         from .modal_connection import ConnectionError
-        from .modal_onboarding import has_credentials_file
+        from .modal_onboarding import has_credentials_file, profile_approval_summary
 
         try:
             loaded = self.profiles.profiles()
@@ -458,6 +458,8 @@ class C05ProductionEngineAdapter:
                 pub["has_credentials"] = has_credentials_file(self.profiles.directory, profile.id)
                 pub["media_hosts"] = list(profile.config.media_hosts)
                 pub["max_seconds"] = int(profile.config.max_seconds)
+                pub["kaggle_owner"] = profile.config.kaggle_owner
+                pub["approval"] = profile_approval_summary(profile)
                 pub["last_inspection"] = self._inspections.get(profile.id)
                 profiles.append(pub)
             error = None
@@ -525,6 +527,7 @@ class C05ProductionEngineAdapter:
             if existing is None:
                 raise ConnectionError("UNKNOWN_PROFILE")
             cfg = existing.config
+            permitted = bool(payload.get("provider_permitted", cfg.provider_permitted))
             try:
                 new_scope = build_profile_scope(
                     modal_app=payload.get("modal_app", cfg.modal_app),
@@ -534,8 +537,11 @@ class C05ProductionEngineAdapter:
                     data_approval=payload.get("data_approval", cfg.data_approval),
                     media_hosts=payload.get("media_hosts", cfg.media_hosts),
                     max_seconds=payload.get("max_seconds", cfg.max_seconds),
-                    provider_permitted=True,
+                    provider_permitted=permitted,
+                    require_approval=permitted,
                 )
+            except ConnectionError:
+                raise
             except Exception as exc:
                 raise ConnectionError("INVALID_PROFILE_CONFIG") from exc
             expires_at = str(payload.get("expires_at") or "").strip() or existing.expires_at.isoformat()

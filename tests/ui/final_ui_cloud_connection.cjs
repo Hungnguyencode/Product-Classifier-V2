@@ -211,7 +211,7 @@ test('Task 3: Cloud Connection states, active-job lock, and cross-workspace Resu
   assert.equal(get('modalConnectBtn').disabled, true);
 });
 
-test('Modal Onboarding UI: browser auth sends no secrets, separates account verified vs AI ready, and gates delete/setup', async () => {
+test('Modal Onboarding UI: browser auth sends no secrets or fake approvals, separates infra vs AI auth, and gates delete/setup', async () => {
   const {
     state, requests, get, renderCloudConnection, renderCloudOnboardingPanels,
     handleOnboardingBrowserAuthStart, handleModalInspectProfile, handleWorkspaceSetupStart,
@@ -221,7 +221,7 @@ test('Modal Onboarding UI: browser auth sends no secrets, separates account veri
     supported: true,
     state: 'DISCONNECTED',
     profiles: [
-      { profile_id: 'company-new', expected_workspace: 'company-ws', app: 'pc-co', environment: 'main', expires_at: '2099-01-01T00:00:00+00:00', has_credentials: true },
+      { profile_id: 'company-new', expected_workspace: 'company-ws', app: 'pc-co', environment: 'main', expires_at: '2099-01-01T00:00:00+00:00', has_credentials: true, approval: { approved_for_ai: true, has_placeholder_approval: false } },
     ],
     profile_id: null,
     binding: null,
@@ -232,15 +232,16 @@ test('Modal Onboarding UI: browser auth sends no secrets, separates account veri
   get('modalProfileSelect').value = 'company-new';
   renderCloudConnection();
 
-  // 1. Browser auth request contains ONLY non-secret profile metadata (zero token/password fields)
+  // 1. Browser auth request contains ONLY non-secret metadata and ZERO fabricated approvals
   get('onbModalApp').value = 'pc-co';
   get('onbModalEnv').value = 'main';
-  get('onbMediaHosts').value = 'cdn.company.com';
   const authPromise = handleOnboardingBrowserAuthStart();
   const req = requests[0];
   assert.equal(req.url, '/api/modal/onboarding/auth/start');
   const sentBody = JSON.parse(req.options.body);
   assert.equal(sentBody.modal_app, 'pc-co');
+  assert.equal('written_approval' in sentBody, false);
+  assert.equal('data_approval' in sentBody, false);
   assert.equal('token_id' in sentBody, false);
   assert.equal('token_secret' in sentBody, false);
   assert.equal('password' in sentBody, false);
@@ -249,7 +250,7 @@ test('Modal Onboarding UI: browser auth sends no secrets, separates account veri
   assert.match(get('onbAuthFlowBox').innerHTML, /https:\/\/modal\.com\/token-flow\/f1/);
   assert.match(get('onbAuthFlowBox').innerHTML, /XY-99/);
 
-  // 2. Read-only inspection separates authenticated account from unready AI infrastructure and shows disclosures
+  // 2. Read-only inspection with INFRASTRUCTURE_PRESENT must NOT claim AI is already verified/ready
   const inspPromise = handleModalInspectProfile('company-new');
   requests[1].respond({
     profile_id: 'company-new',
@@ -257,29 +258,45 @@ test('Modal Onboarding UI: browser auth sends no secrets, separates account veri
     actual_workspace: 'company-ws',
     account_verified: true,
     workspace_matches: true,
-    environment: { target: 'main', exists: true, available: ['main'] },
-    deployment: { app: 'pc-co', exists: false, run_gpu_ready: false, scope_fn_ready: false },
-    storage: { jobs_volume: false, models_volume: false, attempts_dict: false, all_ready: false },
-    model_cache: { status: 'missing_volume', present_count: 0, expected_count: 4 },
-    scope_secret: { name: 'pc-co-scope', exists: false },
-    readiness_state: 'NEEDS_DEPLOY',
+    approval_ready: true,
+    has_placeholder_approval: false,
+    infrastructure_ready: true,
+    scope_verified: false,
     ready_for_ai: false,
-    disclosures: {
-      deploy_step: { title: 'Bước 1', estimated_cost: '~$0.02-$0.08 CPU', isolation_note: 'Không sao chép dữ liệu cá nhân' },
-      cache_step: { title: 'Bước 2', estimated_cost: '~$0.05-$0.12 GPU T4' },
-    },
+    environment: { target: 'main', exists: true, available: ['main'] },
+    deployment: { app: 'pc-co', exists: true, deployment_version: 4, run_gpu_ready: true, scope_fn_ready: true },
+    storage: { jobs_volume: true, models_volume: true, attempts_dict: true, all_ready: true },
+    model_cache: { status: 'ready', present_count: 4, expected_count: 4 },
+    scope_secret: { name: 'pc-co-scope', exists: true, scope_verified: false },
+    readiness_state: 'INFRASTRUCTURE_PRESENT',
   });
-  // loadModalConnection fires in finally; answer it
   setTimeout(() => {
     if (requests[2]) requests[2].respond({ state: 'DISCONNECTED', profiles: state.modalConnection.profiles, profile_id: null, binding: null, error: null });
   }, 0);
   await inspPromise;
-  const inspHtml = get('modalInspectionBox').innerHTML;
-  assert.match(inspHtml, /Đã xác thực tài khoản — Chưa triển khai AI/);
-  assert.match(inspHtml, /Đã xác minh: company-ws/);
-  assert.match(inspHtml, /Không sao chép dữ liệu cá nhân/);
+  const infraHtml = get('modalInspectionBox').innerHTML;
+  assert.match(infraHtml, /Hạ tầng đã có — Chưa xác minh scope/);
+  assert.match(infraHtml, /Tồn tại \(chưa xác minh quyền AI\)/);
+  assert.doesNotMatch(infraHtml, /Đã sẵn sàng kết nối &amp; chạy AI/);
 
-  // 3. Setup refuses to POST without admin checkbox AND exact workspace confirmation
+  // 3. New workspace NEEDS_DEPLOY shows single primary 'Thiết lập AI' button and gates setup behind confirmation
+  state.modalOnboarding.inspection = {
+    profile_id: 'company-new',
+    expected_workspace: 'company-ws',
+    actual_workspace: 'company-ws',
+    account_verified: true,
+    workspace_matches: true,
+    approval_ready: true,
+    readiness_state: 'NEEDS_DEPLOY',
+    environment: { target: 'main', exists: true },
+    deployment: { app: 'pc-co', exists: false, run_gpu_ready: false, scope_fn_ready: false },
+    storage: { all_ready: false },
+    model_cache: { status: 'empty', present_count: 0 },
+    scope_secret: { name: 'pc-co-scope', exists: false },
+  };
+  state.modalOnboarding.setupOpen = false;
+  renderCloudOnboardingPanels();
+  assert.match(get('modalInspectionBox').innerHTML, /Thiết lập AI/);
   const countBefore = requests.length;
   get('setupAckCheckbox').checked = false;
   get('setupConfirmWorkspaceInput').value = 'company-ws';

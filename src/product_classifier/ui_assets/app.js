@@ -80,7 +80,8 @@
     PREFLIGHT_FAILED: "Khởi tạo bộ nhớ đệm 4 mô hình (preflight GPU T4) thất bại hoặc bị từ chối. Kiểm tra hạn mức GPU và nhật ký Modal.",
     SETUP_BUSY: "Đang có một tiến trình thiết lập hạ tầng khác đang chạy. Vui lòng chờ hoàn tất.",
     AUTH_CANCELLED: "Đã hủy phiên đăng nhập Modal qua trình duyệt.",
-    BROWSER_AUTH_FAILED: "Đăng nhập Modal qua trình duyệt không thành công. Bạn có thể thử lại hoặc dùng Cửa sổ nhập chứng thực cục bộ."
+    BROWSER_AUTH_FAILED: "Đăng nhập Modal qua trình duyệt không thành công. Thử lại hoặc dùng cửa sổ chứng thực cục bộ.",
+    APPROVAL_REQUIRED: "Hồ sơ chưa có phê duyệt quản trị thực tế hoặc đang chứa mã phê duyệt mặc định. Mở 'Cấu hình quản trị' để nhập mã phê duyệt và tên miền HTTPS được phép."
   };
 
   const FIELD_META = [
@@ -174,6 +175,8 @@
     },
     modalOnboarding: {
       addOpen: false,
+      adminCfgOpen: false,
+      setupOpen: false,
       deleteOpen: false,
       inspecting: false,
       authFlow: null,
@@ -616,21 +619,74 @@
 
   // --- Modal Account Onboarding & First-Time Workspace Setup ---
   function readOnboardingFormPayload() {
-    const hostsRaw = ($("onbMediaHosts") ? $("onbMediaHosts").value : "raw.githubusercontent.com") || "";
-    const hosts = hostsRaw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    // Linking an account requires ZERO compute/data approvals — never fabricate defaults.
     const body = {
-      modal_app: ($("onbModalApp") ? $("onbModalApp").value : "pc-c05-v2").trim(),
-      modal_environment: ($("onbModalEnv") ? $("onbModalEnv").value : "main").trim() || "main",
-      media_hosts: hosts.length ? hosts : ["raw.githubusercontent.com"],
-      kaggle_owner: ($("onbOwner") ? $("onbOwner").value : "company-ops").trim() || "company-ops",
-      written_approval: ($("onbWrittenApproval") ? $("onbWrittenApproval").value : "ADMIN-ONBOARDED").trim() || "ADMIN-ONBOARDED",
-      data_approval: ($("onbDataApproval") ? $("onbDataApproval").value : "ADMIN-DATA-APPROVED").trim() || "ADMIN-DATA-APPROVED"
+      modal_app: ($("onbModalApp") ? $("onbModalApp").value : "pc-c05-v2").trim() || "pc-c05-v2",
+      modal_environment: ($("onbModalEnv") ? $("onbModalEnv").value : "main").trim() || "main"
     };
     const pid = ($("onbProfileId") ? $("onbProfileId").value : "").trim().toLowerCase();
     if (pid) body.profile_id = pid;
-    const exp = ($("onbExpiresAt") ? $("onbExpiresAt").value : "").trim();
-    if (exp) body.expires_at = exp;
     return body;
+  }
+
+  function populateAdminScopeForm(profileId) {
+    const prof = (state.modalConnection.profiles || []).find((p) => p.profile_id === profileId);
+    if (!prof) return;
+    if ($("admScopeProfileLabel")) $("admScopeProfileLabel").textContent = `${prof.profile_id} (${prof.expected_workspace})`;
+    if ($("admModalApp")) $("admModalApp").value = prof.app || "pc-c05-v2";
+    if ($("admModalEnv")) $("admModalEnv").value = prof.environment || "main";
+    if ($("admMediaHosts")) $("admMediaHosts").value = Array.isArray(prof.media_hosts) ? prof.media_hosts.join(", ") : "";
+    if ($("admOwner")) $("admOwner").value = prof.kaggle_owner || "company-ops";
+    if ($("admWrittenApproval")) $("admWrittenApproval").value = "";
+    if ($("admDataApproval")) $("admDataApproval").value = "";
+    if ($("admExpiresAt")) $("admExpiresAt").value = prof.expires_at || "";
+    if ($("admMaxSeconds")) $("admMaxSeconds").value = String(prof.max_seconds || 120);
+    if ($("admProviderPermitted")) $("admProviderPermitted").checked = Boolean(prof.approval && prof.approval.approved_for_ai);
+    const warn = $("admPlaceholderWarn");
+    if (warn) warn.classList.toggle("hidden", !(prof.approval && prof.approval.has_placeholder_approval));
+  }
+
+  async function handleAdminScopeSave() {
+    const sel = $("modalProfileSelect");
+    const profileId = sel ? sel.value : "";
+    if (!profileId) return;
+    const errBox = $("modalConnErrorBox");
+    if (errBox) errBox.innerHTML = "";
+    const hostsRaw = ($("admMediaHosts") ? $("admMediaHosts").value : "") || "";
+    const hosts = hostsRaw.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const permitted = Boolean($("admProviderPermitted") && $("admProviderPermitted").checked);
+    const payload = {
+      profile_id: profileId,
+      modal_app: ($("admModalApp") ? $("admModalApp").value : "").trim().toLowerCase(),
+      modal_environment: ($("admModalEnv") ? $("admModalEnv").value : "").trim() || "main",
+      media_hosts: hosts,
+      kaggle_owner: ($("admOwner") ? $("admOwner").value : "").trim() || "company-ops",
+      written_approval: ($("admWrittenApproval") ? $("admWrittenApproval").value : "").trim(),
+      data_approval: ($("admDataApproval") ? $("admDataApproval").value : "").trim(),
+      expires_at: ($("admExpiresAt") ? $("admExpiresAt").value : "").trim(),
+      max_seconds: Number(($("admMaxSeconds") ? $("admMaxSeconds").value : 120) || 120),
+      provider_permitted: permitted
+    };
+    try {
+      const resp = await fetch("/api/modal/onboarding/profile/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        const msg = formatModalError(data.error);
+        if (errBox) errBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
+        showToast(msg, "fail");
+        return;
+      }
+      state.modalOnboarding.adminCfgOpen = false;
+      state.modalOnboarding.inspection = null;
+      showToast(`Đã lưu phạm vi quản trị cho hồ sơ '${profileId}'.`, "");
+      await loadModalConnection();
+    } catch (_) {
+      showToast("Không thể lưu cấu hình quản trị.", "fail");
+    }
   }
 
   function stopAuthFlowPolling() {
@@ -767,12 +823,14 @@
         return;
       }
       state.modalOnboarding.inspection = data;
-      const readyMsg = data.ready_for_ai
-        ? `Workspace '${data.actual_workspace}' đã sẵn sàng kết nối và chạy AI.`
-        : data.account_verified
-          ? `Đã xác thực workspace '${data.actual_workspace}', nhưng hạ tầng AI chưa đầy đủ (${data.readiness_state}).`
-          : `Chưa xác thực được tài khoản Modal (${data.readiness_state}).`;
-      showToast(readyMsg, data.ready_for_ai ? "" : "warn");
+      const readyMsg = data.readiness_state === "INFRASTRUCTURE_PRESENT"
+        ? `Workspace '${data.actual_workspace}' đã có hạ tầng. Nhấn Kết nối để xác minh scope máy chủ.`
+        : data.readiness_state === "APPROVAL_REQUIRED"
+          ? `Đã xác thực '${data.actual_workspace}', cần cấu hình phê duyệt quản trị trước khi bật AI.`
+          : data.account_verified
+            ? `Đã xác thực '${data.actual_workspace}' — hạ tầng AI chưa sẵn sàng (${data.readiness_state}).`
+            : `Chưa xác thực được tài khoản Modal (${data.readiness_state}).`;
+      showToast(readyMsg, data.readiness_state === "INFRASTRUCTURE_PRESENT" ? "" : "warn");
     } catch (_) {
       showToast("Không thể kiểm tra hạ tầng workspace trên máy chủ cục bộ.", "fail");
     } finally {
@@ -2420,13 +2478,15 @@
 
     const addBtn = $("modalToggleAddBtn");
     const inspectBtn = $("modalInspectBtn");
+    const adminCfgBtn = $("modalToggleAdminCfgBtn");
     const delBtn = $("modalToggleDeleteBtn");
     const nativeBtn = $("onbOpenNativeCredBtn");
     if (addBtn) addBtn.disabled = busy || lockedByJob;
     if (inspectBtn) {
       inspectBtn.disabled = busy || state.modalOnboarding.inspecting || profiles.length === 0;
-      inspectBtn.textContent = state.modalOnboarding.inspecting ? "Đang kiểm tra..." : "Kiểm tra hạ tầng Workspace";
+      inspectBtn.textContent = state.modalOnboarding.inspecting ? "Đang kiểm tra..." : "Kiểm tra workspace";
     }
+    if (adminCfgBtn) adminCfgBtn.disabled = busy || lockedByJob || isConnected || profiles.length === 0;
     if (delBtn) delBtn.disabled = busy || lockedByJob || profiles.length === 0;
     if (nativeBtn) {
       nativeBtn.disabled = busy || lockedByJob || !mc.native_credential_supported;
@@ -2442,6 +2502,7 @@
     const mc = state.modalConnection;
     const onb = state.modalOnboarding;
     const addPanel = $("modalAddAccountPanel");
+    const adminCfgPanel = $("modalAdminScopePanel");
     const delPanel = $("modalDeleteConfirmBox");
     const authBox = $("onbAuthFlowBox");
     const inspBox = $("modalInspectionBox");
@@ -2450,12 +2511,13 @@
     const selectedId = sel ? sel.value : "";
 
     if (addPanel) addPanel.classList.toggle("hidden", !onb.addOpen || mc.supported !== true);
+    if (adminCfgPanel) adminCfgPanel.classList.toggle("hidden", !onb.adminCfgOpen || !selectedId || mc.supported !== true);
     if (delPanel) {
       const showDel = onb.deleteOpen && Boolean(selectedId) && mc.supported === true;
       delPanel.classList.toggle("hidden", !showDel);
       if (showDel) {
         const sum = $("modalDeleteSummary");
-        if (sum) sum.innerHTML = `Bạn chuẩn bị xóa hồ sơ cục bộ <code class="mono">${escapeHtml(selectedId)}</code> và tệp chứng thực tương ứng trên máy tính này.`;
+        if (sum) sum.innerHTML = `Xóa hồ sơ cục bộ <code class="mono">${escapeHtml(selectedId)}</code> và tệp chứng thực trên máy này.`;
         const inp = $("modalDeleteConfirmInput");
         const btn = $("modalDeleteConfirmBtn");
         if (btn && inp) btn.disabled = inp.value.trim() !== selectedId;
@@ -2474,17 +2536,15 @@
             <div class="banner banner-warn">
               <div class="banner-lead">
                 <div>
-                  <strong>Đang chờ xác thực trên trình duyệt Modal...</strong><br/>
-                  ${flow.web_url ? `Mở liên kết chính thức của Modal để đăng nhập và cấp quyền workspace: <a href="${escapeHtml(flow.web_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="margin-left:6px;">Mở trang đăng nhập Modal</a>` : "Đang tạo phiên xác thực với Modal..."}
-                  ${flow.code ? `<div style="margin-top:6px;">Mã xác nhận phiên: <strong class="mono">${escapeHtml(flow.code)}</strong></div>` : ""}
-                  <div style="margin-top:8px;">
-                    <button type="button" class="btn btn-ghost btn-sm" data-cancel-auth="1">Hủy đăng nhập</button>
-                  </div>
+                  <strong>Đang chờ đăng nhập trên Modal...</strong>
+                  ${flow.web_url ? `<a href="${escapeHtml(flow.web_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="margin-left:8px;">Mở trang Modal</a>` : ""}
+                  ${flow.code ? `<span style="margin-left:8px;">Mã: <strong class="mono">${escapeHtml(flow.code)}</strong></span>` : ""}
+                  <button type="button" class="btn btn-ghost btn-sm" style="margin-left:8px;" data-cancel-auth="1">Hủy</button>
                 </div>
               </div>
             </div>`;
         } else if (flow.state === "COMPLETED") {
-          authBox.innerHTML = `<div class="banner banner-per"><div class="banner-lead"><div><strong>Xác thực tài khoản thành công:</strong> Workspace <strong class="mono">${escapeHtml(flow.workspace || "")}</strong> đã được lưu vào hồ sơ <code class="mono">${escapeHtml(flow.profile_id || "")}</code>.</div></div></div>`;
+          authBox.innerHTML = `<div class="banner banner-per"><div class="banner-lead"><div>Đã liên kết tài khoản <strong class="mono">${escapeHtml(flow.workspace || "")}</strong> (<code class="mono">${escapeHtml(flow.profile_id || "")}</code>).</div></div></div>`;
         } else {
           authBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(flow.error || "BROWSER_AUTH_FAILED"))}</div></div></div>`;
         }
@@ -2502,13 +2562,15 @@
         inspBox.innerHTML = "";
       } else {
         inspBox.classList.remove("hidden");
-        const stateLabel = insp.readiness_state === "READY_TO_CONNECT"
-          ? { cls: "badge-per", text: "Đã sẵn sàng kết nối & chạy AI" }
-          : insp.readiness_state === "NEEDS_MODEL_CACHE"
-            ? { cls: "badge-warn", text: "Đã triển khai — Chưa có bộ nhớ đệm 4 mô hình" }
-            : insp.readiness_state === "NEEDS_DEPLOY"
-              ? { cls: "badge-warn", text: "Đã xác thực tài khoản — Chưa triển khai AI" }
-              : { cls: "badge-fail", text: `Chưa sẵn sàng (${insp.readiness_state})` };
+        const stateLabel = insp.readiness_state === "INFRASTRUCTURE_PRESENT"
+          ? { cls: "badge-teal", text: "Hạ tầng đã có — Chưa xác minh scope" }
+          : insp.readiness_state === "APPROVAL_REQUIRED"
+            ? { cls: "badge-warn", text: "Đã xác thực — Cần phê duyệt quản trị" }
+            : insp.readiness_state === "NEEDS_MODEL_CACHE"
+              ? { cls: "badge-warn", text: "Đã triển khai — Chưa có 4 mô hình AI" }
+              : insp.readiness_state === "NEEDS_DEPLOY"
+                ? { cls: "badge-warn", text: "Đã xác thực — Chưa thiết lập AI" }
+                : { cls: "badge-fail", text: `Chưa sẵn sàng (${insp.readiness_state})` };
         const checkBadge = (ok, yesText, noText) =>
           `<span class="badge ${ok ? "badge-per" : "badge-warn"}">${escapeHtml(ok ? yesText : noText)}</span>`;
         const mcInfo = insp.model_cache || {};
@@ -2516,77 +2578,79 @@
         const stor = insp.storage || {};
         const env = insp.environment || {};
         const sec = insp.scope_secret || {};
-        const disc = insp.disclosures || {};
-        const depDisc = disc.deploy_step || {};
-        const cacheDisc = disc.cache_step || {};
         const setupJob = onb.setupJob && onb.setupJob.profile_id === insp.profile_id ? onb.setupJob : null;
         const setupRunning = Boolean(setupJob && ["STARTING", "RUNNING"].includes(setupJob.state));
+        const needsApproval = insp.account_verified && insp.workspace_matches && insp.readiness_state === "APPROVAL_REQUIRED";
         const needsSetup = insp.account_verified && insp.workspace_matches && ["NEEDS_DEPLOY", "NEEDS_MODEL_CACHE"].includes(insp.readiness_state);
         const canRunCache = dep.exists && dep.run_gpu_ready && sec.exists;
 
-        let setupHtml = "";
-        if (needsSetup) {
-          setupHtml = `
-            <div class="onboarding-setup-box" id="modalAdminSetupPanel">
-              <strong style="font-size:0.86rem;display:block;margin-bottom:6px;">Thiết lập AI lần đầu dành cho Quản trị viên (Chỉ chạy khi xác nhận rõ)</strong>
-              <p style="margin:0 0 8px;font-size:0.8rem;color:var(--text-secondary);">
-                Liên kết tài khoản không tự triển khai hay gọi GPU. Nếu workspace <strong class="mono">${escapeHtml(insp.expected_workspace)}</strong> chưa có hạ tầng AI, quản trị viên có thể thực hiện từng bước bên dưới:
-              </p>
-              <div style="font-size:0.79rem;color:var(--text-secondary);margin-bottom:8px;">
-                <div><strong>${escapeHtml(depDisc.title || "Bước 1: Tạo Secret & Triển khai App")}</strong></div>
-                <div>• Chi phí dự kiến: ${escapeHtml(depDisc.estimated_cost || "")}</div>
-                <div>• Cô lập dữ liệu: ${escapeHtml(depDisc.isolation_note || "")}</div>
-                <div style="margin-top:6px;"><strong>${escapeHtml(cacheDisc.title || "Bước 2: Khởi tạo bộ nhớ đệm 4 mô hình")}</strong></div>
-                <div>• Chi phí dự kiến: ${escapeHtml(cacheDisc.estimated_cost || "")}</div>
+        let actionHtml = "";
+        if (needsApproval) {
+          actionHtml = `
+            <div class="banner banner-warn" style="margin-top:8px;">
+              <div class="banner-lead">
+                <div>${insp.has_placeholder_approval ? "Hồ sơ đang chứa mã phê duyệt mặc định từ bản cũ." : "Tài khoản đã xác thực nhưng chưa có phê duyệt chạy AI."} Mở <strong>Cấu hình quản trị</strong> để nhập mã phê duyệt thực tế và tên miền HTTPS.</div>
               </div>
-              <label style="display:flex;gap:8px;align-items:flex-start;font-size:0.8rem;margin-bottom:8px;cursor:pointer;">
-                <input id="setupAckCheckbox" type="checkbox" ${setupRunning ? "disabled" : ""} />
-                <span>Tôi là quản trị viên, đã xem rõ quyền yêu cầu, chi phí dự kiến và xác nhận thiết lập trên đúng workspace <strong class="mono">${escapeHtml(insp.expected_workspace)}</strong>.</span>
-              </label>
-              <div class="onboarding-confirm-row" style="margin-bottom:8px;">
-                <input id="setupConfirmWorkspaceInput" type="text" class="input mono" placeholder="Nhập chính xác tên workspace: ${escapeHtml(insp.expected_workspace)}" ${setupRunning ? "disabled" : ""} />
-                <button id="setupDeployBtn" type="button" class="btn btn-primary btn-sm" data-setup-action="deploy_app_and_scope" ${setupRunning ? "disabled" : ""}>Bước 1: Tạo Secret &amp; Triển khai AI</button>
-                <button id="setupCacheBtn" type="button" class="btn btn-secondary btn-sm" data-setup-action="bootstrap_model_cache" ${setupRunning || !canRunCache ? "disabled" : ""}>Bước 2: Khởi tạo Cache 4 mô hình (GPU T4)</button>
-              </div>
-              <div id="setupJobStatusBox">${setupJob ? renderSetupJobStatusHtml(setupJob) : ""}</div>
+              <button type="button" class="btn btn-primary btn-sm" data-open-admin-cfg="1">Cấu hình quản trị</button>
             </div>`;
+        } else if (needsSetup) {
+          const expanded = Boolean(onb.setupOpen || setupJob);
+          actionHtml = `
+            <div style="margin-top:10px;">
+              <button id="setupPrimaryBtn" type="button" class="btn btn-primary btn-sm" data-toggle-setup="1">${expanded ? "Ẩn thiết lập AI" : "Thiết lập AI"}</button>
+              ${expanded ? `
+                <div class="onboarding-setup-box" id="modalAdminSetupPanel">
+                  <div style="font-size:0.81rem;color:var(--text-secondary);margin-bottom:8px;">
+                    <strong>Bước 1 · Triển khai ứng dụng &amp; scope:</strong> dựng image CPU (ước tính ~$0.02–$0.08, không gọi GPU).<br/>
+                    <strong>Bước 2 · Chuẩn bị 4 mô hình AI:</strong> 1 lượt GPU T4 (~$0.05–$0.12, lưu ~10–12 GB vào workspace <span class="mono">${escapeHtml(insp.expected_workspace)}</span>).
+                  </div>
+                  <label style="display:flex;gap:8px;align-items:flex-start;font-size:0.8rem;margin-bottom:8px;cursor:pointer;">
+                    <input id="setupAckCheckbox" type="checkbox" ${setupRunning ? "disabled" : ""} />
+                    <span>Quản trị viên xác nhận quyền, chi phí dự kiến và đúng workspace <strong class="mono">${escapeHtml(insp.expected_workspace)}</strong>.</span>
+                  </label>
+                  <div class="onboarding-confirm-row" style="margin-bottom:8px;">
+                    <input id="setupConfirmWorkspaceInput" type="text" class="input mono" placeholder="Nhập tên workspace: ${escapeHtml(insp.expected_workspace)}" ${setupRunning ? "disabled" : ""} />
+                    <button id="setupDeployBtn" type="button" class="btn btn-primary btn-sm" data-setup-action="deploy_app_and_scope" ${setupRunning ? "disabled" : ""}>Bước 1: Triển khai</button>
+                    <button id="setupCacheBtn" type="button" class="btn btn-secondary btn-sm" data-setup-action="bootstrap_model_cache" ${setupRunning || !canRunCache ? "disabled" : ""}>Bước 2: Chuẩn bị 4 mô hình (GPU)</button>
+                  </div>
+                  <div id="setupJobStatusBox">${setupJob ? renderSetupJobStatusHtml(setupJob) : ""}</div>
+                </div>` : ""}
+            </div>`;
+        } else if (insp.readiness_state === "INFRASTRUCTURE_PRESENT") {
+          actionHtml = `<div style="margin-top:8px;font-size:0.81rem;color:var(--text-secondary);">Hạ tầng đã đầy đủ. Nhấn <strong>Kết nối</strong> phía trên để xác minh quyền chạy AI thực tế từ máy chủ Modal.</div>`;
         } else if (setupJob) {
-          setupHtml = `<div id="setupJobStatusBox" style="margin-top:10px;">${renderSetupJobStatusHtml(setupJob)}</div>`;
+          actionHtml = `<div id="setupJobStatusBox" style="margin-top:8px;">${renderSetupJobStatusHtml(setupJob)}</div>`;
         }
 
         inspBox.innerHTML = `
           <div class="onboarding-panel" style="margin-top:0;">
             <div class="onboarding-panel-header">
-              <strong>Trạng thái xác thực &amp; hạ tầng Workspace (${escapeHtml(insp.profile_id)})</strong>
+              <strong>Workspace ${escapeHtml(insp.actual_workspace || insp.expected_workspace)} (${escapeHtml(insp.profile_id)})</strong>
               <span class="badge ${stateLabel.cls}">${escapeHtml(stateLabel.text)}</span>
             </div>
             <div class="onboarding-checklist">
               <div class="onboarding-check-item">
-                <span>1. Xác thực tài khoản Modal</span>
-                ${checkBadge(insp.account_verified && insp.workspace_matches, `Đã xác minh: ${insp.actual_workspace || ""}`, insp.account_verified ? `Sai workspace (${insp.actual_workspace})` : "Chưa xác thực")}
+                <span>1. Xác thực tài khoản</span>
+                ${checkBadge(insp.account_verified && insp.workspace_matches, `Khớp: ${insp.actual_workspace || ""}`, "Chưa xác thực")}
               </div>
               <div class="onboarding-check-item">
-                <span>2. Môi trường (${escapeHtml(env.target || "main")})</span>
-                ${checkBadge(Boolean(env.exists), "Có sẵn", `Chưa có (${(env.available || []).join(", ") || "Starter dùng main"})`)}
+                <span>2. Phê duyệt quản trị</span>
+                ${checkBadge(Boolean(insp.approval_ready), "Hợp lệ cục bộ", insp.has_placeholder_approval ? "Mã mặc định (bị chặn)" : "Chưa cấp phép")}
               </div>
               <div class="onboarding-check-item">
-                <span>3. Ứng dụng AI (${escapeHtml(dep.app || "")})</span>
-                ${checkBadge(Boolean(dep.exists && dep.run_gpu_ready && dep.scope_fn_ready), `Đã triển khai (v${dep.deployment_version || "?"})`, "Chưa triển khai")}
+                <span>3. Ứng dụng &amp; môi trường</span>
+                ${checkBadge(Boolean(env.exists && dep.exists && dep.run_gpu_ready && dep.scope_fn_ready), `${dep.app} v${dep.deployment_version || "?"} (${env.target})`, `Chưa triển khai (${env.target || "main"})`)}
               </div>
               <div class="onboarding-check-item">
-                <span>4. Lưu trữ (Jobs / Models / Dict)</span>
-                ${checkBadge(Boolean(stor.all_ready), "Đủ 3/3", `${[stor.jobs_volume, stor.models_volume, stor.attempts_dict].filter(Boolean).length}/3`)}
+                <span>4. Lưu trữ &amp; 4 mô hình AI</span>
+                ${checkBadge(Boolean(stor.all_ready && mcInfo.status === "ready"), "Đủ 3/3 lưu trữ · 4/4 mô hình", `${mcInfo.present_count || 0}/4 mô hình`)}
               </div>
               <div class="onboarding-check-item">
-                <span>5. Bộ nhớ đệm 4 mô hình AI</span>
-                ${checkBadge(mcInfo.status === "ready", "Đủ 4/4 mô hình", `${mcInfo.present_count || 0}/${mcInfo.expected_count || 4} (${mcInfo.status || "trống"})`)}
-              </div>
-              <div class="onboarding-check-item">
-                <span>6. Secret phạm vi (${escapeHtml(sec.name || "")})</span>
-                ${checkBadge(Boolean(sec.exists), "Đã tồn tại", "Chưa tạo")}
+                <span>5. Secret phạm vi (${escapeHtml(sec.name || "")})</span>
+                <span class="badge ${sec.exists ? "badge-teal" : "badge-warn"}">${sec.exists ? "Tồn tại (chưa xác minh quyền AI)" : "Chưa tạo"}</span>
               </div>
             </div>
-            ${setupHtml}
+            ${actionHtml}
           </div>`;
       }
     }
@@ -2598,15 +2662,15 @@
       } else {
         const rows = profiles.map((p) => {
           const isActive = mc.state === "CONNECTED" && mc.profile_id === p.profile_id;
-          const insp = p.last_inspection;
+          const appr = p.approval || {};
           const statusBadge = isActive
-            ? `<span class="badge badge-per">Đang kết nối</span>`
-            : insp && insp.ready_for_ai
-              ? `<span class="badge badge-teal">Sẵn sàng kết nối</span>`
-              : insp && insp.account_verified
-                ? `<span class="badge badge-warn">Đã xác thực · Cần thiết lập AI</span>`
-                : p.has_credentials === false
-                  ? `<span class="badge badge-fail">Thiếu chứng thực</span>`
+            ? `<span class="badge badge-per">Đã kết nối · AI sẵn sàng</span>`
+            : p.has_credentials === false
+              ? `<span class="badge badge-fail">Thiếu chứng thực</span>`
+              : appr.has_placeholder_approval
+                ? `<span class="badge badge-warn">Cần phê duyệt thật</span>`
+                : appr.approved_for_ai === false
+                  ? `<span class="badge badge-warn">Đã liên kết · Chưa bật AI</span>`
                   : `<span class="badge">Chưa kết nối</span>`;
           return `
             <tr>
@@ -2618,10 +2682,10 @@
             </tr>`;
         }).join("");
         listBox.innerHTML = `
-          <div style="font-size:0.8rem;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Danh sách hồ sơ Modal cục bộ (${profiles.length})</div>
+          <div style="font-size:0.8rem;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Hồ sơ cục bộ (${profiles.length})</div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Hồ sơ</th><th>Workspace</th><th>Ứng dụng / Môi trường</th><th>Hạn phê duyệt</th><th>Trạng thái</th></tr></thead>
+              <thead><tr><th>Hồ sơ</th><th>Workspace</th><th>Ứng dụng / Môi trường</th><th>Hạn hiệu lực</th><th>Trạng thái</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>`;
@@ -2631,12 +2695,15 @@
 
   function renderSetupJobStatusHtml(job) {
     if (job.state === "RUNNING" || job.state === "STARTING") {
-      return `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Đang thực thi ${escapeHtml(job.action)}</strong> trên workspace <span class="mono">${escapeHtml(job.workspace)}</span>... Vui lòng không đóng ứng dụng cho đến khi hoàn tất.</div></div></div>`;
+      return `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Đang chạy ${escapeHtml(job.action)}</strong> trên <span class="mono">${escapeHtml(job.workspace)}</span>... Vui lòng giữ ứng dụng mở.</div></div></div>`;
     }
     if (job.state === "COMPLETED") {
-      return `<div class="banner banner-per"><div class="banner-lead"><div><strong>Hoàn tất ${escapeHtml(job.action)}</strong> trên workspace <span class="mono">${escapeHtml(job.workspace)}</span>. Kiểm tra bảng trạng thái phía trên rồi nhấn Kết nối.</div></div></div>`;
+      return `<div class="banner banner-per"><div class="banner-lead"><div><strong>Hoàn tất ${escapeHtml(job.action)}</strong> trên <span class="mono">${escapeHtml(job.workspace)}</span>.</div></div></div>`;
     }
-    return `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(job.error || "DEPLOY_FAILED"))}</div></div></div>`;
+    const diag = job.error_stage || job.error_type
+      ? ` (bước: ${job.error_stage || "—"}, loại: ${job.error_type || "—"})`
+      : "";
+    return `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(job.error || "DEPLOY_FAILED"))}${escapeHtml(diag)}</div></div></div>`;
   }
 
   function renderSettings() {
@@ -2769,22 +2836,45 @@
     if ($("modalDisconnectBtn")) $("modalDisconnectBtn").addEventListener("click", handleModalDisconnect);
     if ($("modalProfileSelect")) $("modalProfileSelect").addEventListener("change", () => {
       state.modalOnboarding.deleteOpen = false;
+      state.modalOnboarding.adminCfgOpen = false;
+      state.modalOnboarding.setupOpen = false;
       renderCloudOnboardingPanels();
     });
     if ($("modalToggleAddBtn")) $("modalToggleAddBtn").addEventListener("click", () => {
       state.modalOnboarding.addOpen = !state.modalOnboarding.addOpen;
-      if (state.modalOnboarding.addOpen) state.modalOnboarding.deleteOpen = false;
+      if (state.modalOnboarding.addOpen) {
+        state.modalOnboarding.deleteOpen = false;
+        state.modalOnboarding.adminCfgOpen = false;
+      }
       renderCloudOnboardingPanels();
     });
     if ($("modalCloseAddBtn")) $("modalCloseAddBtn").addEventListener("click", () => {
       state.modalOnboarding.addOpen = false;
       renderCloudOnboardingPanels();
     });
+    if ($("modalToggleAdminCfgBtn")) $("modalToggleAdminCfgBtn").addEventListener("click", () => {
+      state.modalOnboarding.adminCfgOpen = !state.modalOnboarding.adminCfgOpen;
+      if (state.modalOnboarding.adminCfgOpen) {
+        state.modalOnboarding.addOpen = false;
+        state.modalOnboarding.deleteOpen = false;
+        const sel = $("modalProfileSelect");
+        if (sel && sel.value) populateAdminScopeForm(sel.value);
+      }
+      renderCloudOnboardingPanels();
+    });
+    if ($("modalCloseAdminCfgBtn")) $("modalCloseAdminCfgBtn").addEventListener("click", () => {
+      state.modalOnboarding.adminCfgOpen = false;
+      renderCloudOnboardingPanels();
+    });
+    if ($("admSaveScopeBtn")) $("admSaveScopeBtn").addEventListener("click", handleAdminScopeSave);
     if ($("modalInspectBtn")) $("modalInspectBtn").addEventListener("click", () => handleModalInspectProfile());
     if ($("modalRefreshConnBtn")) $("modalRefreshConnBtn").addEventListener("click", () => loadModalConnection());
     if ($("modalToggleDeleteBtn")) $("modalToggleDeleteBtn").addEventListener("click", () => {
       state.modalOnboarding.deleteOpen = !state.modalOnboarding.deleteOpen;
-      if (state.modalOnboarding.deleteOpen) state.modalOnboarding.addOpen = false;
+      if (state.modalOnboarding.deleteOpen) {
+        state.modalOnboarding.addOpen = false;
+        state.modalOnboarding.adminCfgOpen = false;
+      }
       const inp = $("modalDeleteConfirmInput");
       if (inp) inp.value = "";
       renderCloudOnboardingPanels();
@@ -2818,6 +2908,22 @@
       const cancelAuthBtn = ev.target.closest("[data-cancel-auth]");
       if (cancelAuthBtn) {
         handleOnboardingBrowserAuthCancel();
+        return;
+      }
+      const toggleSetupBtn = ev.target.closest("[data-toggle-setup]");
+      if (toggleSetupBtn) {
+        state.modalOnboarding.setupOpen = !state.modalOnboarding.setupOpen;
+        renderCloudOnboardingPanels();
+        return;
+      }
+      const openAdmBtn = ev.target.closest("[data-open-admin-cfg]");
+      if (openAdmBtn) {
+        state.modalOnboarding.adminCfgOpen = true;
+        state.modalOnboarding.addOpen = false;
+        state.modalOnboarding.deleteOpen = false;
+        const sel = $("modalProfileSelect");
+        if (sel && sel.value) populateAdminScopeForm(sel.value);
+        renderCloudOnboardingPanels();
         return;
       }
       const setupBtn = ev.target.closest("[data-setup-action]");

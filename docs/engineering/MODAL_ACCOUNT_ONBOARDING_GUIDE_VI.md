@@ -22,46 +22,39 @@ Tài liệu này dành cho PO hướng dẫn trực tiếp Leader / quản trị
 
 ---
 
-## Bước 2 — Thêm tài khoản Modal mới
+## Bước 2 — Thêm tài khoản Modal mới (1 chạm, không cần phê duyệt compute trước)
 
 1. Trên thanh điều hướng bên trái, chọn **Cài đặt & Kết nối** (phím tắt `Alt + 7`).
-2. Trong thẻ **Kết nối Cloud (Quản lý tài khoản Modal)**, nhấn nút **+ Thêm tài khoản Modal**.
-3. Điền thông tin phạm vi làm việc (không có bất kỳ ô mật khẩu hay token nào trên trình duyệt):
-   - **Tên hồ sơ**: để trống để tự lấy theo tên workspace thực, hoặc đặt tên gợi nhớ (ví dụ `company-pilot`, chỉ gồm chữ thường, số, dấu `-`).
-   - **Tên ứng dụng AI trên Modal**: ví dụ `pc-company-v2`.
-   - **Môi trường Modal**:
-     - Gói **Modal Starter**: dùng mặc định `main` (Modal Starter không hỗ trợ tạo environment tùy chỉnh mới).
-     - Gói **Team / Enterprise**: có thể dùng `main` hoặc tên environment riêng do IT tạo (ví dụ `pilot`).
-   - **Tên miền HTTPS ảnh được phép**: liệt kê các tên miền chứa ảnh sản phẩm công ty, phân tách bằng dấu phẩy (ví dụ `cdn.company.com, images.company.com`).
-   - **Mã đơn vị vận hành / Mã phê duyệt hạ tầng / Mã phê duyệt dữ liệu / Hạn hiệu lực**: điền theo phê duyệt nội bộ (để trống Hạn hiệu lực sẽ tự đặt +90 ngày theo múi giờ máy).
-4. Chọn **1 trong 2 phương thức xác thực an toàn**:
+2. Trong thẻ **Tài khoản Modal & Kết nối AI**, nhấn nút **+ Thêm tài khoản**.
+3. Chọn **1 trong 2 phương thức xác thực an toàn** (không có bất kỳ ô mật khẩu hay token nào trên trình duyệt; không yêu cầu điền mã phê duyệt compute hay danh sách tên miền ngay lúc liên kết tài khoản):
    - **Cách A — Đăng nhập Modal qua trình duyệt (Khuyến nghị)**:
-     1. Nhấn **Đăng nhập Modal qua trình duyệt (Khuyến nghị)**.
+     1. Nhấn **Đăng nhập Modal qua trình duyệt**.
      2. Ứng dụng tạo phiên xác thực chính thức (`TokenFlow`) với Modal và mở trang `https://modal.com/...` (hoặc hiển thị nút **Mở trang đăng nhập Modal** kèm mã xác nhận phiên).
      3. Đăng nhập tài khoản Modal công ty trên chính trang web chính thức của Modal (hỗ trợ Google / GitHub / SSO / MFA) và chọn đúng **workspace công ty** để cấp quyền.
-     4. Khi hoàn tất trên trang Modal, máy chủ cục bộ của ứng dụng tự nhận chứng thực qua kênh gRPC trực tiếp của Modal, lưu tệp chứng thực cục bộ với quyền chỉ tài khoản Windows hiện tại (`icacls`), **không đưa token qua trình duyệt**, rồi tự động chuyển sang Bước 3.
-   - **Cách B — Nhập chứng thực cục bộ / tệp IT qua Cửa sổ bảo mật Windows (Fallback)**:
+     4. Khi hoàn tất trên trang Modal, máy chủ cục bộ của ứng dụng tự nhận chứng thực qua kênh gRPC trực tiếp của Modal, lưu tệp chứng thực cục bộ với quyền chỉ tài khoản Windows hiện tại (`icacls`), **không đưa token qua trình duyệt**, và đặt mặc định `provider_permitted=false` (chỉ xác thực danh tính & kiểm tra chỉ đọc).
+   - **Cách B — Nhập token / tệp IT qua Cửa sổ bảo mật Windows (Fallback)**:
      - Dùng khi IT cấp sẵn Service User API Token (`ak-...` / `as-...`), tệp JSON chứng thực của IT, hoặc mạng nội bộ chặn phiên đăng nhập trình duyệt.
-     - Nhấn **Nhập chứng thực cục bộ / tệp IT (Cửa sổ bảo mật)** trên trình duyệt (hoặc nút **Chứng thực Modal** ngay trên cửa sổ Windows **Product Classifier V2**).
+     - Nhấn **Nhập token / tệp IT (Windows)** trên trình duyệt (hoặc nút **Chứng thực Modal** ngay trên cửa sổ Windows **Product Classifier V2**).
      - Cửa sổ bảo mật native của Windows mở ra (tách hoàn toàn khỏi trình duyệt): dán `Token ID` + `Token Secret` (ẩn ký tự) hoặc nhấn **Nhập tệp JSON do IT cấp...** → nhấn **Xác minh & Lưu hồ sơ**.
 
 ---
 
-## Bước 3 — Xác minh Workspace & Kiểm tra hạ tầng (Chỉ đọc)
+## Bước 3 — Xác minh Workspace, Cấu hình quản trị & Kiểm tra hạ tầng (Chỉ đọc)
 
-Ngay sau khi thêm tài khoản (hoặc bất kỳ lúc nào nhấn **Kiểm tra hạ tầng Workspace**), ứng dụng thực hiện kiểm tra **chỉ đọc** (không deploy, không gọi GPU, chi phí `$0.00`) và tách rõ hai trạng thái:
+Ngay sau khi thêm tài khoản (hoặc bất kỳ lúc nào nhấn **Kiểm tra**), ứng dụng thực hiện kiểm tra **chỉ đọc** (không deploy, không gọi GPU, chi phí `\$0.00`) và tách rõ **3 mức trạng thái độc lập**:
 
-1. **Đã xác thực tài khoản Modal (`workspace` thực khớp máy chủ)** — chứng thực hợp lệ trên đúng workspace đích.
-2. **Trạng thái sẵn sàng chạy AI** qua 6 hạng mục:
-   - **Workspace xác minh** (từ `TokenInfoGet` trên máy chủ Modal)
-   - **Môi trường (`environment`)** hiện có trên workspace
-   - **Ứng dụng AI (`<app>`)** gồm `run_gpu` và `check_connection_scope`
-   - **Lưu trữ (`<app>-jobs`, `<app>-models`, `<app>-attempts`)**
-   - **Bộ nhớ đệm 4 mô hình AI** trong `<app>-models` (`Qwen3.5-4B`, `CLIP`, `YuNet`, `RapidOCR`)
-   - **Secret phạm vi (`<app>-scope`)**
+1. **Đã xác thực tài khoản (`workspace` thực khớp máy chủ)** — chứng thực hợp lệ trên đúng workspace đích.
+2. **Hạ tầng có mặt (`INFRASTRUCTURE_PRESENT`)** — ứng dụng AI, lưu trữ, Secret phạm vi và 4/4 mô hình đã hiện diện trên workspace (kiểm tra chỉ đọc, **chưa xác minh quyền mở phạm vi chạy AI**).
+3. **Đã kết nối & xác minh quyền AI (`CONNECTED`)** — chỉ đạt được sau khi quản trị viên nhập phê duyệt thật, bật cho phép chạy AI và nhấn **Kết nối** để máy chủ Modal xác minh trực tiếp Secret phạm vi (`check_connection_scope`).
 
-- Nếu cả 6 hạng mục đều xanh (**Đã sẵn sàng kết nối & chạy AI**) → bỏ qua Bước 4, đi thẳng sang **Bước 5**.
-- Nếu workspace mới chưa có hạ tầng (**Đã xác thực tài khoản — Chưa triển khai AI** hoặc **Chưa có bộ nhớ đệm 4 mô hình**) → thực hiện **Bước 4** với quyền quản trị viên.
+### Điền cấu hình quản trị (trước khi Thiết lập AI hoặc Kết nối)
+- Mở mục gấp gọn **Cấu hình quản trị (ứng dụng, allowlist, phê duyệt)** ngay dưới thẻ tài khoản.
+- Không có giá trị phê duyệt mẫu hay giữ chỗ (`ADMIN-ONBOARDED`, `ADMIN-DATA-APPROVED`, `PENDING-*`... đều bị hệ thống tự động chặn).
+- Quản trị viên điền thông tin đã được duyệt thực tế:
+  - **Ứng dụng Modal** (ví dụ `pc-company-v2`) và **Môi trường** (`main` cho gói Modal Starter; hoặc environment do IT tạo trên gói Team/Enterprise).
+  - **Tên miền ảnh HTTPS được phép** (phân tách bằng dấu phẩy).
+  - **Đơn vị sở hữu**, **Mã phê duyệt hạ tầng**, **Mã phê duyệt dữ liệu** và **Hạn hiệu lực** (ISO-8601).
+  - Đánh dấu **Đã có phê duyệt mở phạm vi chạy AI trên workspace này (`provider_permitted`)** rồi nhấn **Lưu cấu hình**.
 
 ---
 
@@ -69,11 +62,11 @@ Ngay sau khi thêm tài khoản (hoặc bất kỳ lúc nào nhấn **Kiểm tra
 
 > **Lưu ý quan trọng trước khi thực hiện**
 > - Quy trình này sử dụng **đúng mã AI hiện có của sản phẩm** (4 mô hình ghim revision/hash, hợp đồng `PER`/`FIX`/`FAILED` và 5 tệp export giữ nguyên).
-> - Không có bước nào chạy tự động. Quản trị viên phải đọc kỹ **Quyền yêu cầu** và **Chi phí dự kiến**, đánh dấu xác nhận và gõ đúng tên workspace đích trước khi kích hoạt từng bước.
+> - Nếu workspace mới chưa có hạ tầng hoặc chưa có bộ nhớ đệm 4 mô hình, nhấn nút **Thiết lập AI** để mở 2 bước thiết lập gọn. Không có bước nào tự chạy, không tự thử lại khi lỗi và không tự gọi GPU.
 
 ### Bước 4.1 — Tạo Secret phạm vi & Triển khai ứng dụng AI (CPU build, không gọi GPU)
 - **Quyền yêu cầu**: tạo/cập nhật Secret `<app>-scope`, tạo Volume/Dict và triển khai App `<app>` trong environment đích.
-- **Chi phí dự kiến**: build container image trên CPU của Modal (~2–5 phút lần đầu, ước tính `~$0.02–$0.08` CPU; thường nằm trong hạn mức miễn phí hàng tháng của Modal Starter). **Không gọi GPU.**
+- **Chi phí dự kiến**: build container image trên CPU của Modal (~2–5 phút lần đầu, ước tính `~\$0.02–\$0.08` CPU; thường nằm trong hạn mức miễn phí hàng tháng của Modal Starter). **Không gọi GPU.**
 - **Thao tác**:
   1. Đánh dấu ô xác nhận quản trị viên.
   2. Gõ chính xác tên workspace đích vào ô xác nhận.
@@ -81,11 +74,11 @@ Ngay sau khi thêm tài khoản (hoặc bất kỳ lúc nào nhấn **Kiểm tra
 
 ### Bước 4.2 — Khởi tạo bộ nhớ đệm 4 mô hình AI (1 lượt GPU T4 duy nhất)
 - **Quyền yêu cầu**: gọi hàm `run_gpu` (khóa chống trùng `preflight-hf04`) và ghi vào Volume `<app>-models`.
-- **Chi phí dự kiến**: chạy 1 lượt **NVIDIA T4** duy nhất (~3–6 phút, ước tính `~$0.05–$0.12`) để tải 4 mô hình đã ghim từ nguồn gốc và kiểm tra checksum, chiếm ~10–12 GB trên Volume `<app>-models`.
+- **Chi phí dự kiến**: chạy 1 lượt **NVIDIA T4** duy nhất (~3–6 phút, ước tính `~\$0.05–\$0.12`) để tải 4 mô hình đã ghim từ nguồn gốc và kiểm tra checksum, chiếm ~10–12 GB trên Volume `<app>-models`.
 - **Thao tác**:
   1. Đánh dấu ô xác nhận và nhập chính xác tên workspace đích.
   2. Nhấn **Bước 2: Khởi tạo Cache 4 mô hình (GPU T4)** và chờ **Hoàn tất**.
-  3. Bảng kiểm tự cập nhật sang **Đã sẵn sàng kết nối & chạy AI** (4/4 mô hình).
+  3. Quay lại nhấn **Kết nối** để xác minh phạm vi chạy AI với máy chủ Modal.
 
 ---
 

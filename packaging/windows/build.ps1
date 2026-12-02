@@ -52,7 +52,7 @@ try {
     & $Python -m PyInstaller --noconfirm --clean --noupx --onedir --windowed --name ProductClassifierV2 `
         --workpath "$stage/work" --distpath "$stage/dist" --specpath $stage --paths "$root/src" `
         --icon $icon --version-file $resource --add-data "${icon}:." --collect-data product_classifier `
-        --collect-data certifi --collect-submodules modal --collect-submodules modal_proto `
+        --collect-data certifi --collect-data modal --collect-submodules modal --collect-submodules modal_proto `
         --collect-submodules aiohttp --copy-metadata modal --hidden-import modal `
         --hidden-import aiohttp.web @dataArgs "$PSScriptRoot/desktop.py"
     if ($LASTEXITCODE) { throw 'PyInstaller failed' }
@@ -61,11 +61,14 @@ try {
 }
 $payload = "$stage/dist/ProductClassifierV2"
 
-# Verify bundled UI assets, zero leaked private files, and frozen runtime self-check.
+# Verify bundled UI assets, Modal SDK builder data files, zero leaked private files, and frozen runtime self-check.
 foreach ($asset in @('index.html', 'styles.css', 'app.js')) {
     if (!(Test-Path -LiteralPath "$payload/_internal/product_classifier/ui_assets/$asset")) {
         throw "Missing bundled UI asset: $asset"
     }
+}
+if (!(Test-Path -LiteralPath "$payload/_internal/modal/builder/base-images.json")) {
+    throw 'Missing bundled Modal SDK data file: modal/builder/base-images.json'
 }
 $forbidden = Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
     $isPublicCa = $_.FullName -like "*\_internal\certifi\cacert.pem"

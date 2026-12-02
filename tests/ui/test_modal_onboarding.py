@@ -130,8 +130,21 @@ def _make_fake_sdk(
     return sdk, state, dep_lookup
 
 
+def _approved_scope(app="pc-company-v2", env="main"):
+    return mo.build_profile_scope(
+        modal_app=app,
+        modal_environment=env,
+        kaggle_owner="company-ops",
+        written_approval="APR-2026-001",
+        data_approval="DATA-2026-001",
+        media_hosts=(HOST,),
+        provider_permitted=True,
+        require_approval=True,
+    )
+
+
 def test_read_only_inspection_distinguishes_account_verified_from_ai_ready(tmp_path):
-    scope = mo.build_profile_scope(modal_app="pc-company-v2", modal_environment="main", media_hosts=(HOST,))
+    scope = _approved_scope()
     profile = mo.save_profile_entry(
         tmp_path,
         profile_id="company-new",
@@ -154,6 +167,7 @@ def test_read_only_inspection_distinguishes_account_verified_from_ai_ready(tmp_p
     assert insp["workspace_matches"] is True
     assert insp["readiness_state"] == "NEEDS_DEPLOY"
     assert insp["ready_for_ai"] is False
+    assert insp["scope_verified"] is False
     assert set(insp["missing_components"]) == {"deployment", "storage", "scope_secret", "model_cache"}
     assert not st["secret_calls"] and not st["spawn_calls"]
     assert all(c.closed for c in st["clients"])
@@ -179,7 +193,8 @@ def test_read_only_inspection_distinguishes_account_verified_from_ai_ready(tmp_p
     assert insp2["missing_components"] == ["model_cache"]
     assert insp2["model_cache"]["status"] == "empty"
 
-    # Case 3: Fully deployed with all 4 pinned model families cached
+    # Case 3: Fully deployed with all 4 pinned model families & Secret object present
+    # Passive read-only inspection MUST report INFRASTRUCTURE_PRESENT (NEVER ready_for_ai=True / scope_verified=True)
     sdk3, _, dep3 = _make_fake_sdk(
         workspace_map={"ak-co": "company-ws"},
         has_deployment=True,
@@ -195,8 +210,10 @@ def test_read_only_inspection_distinguishes_account_verified_from_ai_ready(tmp_p
         workspace_lookup=lambda c: c.workspace,
         deployment_lookup=dep3,
     )
-    assert insp3["readiness_state"] == "READY_TO_CONNECT"
-    assert insp3["ready_for_ai"] is True
+    assert insp3["readiness_state"] == "INFRASTRUCTURE_PRESENT"
+    assert insp3["infrastructure_ready"] is True
+    assert insp3["scope_verified"] is False
+    assert insp3["ready_for_ai"] is False
     assert insp3["missing_components"] == []
     assert insp3["model_cache"]["present_count"] == 4
 
@@ -214,7 +231,7 @@ def test_read_only_inspection_distinguishes_account_verified_from_ai_ready(tmp_p
     assert insp4["readiness_state"] == "WORKSPACE_MISMATCH"
 
 
-def test_browser_auth_manager_never_exposes_tokens_and_runs_readonly_inspect(tmp_path):
+def test_browser_auth_manager_requires_zero_approvals_and_never_exposes_tokens(tmp_path):
     sdk, st, dep_lookup = _make_fake_sdk(workspace_map={"ak-new": "company-alpha"}, has_deployment=False)
     gate = threading.Event()
 
@@ -233,7 +250,8 @@ def test_browser_auth_manager_never_exposes_tokens_and_runs_readonly_inspect(tmp
             prof, creds, sdk=sdk, workspace_lookup=lambda c: c.workspace, deployment_lookup=dep_lookup
         ),
     )
-    started = mgr.start({"modal_app": "pc-company-v2", "modal_environment": "main", "media_hosts": [HOST]})
+    # Linking an account with EMPTY metadata requires zero approvals or media hosts
+    started = mgr.start({})
     assert started["state"] == "WAITING"
     assert started["web_url"] == "https://modal.com/token-flow/tf-123"
     assert started["code"] == "ABCD-1234"
@@ -251,22 +269,91 @@ def test_browser_auth_manager_never_exposes_tokens_and_runs_readonly_inspect(tmp
     assert snap["state"] == "COMPLETED"
     assert snap["workspace"] == "company-alpha"
     assert snap["profile_id"] == "company-alpha"
-    assert snap["inspection"]["readiness_state"] == "NEEDS_DEPLOY"
+    assert snap["inspection"]["account_verified"] is True
+    assert snap["inspection"]["readiness_state"] == "APPROVAL_REQUIRED"
+    assert snap["inspection"]["approval_ready"] is False
     # Raw credentials MUST NEVER appear in status JSON
     dumped = json.dumps(snap)
     assert "ak-new" not in dumped and "VALID-SECRET" not in dumped
-    # Credentials saved locally and readable by ModalProfiles
-    cred_file = tmp_path / "config" / "modal-credentials" / "company-alpha.json"
-    assert cred_file.is_file()
-    assert mc.ModalProfiles(tmp_path / "config").credentials(
-        mc.ModalProfiles(tmp_path / "config").profiles()["company-alpha"]
-    ) == ("ak-new", "VALID-SECRET")
+    # Saved profile is unapproved (provider_permitted=False, empty approvals)
+    saved_prof = mc.ModalProfiles(tmp_path / "config").profiles()["company-alpha"]
+    assert saved_prof.config.provider_permitted is False
+    assert saved_prof.config.written_approval == "" and saved_prof.config.data_approval == ""
+    assert saved_prof.config.media_hosts == ()
+    assert mc.ModalProfiles(tmp_path / "config").credentials(saved_prof) == ("ak-new", "VALID-SECRET")
     # Zero auto-deploy, zero GPU calls during account linking
     assert not st["secret_calls"] and not st["spawn_calls"]
 
 
-def test_explicit_admin_setup_enforces_confirmation_and_handles_starter_env_error(tmp_path):
-    scope_custom = mo.build_profile_scope(modal_app="pc-co-v2", modal_environment="pilot", media_hosts=(HOST,))
+def test_legacy_rc5_placeholder_approvals_can_inspect_but_cannot_connect_or_deploy(tmp_path, caplog):
+    config_dir = tmp_path / "config"
+    (config_dir / "modal-credentials").mkdir(parents=True)
+    legacy_profiles = {
+        "rc5-legacy": {
+            "workspace": "legacy-ws",
+            "expires_at": "2099-01-01T00:00:00+00:00",
+            "scope": {
+                "provider": "modal",
+                "modal_app": "pc-c05-v2",
+                "modal_environment": "main",
+                "kaggle_owner": "company-ops",
+                "provider_permitted": True,
+                "written_approval": "ADMIN-ONBOARDED",
+                "data_approval": "ADMIN-DATA-APPROVED",
+                "media_hosts": [HOST],
+                "qwen_devices": [0],
+                "max_seconds": 120,
+            },
+        }
+    }
+    (config_dir / "modal-profiles.json").write_text(json.dumps(legacy_profiles), encoding="utf-8")
+    mo.write_credentials_atomic(config_dir, "rc5-legacy", "ak-leg", "VALID-SECRET")
+
+    prof = mc.ModalProfiles(config_dir).profiles()["rc5-legacy"]
+    sdk, _, dep_lookup = _make_fake_sdk(
+        workspace_map={"ak-leg": "legacy-ws"},
+        has_deployment=True,
+        has_storage=True,
+        has_secret=True,
+        cache_hf=[d for _, d in mo.EXPECTED_HF_MODEL_DIRS],
+        cache_helpers=list(mo.EXPECTED_RAPIDOCR_FILES),
+    )
+
+    # Read-only inspection still authenticates account, flags placeholder approval, and blocks AI
+    insp = mo.inspect_workspace(prof, ("ak-leg", "VALID-SECRET"), sdk=sdk, workspace_lookup=lambda c: c.workspace, deployment_lookup=dep_lookup)
+    assert insp["account_verified"] is True
+    assert insp["has_placeholder_approval"] is True
+    assert insp["approval_ready"] is False
+    assert insp["readiness_state"] == "APPROVAL_REQUIRED"
+    assert insp["ready_for_ai"] is False
+
+    # Connect and Deploy MUST both fail closed with APPROVAL_REQUIRED
+    with pytest.raises(mc.ConnectionError, match="APPROVAL_REQUIRED"):
+        mc.connect(prof, ("ak-leg", "VALID-SECRET"), sdk=sdk, workspace_lookup=lambda c: c.workspace, deployment_lookup=dep_lookup)
+    with pytest.raises(mc.ConnectionError, match="APPROVAL_REQUIRED"):
+        mo.deploy_workspace_infrastructure(prof, ("ak-leg", "VALID-SECRET"), sdk=sdk, workspace_lookup=lambda c: c.workspace)
+
+    # Updating with placeholder strings is rejected; real approvals succeed
+    engine = build_managed_modal_engine(tmp_path / "work", config_dir)
+    with pytest.raises(mc.ConnectionError, match="APPROVAL_REQUIRED"):
+        engine.update_profile_settings("rc5-legacy", {
+            "written_approval": "PENDING-APPROVAL",
+            "data_approval": "ADMIN-DATA-APPROVED",
+            "media_hosts": [HOST],
+            "provider_permitted": True,
+        })
+    updated = engine.update_profile_settings("rc5-legacy", {
+        "written_approval": "APR-REAL-2026",
+        "data_approval": "DATA-REAL-2026",
+        "media_hosts": [HOST],
+        "provider_permitted": True,
+    })
+    assert updated["profiles"][0]["approval"]["approved_for_ai"] is True
+    assert updated["profiles"][0]["approval"]["has_placeholder_approval"] is False
+
+
+def test_explicit_admin_setup_enforces_confirmation_logs_sanitized_stage_and_handles_starter_env_error(tmp_path, caplog):
+    scope_custom = _approved_scope(app="pc-co-v2", env="pilot")
     profile_custom = mo.save_profile_entry(
         tmp_path,
         profile_id="co-pilot",
@@ -289,8 +376,8 @@ def test_explicit_admin_setup_enforces_confirmation_and_handles_starter_env_erro
             workspace_lookup=lambda c: c.workspace,
         )
 
-    # On 'main', explicit deploy creates <app>-scope Secret (no tokens!) and deploys app
-    scope_main = mo.build_profile_scope(modal_app="pc-co-v2", modal_environment="main", media_hosts=(HOST,))
+    # On 'main', failing deploy logs sanitized stage & exception type without leaking credentials
+    scope_main = _approved_scope(app="pc-co-v2", env="main")
     profile_main = mo.save_profile_entry(
         tmp_path,
         profile_id="co-main",
@@ -298,6 +385,22 @@ def test_explicit_admin_setup_enforces_confirmation_and_handles_starter_env_erro
         scope=scope_main,
         expires_at="2099-01-01T00:00:00+00:00",
     )
+    sdk_fail, _, _ = _make_fake_sdk(workspace_map={"ak-co": "company-ws"}, envs=["main"])
+    with caplog.at_level("ERROR"):
+        with pytest.raises(mc.ConnectionError, match="DEPLOY_FAILED") as exc_info:
+            mo.deploy_workspace_infrastructure(
+                profile_main,
+                ("ak-co", "VALID-SECRET"),
+                sdk=sdk_fail,
+                workspace_lookup=lambda c: c.workspace,
+                deploy_fn=lambda **kw: (_ for _ in ()).throw(FileNotFoundError("secret-path-not-logged")),
+            )
+    assert exc_info.value.stage == "deploy_app"
+    assert exc_info.value.error_type == "FileNotFoundError"
+    assert "stage=deploy_app" in caplog.text and "error_type=FileNotFoundError" in caplog.text
+    assert "VALID-SECRET" not in caplog.text and "ak-co" not in caplog.text and "secret-path-not-logged" not in caplog.text
+
+    # Successful explicit deploy creates <app>-scope Secret (no tokens!) and deploys app
     sdk_ok, st_ok, dep_ok = _make_fake_sdk(workspace_map={"ak-co": "company-ws"}, envs=["main"])
 
     def fake_deploy(*, app_name, environment_name, client):
@@ -341,7 +444,7 @@ def test_explicit_admin_setup_enforces_confirmation_and_handles_starter_env_erro
 
 def test_http_onboarding_blocks_raw_tokens_enforces_job_locks_and_preserves_history(tmp_path):
     config_dir = tmp_path / "config"
-    scope = mo.build_profile_scope(modal_app="pc-co", modal_environment="main", media_hosts=(HOST,))
+    scope = _approved_scope(app="pc-co", env="main")
     mo.save_profile_entry(
         config_dir,
         profile_id="company-a",

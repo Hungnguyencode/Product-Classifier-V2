@@ -61,12 +61,19 @@ def run_self_check():
     assert set(worker_bundle) == expected and all(worker_bundle.values())
     assert version("modal") == SDK_VERSION and hasattr(modal, "Function")
     import aiohttp.web  # Required by modal.token_flow._TokenFlow for official browser auth.
+    from modal._image import LATEST_IMAGE_BUILDER_VERSION, LOCAL_REQUIREMENTS_DIR, _base_image_config
     from modal.token_flow import _TokenFlow
+    from product_classifier import modal_app_entry
     from product_classifier.modal_app_entry import resolve_package_source_dir
 
     assert hasattr(aiohttp.web, "Application") and hasattr(_TokenFlow, "start")
     src_dir = resolve_package_source_dir()
     assert (src_dir / "modal_worker.py").is_file() and (src_dir / "modal_app_entry.py").is_file()
+    # Verify packaged Modal SDK builder data files (modal/builder/base-images.json) are readable offline.
+    assert (LOCAL_REQUIREMENTS_DIR / "base-images.json").is_file()
+    assert (LOCAL_REQUIREMENTS_DIR / f"{LATEST_IMAGE_BUILDER_VERSION}.txt").is_file()
+    assert _base_image_config("debian", LATEST_IMAGE_BUILDER_VERSION)
+    assert modal_app_entry.image is not None
     assert Path(certifi.where()).is_file()
     assert openpyxl.__version__
     if getattr(sys, "frozen", False):
@@ -112,7 +119,7 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
     ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
 
     raw_hosts = defaults.get("media_hosts")
-    hosts_str = ", ".join(raw_hosts) if isinstance(raw_hosts, (list, tuple)) else str(raw_hosts or "raw.githubusercontent.com")
+    hosts_str = ", ".join(raw_hosts) if isinstance(raw_hosts, (list, tuple)) else str(raw_hosts or "")
 
     vars_map = {
         "profile_id": tk.StringVar(value=str(defaults.get("profile_id") or "")),
@@ -122,10 +129,11 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
         "modal_environment": tk.StringVar(value=str(defaults.get("modal_environment") or "main")),
         "media_hosts": tk.StringVar(value=hosts_str),
         "kaggle_owner": tk.StringVar(value=str(defaults.get("kaggle_owner") or "company-ops")),
-        "written_approval": tk.StringVar(value=str(defaults.get("written_approval") or "ADMIN-ONBOARDED")),
-        "data_approval": tk.StringVar(value=str(defaults.get("data_approval") or "ADMIN-DATA-APPROVED")),
+        "written_approval": tk.StringVar(value=str(defaults.get("written_approval") or "")),
+        "data_approval": tk.StringVar(value=str(defaults.get("data_approval") or "")),
         "expires_at": tk.StringVar(value=str(defaults.get("expires_at") or _default_expires_at(90))),
     }
+    permitted_var = tk.BooleanVar(value=bool(defaults.get("provider_permitted", False)))
     replace_var = tk.BooleanVar(value=False)
     status_var = tk.StringVar(value="")
 
@@ -135,10 +143,10 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
         ("Modal Token Secret (as-...):", "token_secret", True),
         ("Tên ứng dụng AI (modal_app):", "modal_app", False),
         ("Môi trường (environment):", "modal_environment", False),
-        ("Tên miền HTTPS ảnh (phân tách bằng dấu phẩy):", "media_hosts", False),
+        ("Tên miền HTTPS ảnh (tùy chọn khi chỉ liên kết):", "media_hosts", False),
         ("Mã đơn vị vận hành (owner):", "kaggle_owner", False),
-        ("Mã phê duyệt hạ tầng:", "written_approval", False),
-        ("Mã phê duyệt dữ liệu:", "data_approval", False),
+        ("Mã phê duyệt hạ tầng (chỉ nhập mã thật):", "written_approval", False),
+        ("Mã phê duyệt dữ liệu (chỉ nhập mã thật):", "data_approval", False),
         ("Hạn hiệu lực (ISO-8601 có múi giờ):", "expires_at", False),
     ]
     for idx, (label, key, masked) in enumerate(rows, start=2):
@@ -147,11 +155,16 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
         entry.grid(row=idx, column=1, sticky="ew", pady=3)
 
     row_chk = len(rows) + 2
+    ttk.Checkbutton(
+        frame,
+        text="Đã có phê duyệt thực tế cho phép chạy AI (yêu cầu mã phê duyệt & tên miền HTTPS)",
+        variable=permitted_var,
+    ).grid(row=row_chk, column=0, columnspan=2, sticky="w", pady=(6, 2))
     ttk.Checkbutton(frame, text="Ghi đè nếu hồ sơ đã tồn tại", variable=replace_var).grid(
-        row=row_chk, column=0, columnspan=2, sticky="w", pady=(6, 4)
+        row=row_chk + 1, column=0, columnspan=2, sticky="w", pady=(2, 4)
     )
     status_lbl = ttk.Label(frame, textvariable=status_var, wraplength=460)
-    status_lbl.grid(row=row_chk + 1, column=0, columnspan=2, sticky="w", pady=(2, 8))
+    status_lbl.grid(row=row_chk + 2, column=0, columnspan=2, sticky="w", pady=(2, 8))
 
     def import_json_file():
         selected = filedialog.askopenfilename(
@@ -185,7 +198,7 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
             status_var.set("Tệp JSON không đúng định dạng chứng thực IT hợp lệ.")
 
     btn_frame = ttk.Frame(frame)
-    btn_frame.grid(row=row_chk + 2, column=0, columnspan=2, sticky="e", pady=(6, 0))
+    btn_frame.grid(row=row_chk + 3, column=0, columnspan=2, sticky="e", pady=(6, 0))
     import_btn = ttk.Button(btn_frame, text="Nhập tệp JSON do IT cấp...", command=import_json_file)
     import_btn.pack(side="left", padx=(0, 8))
     save_btn = ttk.Button(btn_frame, text="Xác minh & Lưu hồ sơ")
@@ -204,6 +217,7 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
         w_app = vars_map["written_approval"].get().strip()
         d_app = vars_map["data_approval"].get().strip()
         exp = vars_map["expires_at"].get().strip()
+        permitted = bool(permitted_var.get())
         replace = bool(replace_var.get())
 
         if not tid or not tsec:
@@ -217,10 +231,14 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
                 written_approval=w_app,
                 data_approval=d_app,
                 media_hosts=hosts_text,
-                provider_permitted=True,
+                provider_permitted=permitted,
+                require_approval=permitted,
             )
+        except ModalConnectionError as exc:
+            status_var.set(f"Cấu hình phê duyệt chưa hợp lệ ({exc.code}). Không dùng chuỗi giữ chỗ.")
+            return
         except Exception:
-            status_var.set("Cấu hình hồ sơ (app, môi trường, tên miền ảnh hoặc phê duyệt) chưa hợp lệ.")
+            status_var.set("Cấu hình hồ sơ (app, môi trường hoặc tên miền ảnh) chưa hợp lệ.")
             return
 
         save_btn.configure(state="disabled")

@@ -56,8 +56,8 @@ if ($Step -eq 'VerifyInstalled') {
     if (!(Test-Path -LiteralPath $marker)) { throw "Missing ownership marker: $marker" }
     if (!(Test-Path -LiteralPath $desktopLnk)) { throw "Missing Desktop shortcut: $desktopLnk" }
     if (!(Test-Path -LiteralPath $startMenuLnk)) { throw "Missing Start Menu shortcut: $startMenuLnk" }
-    & $exe --self-check
-    if ($LASTEXITCODE -ne 0) { throw "Installed executable --self-check failed with code $LASTEXITCODE" }
+    $scProc = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru
+    if ($scProc.ExitCode -ne 0) { throw "Installed executable --self-check failed with code $($scProc.ExitCode)" }
     Write-Host "[PASS] Installed version $($reg.DisplayVersion) at $installLoc"
     Write-Host "[PASS] Desktop & Start Menu shortcuts verified; --self-check exited 0."
     if (Test-Path -LiteralPath $runtimeDir) {

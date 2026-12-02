@@ -15,11 +15,58 @@ from .remote_artifacts import json_bytes, sha256
 
 PROFILE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}\Z")
 OFFICIAL_API = "https://api.modal.com,https://api.modal2.com"
+PLACEHOLDER_APPROVALS = frozenset({
+    "admin-onboarded",
+    "admin-data-approved",
+    "pending-admin-approval",
+    "pending-data-approval",
+    "pending",
+    "tbd",
+    "todo",
+    "none",
+    "n/a",
+    "na",
+    "null",
+    "test",
+    "placeholder",
+    "example",
+    "default",
+    "sample",
+    "temp",
+    "xxx",
+})
+PLACEHOLDER_PREFIXES = ("pending-", "placeholder-", "todo-", "tbd-", "default-")
+
+
+def is_real_approval(value) -> bool:
+    """Return True only when an approval reference is non-empty and not a placeholder."""
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if len(cleaned) < 4:
+        return False
+    low = cleaned.lower()
+    if low in PLACEHOLDER_APPROVALS or any(low.startswith(prefix) for prefix in PLACEHOLDER_PREFIXES):
+        return False
+    return True
+
+
+def is_profile_approved_for_ai(profile) -> bool:
+    """Return True only when profile has real (non-placeholder) admin/data approval and hosts."""
+    cfg = profile.config
+    return (
+        cfg.provider == "modal"
+        and cfg.is_authorized()
+        and is_real_approval(cfg.written_approval)
+        and is_real_approval(cfg.data_approval)
+    )
 
 
 class ConnectionError(RuntimeError):
-    def __init__(self, code):
+    def __init__(self, code, *, stage: str | None = None, error_type: str | None = None):
         self.code = code
+        self.stage = stage
+        self.error_type = error_type
         super().__init__(code)
 
 
@@ -69,8 +116,8 @@ class ModalProfiles:
                     raise ValueError("Invalid profile")
                 config = ProductionConfig(**raw["scope"])
                 expires = datetime.fromisoformat(raw["expires_at"])
-                if config.provider != "modal" or not config.is_authorized() or expires.tzinfo is None:
-                    raise ValueError("Unapproved profile")
+                if config.provider != "modal" or expires.tzinfo is None:
+                    raise ValueError("Invalid modal profile")
                 result[key] = Profile(key, raw["workspace"], expires, config)
             return result
         except (OSError, AttributeError, KeyError, TypeError, ValueError):
@@ -133,6 +180,8 @@ def lookup_deployment(client, app, environment):
 
 
 def connect(profile, credentials, *, sdk=None, workspace_lookup=lookup_workspace, deployment_lookup=lookup_deployment):
+    if not is_profile_approved_for_ai(profile):
+        raise ConnectionError("APPROVAL_REQUIRED")
     if profile.expires_at <= datetime.now(timezone.utc):
         raise ConnectionError("APPROVAL_EXPIRED")
     if sdk is None:
@@ -174,6 +223,8 @@ def connect(profile, credentials, *, sdk=None, workspace_lookup=lookup_workspace
             raise ConnectionError("DEPLOYMENT_UNAVAILABLE") from None
 
         def check():
+            if not is_profile_approved_for_ai(profile):
+                raise ConnectionError("APPROVAL_REQUIRED")
             if profile.expires_at <= datetime.now(timezone.utc):
                 raise ConnectionError("APPROVAL_EXPIRED")
             try:

@@ -341,14 +341,24 @@ def main() -> None:
         assert rc_recover_upgrade == 0 and installed_exe.is_file() and not (install_dir / "app-backup").exists()
         results["upgrade_and_backup_recovery"] = {"upgrade_rc": rc_upgrade, "backup_recovery_rc": rc_recover_upgrade}
 
-        # 11. Uninstall & runtime data preservation
+        # 11. Uninstall (in-place _?=) -> Reinstall into SAME dir -> Normal Uninstall -> Reinstall
         subprocess.run(f'"{uninstall_exe}" /S _?={install_dir}', check=False, timeout=30)
         for _ in range(20):
             if not (install_dir / "app").exists() and not desktop_lnk.exists():
                 break
             time.sleep(0.25)
+        rc_reinstall_after_inplace = subprocess.run(f'"{setup_exe}" /S /D={install_dir}', check=False).returncode
+        assert rc_reinstall_after_inplace == 0 and installed_exe.is_file()
+
+        subprocess.run(f'"{uninstall_exe}" /S', check=False, timeout=30)
+        for _ in range(30):
+            if not install_dir.exists() and not desktop_lnk.exists() and reg_exists() is None:
+                break
+            time.sleep(0.25)
         results["uninstall"] = {
             "app_removed": not (install_dir / "app").exists(),
+            "dir_removed_after_normal_uninstall": not install_dir.exists(),
+            "reinstall_after_inplace_uninstall_ok": rc_reinstall_after_inplace == 0,
             "desktop_shortcut_removed": not desktop_lnk.exists(),
             "startmenu_shortcut_removed": not startmenu_lnk.exists(),
             "registry_removed": reg_exists() is None,

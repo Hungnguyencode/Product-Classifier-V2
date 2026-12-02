@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -35,6 +36,8 @@ from .modal_connection import (
     ModalProfiles,
     Profile,
     close_client,
+    is_profile_approved_for_ai,
+    is_real_approval,
     lookup_deployment,
     lookup_workspace,
     scope_sha,
@@ -42,6 +45,7 @@ from .modal_connection import (
 from .production import ProductionConfig
 
 
+logger = logging.getLogger(__name__)
 PREFLIGHT_KEY = "preflight-hf04"
 EXPECTED_HF_MODEL_DIRS = (
     ("qwen", "models--Qwen--Qwen3.5-4B"),
@@ -147,15 +151,24 @@ def write_credentials_atomic(config_dir: Path, profile_id: str, token_id: str, t
     return cred_path
 
 
-def _parse_media_hosts(raw: Any) -> tuple[str, ...]:
+def _safe_exc_name(exc: BaseException) -> str:
+    kind = type(exc).__name__
+    return kind if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", kind) else "Exception"
+
+
+def _parse_media_hosts(raw: Any, *, allow_empty: bool = False) -> tuple[str, ...]:
+    if raw is None or raw == "" or raw == []:
+        if allow_empty:
+            return ()
+        raise ValueError("At least one approved HTTPS media host is required")
     if isinstance(raw, str):
-        items = [part.strip() for part in re.split(r"[\s,;]+", raw) if part.strip()]
+        items = [part.strip().lower() for part in re.split(r"[\s,;]+", raw) if part.strip()]
     elif isinstance(raw, (list, tuple)):
-        items = [str(part).strip() for part in raw if str(part).strip()]
+        items = [str(part).strip().lower() for part in raw if str(part).strip()]
     else:
         raise ValueError("Invalid media_hosts")
     deduped = tuple(dict.fromkeys(items))
-    if not deduped:
+    if not deduped and not allow_empty:
         raise ValueError("At least one approved HTTPS media host is required")
     return deduped
 
@@ -166,32 +179,68 @@ def _default_expires_at(days: int = 90) -> str:
     return target.isoformat()
 
 
+def profile_approval_summary(profile: Profile) -> dict[str, Any]:
+    """Return safe boolean approval flags without exposing raw approval references."""
+    cfg = profile.config
+    w_raw = (cfg.written_approval or "").strip()
+    d_raw = (cfg.data_approval or "").strip()
+    w_valid = is_real_approval(w_raw)
+    d_valid = is_real_approval(d_raw)
+    has_placeholder = (bool(w_raw) and not w_valid) or (bool(d_raw) and not d_valid)
+    return {
+        "approved_for_ai": is_profile_approved_for_ai(profile),
+        "provider_permitted": cfg.provider_permitted is True,
+        "written_approval_valid": w_valid,
+        "data_approval_valid": d_valid,
+        "has_placeholder_approval": has_placeholder,
+        "media_hosts_configured": bool(cfg.media_hosts),
+    }
+
+
 def build_profile_scope(
     *,
-    modal_app: str,
+    modal_app: str = "pc-c05-v2",
     modal_environment: str = "main",
     kaggle_owner: str = "company-ops",
-    written_approval: str = "PENDING-ADMIN-APPROVAL",
-    data_approval: str = "PENDING-DATA-APPROVAL",
-    media_hosts: Any = ("raw.githubusercontent.com",),
+    written_approval: str = "",
+    data_approval: str = "",
+    media_hosts: Any = (),
     max_seconds: int = 120,
-    provider_permitted: bool = True,
+    provider_permitted: bool = False,
+    require_approval: bool = False,
 ) -> ProductionConfig:
-    hosts = _parse_media_hosts(media_hosts)
+    """Build a Modal ProductionConfig without ever fabricating approval references.
+
+    Account linking leaves ``provider_permitted=False`` and empty approvals/hosts.
+    Enabling AI execution or deploying an authorized scope strictly requires real
+    (non-placeholder) written_approval, data_approval, and approved media_hosts.
+    """
+    w_app = str(written_approval or "").strip()
+    d_app = str(data_approval or "").strip()
+    permitted = bool(provider_permitted)
+    hosts = _parse_media_hosts(media_hosts, allow_empty=not (permitted or require_approval))
+    if permitted or require_approval:
+        if not is_real_approval(w_app) or not is_real_approval(d_app) or not hosts:
+            raise ConnectionError("APPROVAL_REQUIRED")
+    else:
+        # Never allow placeholder approval strings to be saved even when unapproved.
+        if (w_app and not is_real_approval(w_app)) or (d_app and not is_real_approval(d_app)):
+            raise ConnectionError("APPROVAL_REQUIRED")
+
     cfg = ProductionConfig(
-        kaggle_owner=str(kaggle_owner).strip() or "company-ops",
-        written_approval=str(written_approval).strip() or "PENDING-ADMIN-APPROVAL",
-        provider_permitted=bool(provider_permitted),
-        data_approval=str(data_approval).strip() or "PENDING-DATA-APPROVAL",
+        kaggle_owner=str(kaggle_owner or "").strip() or "company-ops",
+        written_approval=w_app,
+        provider_permitted=permitted,
+        data_approval=d_app,
         media_hosts=hosts,
         qwen_devices=(0,),
         max_seconds=int(max_seconds),
         provider="modal",
-        modal_app=str(modal_app).strip(),
-        modal_environment=str(modal_environment).strip() or "main",
+        modal_app=str(modal_app or "pc-c05-v2").strip().lower(),
+        modal_environment=str(modal_environment or "main").strip() or "main",
     )
-    if not cfg.is_authorized():
-        raise ValueError("Profile scope did not pass ProductionConfig authorization checks")
+    if (permitted or require_approval) and not cfg.is_authorized():
+        raise ConnectionError("APPROVAL_REQUIRED")
     return cfg
 
 
@@ -210,7 +259,7 @@ def save_profile_entry(
         parsed_exp = datetime.fromisoformat(expires_at)
     except ValueError as exc:
         raise ConnectionError("INVALID_PROFILE_CONFIG") from exc
-    if parsed_exp.tzinfo is None or scope.provider != "modal" or not scope.is_authorized():
+    if parsed_exp.tzinfo is None or scope.provider != "modal":
         raise ConnectionError("INVALID_PROFILE_CONFIG")
 
     config_root = Path(config_dir)
@@ -409,6 +458,7 @@ def inspect_workspace(
     env_name = cfg.modal_environment
     expired = profile.expires_at <= datetime.now(timezone.utc)
 
+    approval_info = profile_approval_summary(profile)
     result: dict[str, Any] = {
         "profile_id": profile.id,
         "expected_workspace": profile.workspace,
@@ -416,6 +466,9 @@ def inspect_workspace(
         "account_verified": False,
         "workspace_matches": False,
         "approval_expired": expired,
+        "approval": approval_info,
+        "approval_ready": approval_info["approved_for_ai"],
+        "has_placeholder_approval": approval_info["has_placeholder_approval"],
         "environment": {
             "target": env_name,
             "exists": False,
@@ -444,7 +497,10 @@ def inspect_workspace(
         "scope_secret": {
             "name": f"{app_name}-scope",
             "exists": False,
+            "scope_verified": False,
         },
+        "infrastructure_ready": False,
+        "scope_verified": False,
         "readiness_state": "AUTHENTICATION_FAILED",
         "ready_for_ai": False,
         "missing_components": [],
@@ -546,16 +602,21 @@ def inspect_workspace(
         if result["model_cache"]["status"] != "ready":
             missing.append("model_cache")
         result["missing_components"] = missing
+        result["infrastructure_ready"] = len(missing) == 0
+        # Passive read-only inspection NEVER executes check_connection_scope and NEVER asserts ready_for_ai.
+        result["scope_verified"] = False
+        result["ready_for_ai"] = False
 
         if expired:
             result["readiness_state"] = "APPROVAL_EXPIRED"
+        elif not approval_info["approved_for_ai"]:
+            result["readiness_state"] = "APPROVAL_REQUIRED"
         elif any(item in missing for item in ("environment", "deployment", "storage", "scope_secret")):
             result["readiness_state"] = "NEEDS_DEPLOY"
         elif "model_cache" in missing:
             result["readiness_state"] = "NEEDS_MODEL_CACHE"
         else:
-            result["readiness_state"] = "READY_TO_CONNECT"
-            result["ready_for_ai"] = True
+            result["readiness_state"] = "INFRASTRUCTURE_PRESENT"
 
         return result
     finally:
@@ -575,6 +636,8 @@ def deploy_workspace_infrastructure(
     inspect_fn: Callable[..., dict[str, Any]] = inspect_workspace,
 ) -> dict[str, Any]:
     """Explicit admin-confirmed deployment of <app>-scope Secret and Modal App (CPU build only)."""
+    if not is_profile_approved_for_ai(profile):
+        raise ConnectionError("APPROVAL_REQUIRED", stage="approval")
     tid, tsec = _validate_credentials_pair(*credentials)
     sdk = _check_sdk_runtime(sdk)
     cfg = profile.config
@@ -586,11 +649,14 @@ def deploy_workspace_infrastructure(
         try:
             client = sdk.Client.from_credentials(tid, tsec)
             actual_ws = workspace_lookup(client)
-        except Exception:
-            raise ConnectionError("AUTHENTICATION_FAILED") from None
+        except Exception as exc:
+            exc_type = _safe_exc_name(exc)
+            logger.error("Modal setup failed at stage=auth error_type=%s workspace=%s", exc_type, profile.workspace)
+            raise ConnectionError("AUTHENTICATION_FAILED", stage="auth", error_type=exc_type) from None
 
         if actual_ws != profile.workspace:
-            raise ConnectionError("WORKSPACE_MISMATCH")
+            logger.error("Modal setup rejected at stage=auth error_type=WorkspaceMismatch workspace=%s", profile.workspace)
+            raise ConnectionError("WORKSPACE_MISMATCH", stage="auth", error_type="WorkspaceMismatch")
 
         # 1. Ensure environment exists (Starter workspaces only support 'main'; surface clearly)
         envs = _list_environments(sdk, client)
@@ -603,8 +669,15 @@ def deploy_workspace_infrastructure(
                     if env_cls is None:
                         from modal.environments import Environment as env_cls
                     env_cls.objects.create(env_name, client=client)
-            except Exception:
-                raise ConnectionError("ENVIRONMENT_CREATE_UNSUPPORTED") from None
+            except Exception as exc:
+                exc_type = _safe_exc_name(exc)
+                logger.error(
+                    "Modal setup failed at stage=environment error_type=%s workspace=%s env=%s",
+                    exc_type,
+                    profile.workspace,
+                    env_name,
+                )
+                raise ConnectionError("ENVIRONMENT_CREATE_UNSUPPORTED", stage="environment", error_type=exc_type) from None
 
         # 2. Create/update <app>-scope Secret in the target environment (never includes tokens)
         scope_payload = {"C05_MODAL_ADMIN_JSON": json.dumps(asdict(cfg), ensure_ascii=False)}
@@ -625,8 +698,16 @@ def deploy_workspace_infrastructure(
                     environment_name=env_name,
                     client=client,
                 )
-        except Exception:
-            raise ConnectionError("SCOPE_SECRET_SETUP_FAILED") from None
+        except Exception as exc:
+            exc_type = _safe_exc_name(exc)
+            logger.error(
+                "Modal setup failed at stage=scope_secret error_type=%s workspace=%s app=%s env=%s",
+                exc_type,
+                profile.workspace,
+                app_name,
+                env_name,
+            )
+            raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=exc_type) from None
 
         # 3. Deploy the exact packaged modal_app_entry reusing C05 modal_worker (CPU build only)
         try:
@@ -661,8 +742,16 @@ def deploy_workspace_infrastructure(
                             os.environ["PC_MODAL_ENVIRONMENT"] = prev_env
         except ConnectionError:
             raise
-        except Exception:
-            raise ConnectionError("DEPLOY_FAILED") from None
+        except Exception as exc:
+            exc_type = _safe_exc_name(exc)
+            logger.error(
+                "Modal setup failed at stage=deploy_app error_type=%s workspace=%s app=%s env=%s",
+                exc_type,
+                profile.workspace,
+                app_name,
+                env_name,
+            )
+            raise ConnectionError("DEPLOY_FAILED", stage="deploy_app", error_type=exc_type) from None
     finally:
         if client is not None:
             close_client(client)
@@ -689,6 +778,8 @@ def bootstrap_workspace_model_cache(
     timeout_seconds: int = 1000,
 ) -> dict[str, Any]:
     """Explicit admin-confirmed one-time GPU T4 preflight-hf04 model cache bootstrap."""
+    if not is_profile_approved_for_ai(profile):
+        raise ConnectionError("APPROVAL_REQUIRED", stage="approval")
     tid, tsec = _validate_credentials_pair(*credentials)
     sdk = _check_sdk_runtime(sdk)
     cfg = profile.config
@@ -700,10 +791,12 @@ def bootstrap_workspace_model_cache(
         try:
             client = sdk.Client.from_credentials(tid, tsec)
             actual_ws = workspace_lookup(client)
-        except Exception:
-            raise ConnectionError("AUTHENTICATION_FAILED") from None
+        except Exception as exc:
+            exc_type = _safe_exc_name(exc)
+            logger.error("Modal preflight failed at stage=auth error_type=%s workspace=%s", exc_type, profile.workspace)
+            raise ConnectionError("AUTHENTICATION_FAILED", stage="auth", error_type=exc_type) from None
         if actual_ws != profile.workspace:
-            raise ConnectionError("WORKSPACE_MISMATCH")
+            raise ConnectionError("WORKSPACE_MISMATCH", stage="auth", error_type="WorkspaceMismatch")
 
         try:
             fn = sdk.Function.from_name(app_name, FUNCTION, environment_name=env_name, client=client)
@@ -711,15 +804,29 @@ def bootstrap_workspace_model_cache(
             call = fn.spawn(PREFLIGHT_KEY)
             call_id = getattr(call, "object_id", None)
             outcome = call.get(timeout=timeout_seconds)
-        except Exception:
-            raise ConnectionError("PREFLIGHT_FAILED") from None
+        except Exception as exc:
+            exc_type = _safe_exc_name(exc)
+            logger.error(
+                "Modal preflight failed at stage=preflight error_type=%s workspace=%s app=%s env=%s",
+                exc_type,
+                profile.workspace,
+                app_name,
+                env_name,
+            )
+            raise ConnectionError("PREFLIGHT_FAILED", stage="preflight", error_type=exc_type) from None
     finally:
         if client is not None:
             close_client(client)
 
     status_val = outcome.get("status") if isinstance(outcome, dict) else "UNKNOWN"
     if status_val not in ("PASS", "duplicate_blocked"):
-        raise ConnectionError("PREFLIGHT_FAILED")
+        logger.error(
+            "Modal preflight returned non-pass status at stage=preflight workspace=%s app=%s env=%s",
+            profile.workspace,
+            app_name,
+            env_name,
+        )
+        raise ConnectionError("PREFLIGHT_FAILED", stage="preflight", error_type="PreflightStatusError")
 
     inspection = inspect_fn(profile, (tid, tsec), sdk=sdk, workspace_lookup=workspace_lookup)
     return {
@@ -756,18 +863,24 @@ class BrowserAuthManager:
         self._cancel_events: dict[str, threading.Event] = {}
 
     def start(self, request_meta: dict[str, Any]) -> dict[str, Any]:
-        """Validate non-secret profile parameters and launch a background Modal TokenFlow."""
+        """Validate non-secret profile parameters and launch a background Modal TokenFlow.
+
+        Linking an account requires zero compute/data approvals — defaults to
+        ``provider_permitted=False`` and empty approval strings unless explicit
+        real approvals are supplied.
+        """
         desired_profile_id = str(request_meta.get("profile_id") or "").strip().lower()
         if desired_profile_id and not PROFILE_ID.fullmatch(desired_profile_id):
             raise ConnectionError("INVALID_PROFILE_CONFIG")
         modal_app = str(request_meta.get("modal_app") or "pc-c05-v2").strip().lower()
         modal_env = str(request_meta.get("modal_environment") or "main").strip()
         kaggle_owner = str(request_meta.get("kaggle_owner") or "company-ops").strip()
-        written_approval = str(request_meta.get("written_approval") or "ADMIN-ONBOARDED").strip()
-        data_approval = str(request_meta.get("data_approval") or "ADMIN-DATA-APPROVED").strip()
-        media_hosts = request_meta.get("media_hosts") or ["raw.githubusercontent.com"]
+        written_approval = str(request_meta.get("written_approval") or "").strip()
+        data_approval = str(request_meta.get("data_approval") or "").strip()
+        media_hosts = request_meta.get("media_hosts") or ()
         expires_at = str(request_meta.get("expires_at") or "").strip() or _default_expires_at(90)
         max_seconds = int(request_meta.get("max_seconds") or 120)
+        provider_permitted = bool(request_meta.get("provider_permitted", False))
         replace = bool(request_meta.get("replace", False))
 
         # Validate non-secret scope BEFORE opening any network auth flow.
@@ -780,11 +893,14 @@ class BrowserAuthManager:
                 data_approval=data_approval,
                 media_hosts=media_hosts,
                 max_seconds=max_seconds,
-                provider_permitted=True,
+                provider_permitted=provider_permitted,
+                require_approval=provider_permitted,
             )
             parsed_exp = datetime.fromisoformat(expires_at)
             if parsed_exp.tzinfo is None:
                 raise ValueError("expires_at must include timezone offset")
+        except ConnectionError:
+            raise
         except Exception as exc:
             raise ConnectionError("INVALID_PROFILE_CONFIG") from exc
 
@@ -995,6 +1111,8 @@ class WorkspaceSetupManager:
                 "state": "RUNNING",
                 "result": None,
                 "error": None,
+                "error_stage": None,
+                "error_type": None,
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "finished_at": None,
             }
@@ -1013,11 +1131,18 @@ class WorkspaceSetupManager:
                 with self._lock:
                     job["state"] = "FAILED"
                     job["error"] = exc.code
+                    job["error_stage"] = exc.stage
+                    job["error_type"] = exc.error_type
                     job["finished_at"] = datetime.now(timezone.utc).isoformat()
-            except Exception:
+            except Exception as exc:
+                exc_type = _safe_exc_name(exc)
+                stage = "deploy_app" if action == "deploy_app_and_scope" else "preflight"
+                logger.error("Modal setup manager failed at stage=%s error_type=%s workspace=%s", stage, exc_type, profile.workspace)
                 with self._lock:
                     job["state"] = "FAILED"
                     job["error"] = "DEPLOY_FAILED" if action == "deploy_app_and_scope" else "PREFLIGHT_FAILED"
+                    job["error_stage"] = stage
+                    job["error_type"] = exc_type
                     job["finished_at"] = datetime.now(timezone.utc).isoformat()
             finally:
                 with self._lock:

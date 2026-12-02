@@ -103,8 +103,11 @@ Section "Install" SEC_APP
     Rename "$INSTDIR\app-backup" "$INSTDIR\app"
     install_failed:
     RMDir /r "$INSTDIR\app-next"
-    install_refused:
     MessageBox MB_OK|MB_ICONSTOP "Installation failed. Close the application and check disk space and permissions." /SD IDOK
+    SetErrorLevel 1
+    Abort
+    install_refused:
+    MessageBox MB_OK|MB_ICONSTOP "Installation refused: target folder is not empty and does not belong to Product Classifier V2." /SD IDOK
     SetErrorLevel 1
     Abort
     install_done:
@@ -124,7 +127,18 @@ Section "Uninstall"
     RMDir /r "$INSTDIR\app-next"
     RMDir /r "$INSTDIR\app-backup"
     DeleteRegKey HKCU "${ENTRY}"
+    ; Retry Uninstall.exe deletion briefly for normal GUI/AV unlock; NEVER use /REBOOTOK
+    ; (path-based PendingFileRenameOperations could delete a newly reinstalled binary on reboot).
+    StrCpy $0 0
+    retry_del_uninst:
     Delete "$INSTDIR\Uninstall.exe"
+    IfFileExists "$INSTDIR\Uninstall.exe" 0 uninst_deleted
+    IntOp $0 $0 + 1
+    IntCmp $0 6 keep_marker_for_reinstall
+    Sleep 250
+    Goto retry_del_uninst
+    uninst_deleted:
     Delete "$INSTDIR\.pcv2-install"
     RMDir "$INSTDIR"
+    keep_marker_for_reinstall:
 SectionEnd
