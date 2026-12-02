@@ -68,7 +68,7 @@ MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB raw file limit
 MAX_BODY_BYTES = 22 * 1024 * 1024  # ~15 MiB base64 JSON envelope limit
 SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 ALLOWED_UPLOAD_EXTS = frozenset({".csv", ".xlsx"})
-MAX_AUTO_RESUME_ATTEMPTS = 5
+MAX_AUTO_RESUME_ATTEMPTS = 250
 
 EXPORT_KEY_TO_FILENAME = {
     "personalized_csv": "Personalized.csv",
@@ -767,8 +767,7 @@ class LocalUIApp:
         with self._lock:
             self._engine_jobs[managed_id] = managed
 
-        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
-        should_auto_resume = should_auto_resume and self.admin_config.provider != "modal"
+        should_auto_resume = self._resolve_auto_resume(auto_resume)
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, max_rows, should_auto_resume),
@@ -810,8 +809,7 @@ class LocalUIApp:
             managed.finished_at = None
             managed.error_message = None
 
-        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
-        should_auto_resume = should_auto_resume and self.admin_config.provider != "modal"
+        should_auto_resume = self._resolve_auto_resume(auto_resume)
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, None, should_auto_resume),
@@ -868,14 +866,23 @@ class LocalUIApp:
                 managed.active = False
             raise
 
-        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
-        should_auto_resume = should_auto_resume and self.admin_config.provider != "modal"
+        should_auto_resume = self._resolve_auto_resume(auto_resume)
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, max_rows, should_auto_resume),
             daemon=True,
         ).start()
         return managed
+
+    def _resolve_auto_resume(self, auto_resume: bool | None) -> bool:
+        is_managed_modal = (
+            isinstance(self._classification_engine, C05ProductionEngineAdapter)
+            and self._classification_engine.profiles is not None
+        )
+        if is_managed_modal:
+            return True if auto_resume is None else bool(auto_resume)
+        should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
+        return should_auto_resume and self.admin_config.provider != "modal"
 
     def _run_engine_lifecycle(
         self,
@@ -886,6 +893,7 @@ class LocalUIApp:
         assert self._classification_engine is not None
         engine = self._classification_engine
         resumes_done = 0
+        prev_partial_processed: int | None = None
         try:
             while True:
                 snap = engine.status(managed.engine_job_id)
@@ -922,7 +930,15 @@ class LocalUIApp:
                         managed.status_snapshot = snap
                         if exp is not None:
                             managed.export_summary = exp
-                    if auto_resume and resumes_done < MAX_AUTO_RESUME_ATTEMPTS:
+                    cur_proc = snap.get("processed")
+                    made_progress = (
+                        prev_partial_processed is None
+                        or not isinstance(cur_proc, int)
+                        or cur_proc > prev_partial_processed
+                    )
+                    if isinstance(cur_proc, int):
+                        prev_partial_processed = cur_proc
+                    if auto_resume and made_progress and resumes_done < MAX_AUTO_RESUME_ATTEMPTS:
                         resumes_done += 1
                         engine.resume(managed.engine_job_id, max_rows=max_rows)
                         continue
@@ -1204,7 +1220,7 @@ def create_server(
                 summary = app.admin_config.public_summary(engine_available=available)
                 if modal is not None:
                     binding = connection["binding"] or {}
-                    summary.update(provider="modal", production_authorized=available, auto_resume=False,
+                    summary.update(provider="modal", production_authorized=available, auto_resume=True,
                                    modal_configured=available, modal_app=binding.get("app", ""),
                                    modal_environment=binding.get("environment", ""), approval_configured=available,
                                    data_approval_configured=available, provider_permitted=available,

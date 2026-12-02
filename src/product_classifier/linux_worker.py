@@ -36,13 +36,15 @@ def validate_attempt(job, data, admin, *, target=TARGET):
     if (not isinstance(rows, list) or not rows or type(job.get("row_count")) is not int
             or len(rows) != job["row_count"]):
         raise ValueError("Input rows do not match the attempt")
+    auto_fallback = job.get("media_policy") == "auto_https_fallback"
     for row in rows:
         if (not isinstance(row, dict) or row.keys() != set(SOURCE_FIELDS)
                 or any(not isinstance(value, str) for value in row.values())):
             raise ValueError("Expected six validated source fields per row")
-        for item in row["designs"].split("|") + [row["thumbnail"]]:
-            if item.strip():
-                approved_target(item.strip(), admin.media_hosts)
+        if not auto_fallback:
+            for item in row["designs"].split("|") + [row["thumbnail"]]:
+                if item.strip():
+                    approved_target(item.strip(), admin.media_hosts)
     maximum = job["max_rows"]
     if maximum is not None and (type(maximum) is not int or not 1 <= maximum <= len(rows)):
         raise ValueError("Invalid row budget")

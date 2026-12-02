@@ -58,7 +58,7 @@ function createHarness() {
         state, bindEvents, formatTimestampVi, renderDashboard, renderHistory, renderResults,
         renderExportCenter, renderCloudConnection, renderCloudOnboardingPanels, loadModalConnection, handleModalSelect,
         handleModalCheck, handleModalDisconnect, handleOnboardingBrowserAuthStart, handleModalInspectProfile,
-        handleModalDeleteProfile, handleWorkspaceSetupStart, modalResumeCheck, inspectCurrentDraft,
+        handleModalDeleteProfile, openScopeDialog, handleWorkspaceSetupStart, modalResumeCheck, inspectCurrentDraft,
         resetImportDraft, renderProcessing
       };
     })();`,
@@ -214,7 +214,7 @@ test('Task 3: Cloud Connection states, active-job lock, and cross-workspace Resu
 test('Modal Onboarding UI: browser auth sends no secrets or fake approvals, separates infra vs AI auth, and gates delete/setup', async () => {
   const {
     state, requests, get, renderCloudConnection, renderCloudOnboardingPanels,
-    handleOnboardingBrowserAuthStart, handleModalInspectProfile, handleWorkspaceSetupStart,
+    handleOnboardingBrowserAuthStart, handleModalInspectProfile, openScopeDialog, handleWorkspaceSetupStart,
   } = createHarness();
 
   state.modalConnection = {
@@ -275,18 +275,19 @@ test('Modal Onboarding UI: browser auth sends no secrets or fake approvals, sepa
   }, 0);
   await inspPromise;
   const infraHtml = get('modalInspectionBox').innerHTML;
-  assert.match(infraHtml, /Hạ tầng AI đã có/);
-  assert.match(infraHtml, /Bật AI \/ cập nhật nguồn/);
-  assert.doesNotMatch(infraHtml, /Đã xác minh quyền AI/);
+  assert.match(infraHtml, /Đã có hạ tầng AI/);
+  assert.doesNotMatch(infraHtml, /Bật AI \/ cập nhật nguồn/);
+  assert.doesNotMatch(infraHtml, /Đã kết nối/);
 
-  // 3. New workspace NEEDS_DEPLOY shows single primary 'Thiết lập AI' button and gates setup behind confirmation
+  // 3. New workspace NEEDS_DEPLOY shows single primary 'Thiết lập AI' button and gates setup behind confirmation (no host checkboxes)
   state.modalOnboarding.inspection = {
     profile_id: 'company-new',
     expected_workspace: 'company-ws',
     actual_workspace: 'company-ws',
     account_verified: true,
     workspace_matches: true,
-    approval_ready: true,
+    approval_ready: false,
+    infrastructure_ready: false,
     readiness_state: 'NEEDS_DEPLOY',
     environment: { target: 'main', exists: true },
     deployment: { app: 'pc-co', exists: false, run_gpu_ready: false, scope_fn_ready: false },
@@ -297,10 +298,13 @@ test('Modal Onboarding UI: browser auth sends no secrets or fake approvals, sepa
   state.modalOnboarding.setupOpen = false;
   renderCloudOnboardingPanels();
   assert.match(get('modalInspectionBox').innerHTML, /Thiết lập AI/);
+  get('modalScopeDialog').showModal = () => {};
+  get('modalScopeDialog').close = () => {};
+  openScopeDialog();
+  assert.doesNotMatch(get('modalScopeDialogBody').innerHTML, /data-scope-host/);
   const countBefore = requests.length;
   get('setupAckCheckbox').checked = false;
-  get('setupConfirmWorkspaceInput').value = 'company-ws';
-  await handleWorkspaceSetupStart('deploy_app_and_scope');
+  await handleWorkspaceSetupStart();
   assert.equal(requests.length, countBefore);
 
   // 4. Delete confirmation button stays disabled until exact profile_id is typed

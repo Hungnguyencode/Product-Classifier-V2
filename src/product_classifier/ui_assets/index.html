@@ -311,7 +311,6 @@
             </div>
 
             <div id="draftPreviewTable"></div>
-            <p id="draftMediaSources" class="card-subtitle" hidden><span></span> · <button type="button" class="btn btn-ghost btn-sm" data-go="settings">Quản lý nguồn AI</button></p>
 
             <details class="card" style="margin-top:12px;margin-bottom:12px;background:var(--bg-elevated);">
               <summary>Tùy chọn chia đợt xử lý (nâng cao)</summary>
@@ -321,11 +320,11 @@
                   <input id="advMaxRowsInput" type="number" min="1" placeholder="Ví dụ: 50 (để chạy theo từng đợt)" class="input" />
                 </div>
                 <div class="field">
-                  <label for="advAutoResumeSelect">Tự động tiếp tục khi tạm dừng</label>
+                  <label for="advAutoResumeSelect">Tự động tiếp tục giữa các lượt GPU</label>
                   <select id="advAutoResumeSelect" class="select">
-                    <option value="default">Theo cấu hình hệ thống</option>
+                    <option value="default">Tự động chạy đến hết tệp (mặc định)</option>
                     <option value="true">Bật tự động tiếp tục</option>
-                    <option value="false">Tắt (tạm dừng để kiểm tra)</option>
+                    <option value="false">Tạm dừng sau mỗi lượt để kiểm tra</option>
                   </select>
                 </div>
               </div>
@@ -334,7 +333,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding-top:12px;border-top:1px solid var(--border);">
               <div style="min-width:0;flex:1 1 240px;">
                 <div style="font-weight:700;font-size:0.9rem;" id="startConfirmSummary">Sẵn sàng khởi chạy</div>
-                <div style="font-size:0.79rem;color:var(--text-muted);" id="draftStatusHint">Bảng tính, cột đã khớp và khoảng dòng sẽ được cố định cho toàn bộ phiên này.</div>
+                <div style="font-size:0.79rem;color:var(--text-muted);" id="draftStatusHint">Mặc định xử lý toàn bộ tệp. Hệ thống tự nhận diện nguồn ảnh và tự chạy nhiều lượt GPU cho đến khi hoàn tất.</div>
               </div>
               <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 <button id="startBtn" type="button" class="btn btn-secondary btn-lg" disabled>Chạy thử nghiệm (Giả lập)</button>
@@ -543,12 +542,12 @@
             </div>
           </div>
 
-          <!-- Section B: Modal Account & Cloud Connection (Simplified RC.6) -->
+          <!-- Section B: Modal Account & Cloud Connection (Simplified RC.9) -->
           <div class="card" id="cloudConnectionCard">
             <div class="card-header">
               <div>
                 <h2 class="card-title">Tài khoản Modal &amp; Kết nối AI</h2>
-                <p class="card-subtitle">Liên kết tài khoản, kiểm tra workspace và kết nối AI thật</p>
+                <p class="card-subtitle">Đăng nhập tài khoản Modal và kết nối để bắt đầu phân loại bằng AI thật</p>
               </div>
               <span id="modalConnBadge" class="badge badge-warn">Đang kiểm tra...</span>
             </div>
@@ -556,7 +555,7 @@
             <div id="modalConnLockNotice" class="banner banner-warn hidden">
               <div class="banner-lead">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-                <div><strong>Đang khóa đổi/xóa hồ sơ:</strong> Có phiên AI đang chạy hoặc ở trạng thái UNKNOWN. Hãy theo dõi phiên hiện có trước.</div>
+                <div><strong>Đang khóa đổi/xóa tài khoản:</strong> Có phiên AI đang chạy hoặc chờ xác nhận. Hãy mở phiên hiện có trước.</div>
               </div>
             </div>
 
@@ -564,33 +563,32 @@
 
             <div id="modalConnControls" class="cloud-controls">
               <div class="field">
-                <label for="modalProfileSelect">Tài khoản / Hồ sơ Modal</label>
+                <label for="modalProfileSelect">Tài khoản Modal</label>
                 <select id="modalProfileSelect" class="select" aria-label="Chọn hồ sơ Modal"></select>
               </div>
               <div class="cloud-btn-group">
                 <button id="modalConnectBtn" type="button" class="btn btn-primary">Kết nối</button>
-                <button id="modalCheckBtn" type="button" class="btn btn-secondary" disabled>Kiểm tra</button>
                 <button id="modalDisconnectBtn" type="button" class="btn btn-danger" disabled>Ngắt kết nối</button>
               </div>
             </div>
 
             <div id="modalAccountActions" class="onboarding-action-bar">
-              <button id="modalToggleAddBtn" type="button" class="btn btn-primary btn-sm">+ Thêm tài khoản</button>
-              <button id="modalInspectBtn" type="button" class="btn btn-secondary btn-sm" disabled>Kiểm tra workspace</button>
+              <button id="modalToggleAddBtn" type="button" class="btn btn-secondary btn-sm">+ Thêm tài khoản</button>
+              <button id="modalToggleDeleteBtn" type="button" class="btn btn-ghost btn-sm" disabled>Xóa tài khoản</button>
               <button id="modalToggleAdminCfgBtn" type="button" class="btn btn-ghost btn-sm" disabled>Nâng cao</button>
-              <button id="modalToggleDeleteBtn" type="button" class="btn btn-danger btn-sm" disabled>Xóa hồ sơ</button>
+              <button id="modalGoNewBtn" type="button" class="btn btn-primary btn-sm hidden" data-go="new">Mở Phân loại mới</button>
             </div>
 
             <div id="modalConnErrorBox"></div>
 
-            <!-- Add Modal Account Panel: 1-click browser sign-in primary, zero approvals required to link -->
+            <!-- Add Modal Account Panel: 1-click browser sign-in primary -->
             <div id="modalAddAccountPanel" class="onboarding-panel hidden">
               <div class="onboarding-panel-header">
                 <strong>Thêm tài khoản Modal</strong>
                 <button id="modalCloseAddBtn" type="button" class="btn btn-ghost btn-sm">Đóng</button>
               </div>
               <p style="margin:0 0 10px;font-size:0.82rem;color:var(--text-secondary);">
-                Đăng nhập trên trang Modal và chọn workspace của công ty.
+                Nhấn nút bên dưới để đăng nhập trên trang Modal và chọn workspace bạn muốn dùng.
               </p>
               <div class="onboarding-confirm-row" style="margin-bottom:10px;">
                 <button id="onbStartBrowserAuthBtn" type="button" class="btn btn-primary btn-sm">Đăng nhập qua trình duyệt</button>
@@ -613,7 +611,7 @@
               <div id="onbAuthFlowBox" class="hidden" style="margin-top:10px;"></div>
             </div>
 
-            <!-- Admin Scope Configuration Panel (collapsed until needed, zero pre-filled approval strings) -->
+            <!-- Advanced Technical Settings Panel (hidden unless user clicks Nâng cao) -->
             <div id="modalAdminScopePanel" class="onboarding-panel hidden">
               <div class="onboarding-panel-header">
                 <strong>Nâng cao · <span id="admScopeProfileLabel" class="mono">—</span></strong>
@@ -629,23 +627,25 @@
                   <input id="admModalEnv" type="text" class="input mono" placeholder="main" />
                 </div>
                 <div class="field">
-                  <label for="admMaxSeconds">Giới hạn mỗi lượt (giây)</label>
-                  <input id="admMaxSeconds" type="number" min="30" max="300" class="input mono" value="120" />
+                  <label for="admMaxSeconds">Giới hạn mỗi lượt GPU (giây)</label>
+                  <input id="admMaxSeconds" type="number" min="30" max="300" class="input mono" value="300" />
                 </div>
               </div>
               <div class="onboarding-action-bar" style="margin-top:0;">
                 <button id="admSaveScopeBtn" type="button" class="btn btn-primary btn-sm">Lưu đích kết nối</button>
+                <button id="modalCheckBtn" type="button" class="btn btn-secondary btn-sm" disabled>Kiểm tra kết nối</button>
+                <button id="modalInspectBtn" type="button" class="btn btn-secondary btn-sm" disabled>Kiểm tra workspace</button>
               </div>
             </div>
 
             <!-- Inline Delete Local Profile Confirmation Panel -->
             <div id="modalDeleteConfirmBox" class="onboarding-panel onboarding-panel-danger hidden">
               <div class="onboarding-panel-header">
-                <strong>Xác nhận xóa hồ sơ cục bộ</strong>
+                <strong>Xác nhận xóa tài khoản khỏi máy này</strong>
                 <button id="modalCancelDeleteBtn" type="button" class="btn btn-ghost btn-sm">Hủy</button>
               </div>
               <p id="modalDeleteSummary" style="margin:0 0 8px;font-size:0.82rem;color:var(--text-secondary);"></p>
-              <p class="card-subtitle">Lịch sử và tài nguyên Modal vẫn được giữ.</p>
+              <p class="card-subtitle">Lịch sử phân loại trên máy và dữ liệu trên Modal vẫn được giữ nguyên.</p>
               <div class="onboarding-confirm-row">
                 <input id="modalDeleteConfirmInput" type="text" class="input mono" placeholder="Nhập tên hồ sơ để xác nhận xóa" aria-label="Xác nhận tên hồ sơ cần xóa" />
                 <button id="modalDeleteConfirmBtn" type="button" class="btn btn-danger btn-sm" disabled>Xác nhận xóa</button>
@@ -658,14 +658,16 @@
               <div id="modalScopeDialogBody"></div>
               <div class="onboarding-action-bar">
                 <button id="modalScopeCancelBtn" type="button" class="btn btn-secondary">Hủy</button>
-                <button id="modalScopeConfirmBtn" type="button" class="btn btn-primary">Xác nhận</button>
+                <button id="modalScopeConfirmBtn" type="button" class="btn btn-primary">Bắt đầu thiết lập AI</button>
               </div>
             </dialog>
 
-            <div id="modalConnBindingBox" class="cloud-binding-box">
-              <strong style="font-size:0.82rem;color:var(--text-secondary);">Trạng thái kết nối</strong>
-              <dl class="detail-kv" id="modalConnBinding"></dl>
-            </div>
+            <details class="cloud-binding-box" id="modalConnBindingDetails" style="margin-top:12px;">
+              <summary style="font-size:0.82rem;color:var(--text-secondary);cursor:pointer;">Chi tiết kết nối hiện tại</summary>
+              <div id="modalConnBindingBox" style="margin-top:8px;">
+                <dl class="detail-kv" id="modalConnBinding"></dl>
+              </div>
+            </details>
 
             <div id="modalProfilesList" style="margin-top:12px;"></div>
           </div>

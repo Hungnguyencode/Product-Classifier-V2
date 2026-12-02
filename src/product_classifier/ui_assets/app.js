@@ -81,13 +81,13 @@
     SETUP_BUSY: "Đang có một tiến trình thiết lập hạ tầng khác đang chạy. Vui lòng chờ hoàn tất.",
     AUTH_CANCELLED: "Đã hủy phiên đăng nhập Modal qua trình duyệt.",
     BROWSER_AUTH_FAILED: "Đăng nhập Modal qua trình duyệt không thành công. Thử lại hoặc dùng cửa sổ chứng thực cục bộ.",
-    APPROVAL_REQUIRED: "Nhờ quản trị viên bật AI cho workspace này.",
-    WORKSPACE_ADMIN_REQUIRED: "Cần tài khoản Owner hoặc Manager của workspace.",
-    INVALID_SCOPE_SOURCES: "Chọn nguồn HTTPS từ bản xem trước hiện tại.",
-    MULTIPLE_AI_DEPLOYMENTS: "Có nhiều ứng dụng AI. Chọn đích trong Nâng cao.",
-    INCOMPATIBLE_DEPLOYMENT: "Đích đang có ứng dụng không tương thích. Kiểm tra ở Nâng cao.",
-    RESUMABLE_JOB_SCOPE_LOCKED: "Hoàn tất phiên tạm dừng trước khi đổi phạm vi AI.",
-    SETUP_REQUIRED: "Thiết lập AI trước khi bật nguồn.",
+    APPROVAL_REQUIRED: "Tài khoản chưa đủ quyền tự động bật AI. Cần tài khoản Owner hoặc Manager của workspace.",
+    WORKSPACE_ADMIN_REQUIRED: "Cần tài khoản Owner hoặc Manager của workspace trên Modal.",
+    INVALID_SCOPE_SOURCES: "Nguồn ảnh trong tệp không hợp lệ.",
+    MULTIPLE_AI_DEPLOYMENTS: "Workspace có nhiều ứng dụng AI. Chọn đích trong Nâng cao.",
+    INCOMPATIBLE_DEPLOYMENT: "Đích đang có ứng dụng không tương thích. Kiểm tra trong Nâng cao.",
+    RESUMABLE_JOB_SCOPE_LOCKED: "Hoàn tất phiên tạm dừng trước khi đổi tài khoản hoặc thiết lập lại.",
+    SETUP_REQUIRED: "Workspace này chưa có hạ tầng AI. Nhấn Thiết lập AI để cài đặt tự động.",
   };
 
   const FIELD_META = [
@@ -637,7 +637,7 @@
     $("admScopeProfileLabel").textContent = prof.expected_workspace;
     $("admModalApp").value = prof.app;
     $("admModalEnv").value = prof.environment;
-    $("admMaxSeconds").value = String(prof.max_seconds || 120);
+    $("admMaxSeconds").value = String(prof.max_seconds || 300);
   }
 
   function showModalError(message) {
@@ -839,42 +839,22 @@
     }
   }
 
-  function openScopeDialog(action) {
+  function openScopeDialog() {
     const insp = selectedInspection();
     if (!insp?.workspace_matches) return;
-    const draft = state.importDraft.validated;
-    const sources = draft?.media_sources?.hosts || [];
-    const title = action === "setup_ai" ? "Thiết lập AI" : "Bật AI cho nguồn đã chọn";
-    if (action === "enable_scope" && !sources.length) {
-      showModalError("Mở Phân loại mới, nhập tệp và cập nhật xem trước để chọn nguồn HTTPS.");
-      return;
-    }
-    const cost = action === "setup_ai" ? "Có thể phát sinh phí triển khai và một lượt GPU T4 để chuẩn bị model."
-      : "Cập nhật phạm vi trên Modal. Việc phân loại sau đó có thể phát sinh phí GPU.";
-    const hostHtml = sources.map(h => `<label class="onboarding-check-item"><span>${escapeHtml(h.hostname)} · ${escapeHtml(h.references)} tham chiếu</span><input type="checkbox" data-scope-host value="${escapeHtml(h.hostname)}"></label>`).join("");
-    $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">${title}</h2>
-      <p><strong>${escapeHtml(insp.actual_workspace)}</strong> · ${escapeHtml(insp.deployment.app)} / ${escapeHtml(insp.environment.target)}</p>
-      <p>${cost} Hạn tự động 7 ngày.</p>
-      ${hostHtml ? "<p>Nguồn đã chọn sẽ thay thế phạm vi hiện tại.</p>" : ""}
-      <div class="onboarding-checklist">${hostHtml || "Có thể thiết lập trước. AI vẫn khóa cho đến khi duyệt nguồn HTTPS."}</div>
-      ${draft?.media_sources?.blocked_references ? `<p>${escapeHtml(draft.media_sources.blocked_references)} tham chiếu không hợp lệ sẽ bị chặn.</p>` : ""}
-      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận workspace, chi phí và các nguồn đã chọn.</label>`;
-    state.modalOnboarding.confirmation = { action, insp, draft };
+    $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Thiết lập AI cho Modal</h2>
+      <p>Workspace: <strong>${escapeHtml(insp.actual_workspace)}</strong></p>
+      <p>Hệ thống sẽ tự động cài đặt ứng dụng AI và tải bộ 4 mô hình một lần duy nhất (~5–10 phút, ước tính ~$0.07–$0.20 trên Modal). Sau khi hoàn tất, ứng dụng sẽ tự kết nối sẵn sàng.</p>
+      <label><input id="setupAckCheckbox" type="checkbox"> Tôi xác nhận thiết lập AI và chi phí phát sinh trên workspace này.</label>`;
+    state.modalOnboarding.confirmation = { action: "setup_ai", insp };
     $("modalScopeDialog").showModal();
   }
 
   async function handleWorkspaceSetupStart() {
     const confirmation = state.modalOnboarding.confirmation;
-    if (!confirmation || !$('setupAckCheckbox')?.checked || state.modalOnboarding.setupSubmitting) return;
-    const { action, insp, draft } = confirmation;
-    if (state.importDraft.validated !== draft || selectedInspection()?.profile_id !== insp.profile_id) return;
-    const hosts = Array.from($("modalScopeDialog").querySelectorAll("[data-scope-host]:checked"), el => el.value);
-    if (action === "enable_scope" && !hosts.length) {
-      $("setupAckCheckbox").setCustomValidity("Chọn ít nhất một nguồn HTTPS.");
-      $("setupAckCheckbox").reportValidity();
-      $("setupAckCheckbox").setCustomValidity("");
-      return;
-    }
+    if (!confirmation || !$("setupAckCheckbox")?.checked || state.modalOnboarding.setupSubmitting) return;
+    const { insp } = confirmation;
+    if (selectedInspection()?.profile_id !== insp.profile_id) return;
     $("modalScopeDialog").close();
     state.modalOnboarding.setupSubmitting = true;
     showModalError("");
@@ -882,9 +862,9 @@
     try {
       const resp = await fetch("/api/modal/onboarding/setup/start", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-          profile_id: insp.profile_id, action, confirm_workspace: insp.actual_workspace,
+          profile_id: insp.profile_id, action: "setup_ai", confirm_workspace: insp.actual_workspace,
           app: insp.deployment.app, environment: insp.environment.target,
-          upload_job_id: draft?.job_id || null, hosts, acknowledge_cost_and_permissions: true
+          upload_job_id: null, hosts: [], acknowledge_cost_and_permissions: true
         })
       });
       const data = await resp.json();
@@ -894,6 +874,7 @@
         if (job.state === "COMPLETED") {
           state.modalOnboarding.inspection = job.result?.inspection || null;
           await loadModalConnection();
+          await loadAdminConfig();
         }
         renderCloudConnection();
       };
@@ -1500,12 +1481,6 @@
     const sourceRows = (sel && sel.source_data_rows) || [];
 
     $("draftSelectedCountBadge").textContent = `${val.row_count} sản phẩm`;
-    const sourceHint = $("draftMediaSources");
-    if (sourceHint) {
-      const sources = val.media_sources;
-      sourceHint.hidden = !sources;
-      if (sources) sourceHint.querySelector("span").textContent = `${sources.hosts.length} nguồn HTTPS${sources.blocked_references ? ` · ${sources.blocked_references} tham chiếu bị chặn` : ""}`;
-    }
     $("draftPreviewSummary").textContent =
       `Xem trước tối đa 5 dòng đầu · ${formatSelectionRange(sel, val.row_count)}`;
     $("startConfirmSummary").textContent =
@@ -2418,24 +2393,24 @@
     if (isConnected) {
       badge.className = "badge badge-per";
       badge.textContent = "Đã kết nối · Modal";
-      reasonEl.textContent = "Kết nối Modal đã được xác minh ở máy chủ (workspace, deployment và phạm vi phê duyệt). Có thể bắt đầu hoặc tiếp tục phiên AI thật thuộc đúng workspace này.";
-      connectBtn.textContent = busy ? "Đang xử lý..." : "Đổi kết nối";
+      reasonEl.textContent = "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel.";
+      connectBtn.textContent = busy ? "Đang xử lý..." : "Đổi tài khoản";
     } else if (isInvalid) {
       badge.className = "badge badge-fail";
-      badge.textContent = "Không khả dụng / Lỗi xác minh";
-      reasonEl.textContent = `${formatModalError(mc.error)} AI thật đang bị khóa cho đến khi kiểm tra lại thành công hoặc chọn hồ sơ hợp lệ.`;
+      badge.textContent = "Cần kết nối lại";
+      reasonEl.textContent = `${formatModalError(mc.error)} Nhấn Kết nối lại để tiếp tục.`;
       connectBtn.textContent = busy ? "Đang xử lý..." : "Kết nối lại";
     } else {
       badge.className = "badge badge-warn";
       badge.textContent = "Chưa kết nối";
       reasonEl.textContent = profiles.length > 0
-        ? "Chọn tài khoản để kiểm tra và kết nối."
-        : "Thêm tài khoản Modal để dùng AI. Demo vẫn khả dụng.";
+        ? "Chọn tài khoản Modal rồi nhấn Kết nối."
+        : "Nhấn + Thêm tài khoản để đăng nhập Modal. Chế độ thử nghiệm (Demo) vẫn dùng được ngay.";
       connectBtn.textContent = busy ? "Đang xử lý..." : "Kết nối";
     }
 
     if (reconnectOnly && profiles.length > 0) {
-      reasonEl.textContent = "Chọn lại hồ sơ gốc để theo dõi phiên chưa hoàn tất. Máy chủ sẽ xác minh đúng deployment trước khi kết nối.";
+      reasonEl.textContent = "Chọn lại tài khoản gốc rồi nhấn Kết nối để tiếp tục theo dõi phiên đang chạy.";
     }
     sel.disabled = busy || (lockedByJob && !reconnectOnly) || profiles.length === 0;
     const selected = selectedInspection();
@@ -2443,8 +2418,10 @@
     sel.disabled = sel.disabled || setupBusy || state.modalOnboarding.inspecting;
     connectBtn.classList.toggle("hidden", Boolean(selected && !selected.infrastructure_ready && !reconnectOnly && !isConnected));
     connectBtn.disabled = setupBusy || busy || (lockedByJob && !reconnectOnly) || profiles.length === 0;
-    checkBtn.disabled = busy || (!isConnected && !isInvalid);
+    if (checkBtn) checkBtn.disabled = busy || (!isConnected && !isInvalid);
     disconnectBtn.disabled = busy || lockedByJob || (!isConnected && !isInvalid);
+    const goNewBtn = $("modalGoNewBtn");
+    if (goNewBtn) goNewBtn.classList.toggle("hidden", !isConnected);
 
     const b = mc.binding;
     const activeProfile = profiles.find((p) => p.profile_id === mc.profile_id);
@@ -2551,10 +2528,11 @@
         const connected = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id;
         const ready = insp.infrastructure_ready;
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)
-          : connected ? "Đã xác minh quyền AI" : ready ? "Hạ tầng AI đã có" : "Cần thiết lập AI";
-        const action = ready ? "enable_scope" : "setup_ai";
-        const button = !locked && !connected && insp.workspace_matches
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-setup-action="${action}">${ready ? "Bật AI / cập nhật nguồn" : "Thiết lập AI"}</button>` : "";
+          : connected ? "Đã kết nối · Sẵn sàng phân loại AI"
+            : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
+              : "Chưa có hạ tầng AI · Nhấn Thiết lập AI";
+        const button = !locked && !connected && !ready && insp.workspace_matches
+          ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="setup_ai">Thiết lập AI</button>` : "";
         inspBox.innerHTML = `<div class="onboarding-panel">
           <div class="onboarding-panel-header"><strong>${escapeHtml(insp.actual_workspace || insp.expected_workspace)}</strong><span>${escapeHtml(title)}</span></div>
           ${button}${job ? renderSetupJobStatusHtml(job) : ""}
@@ -2569,30 +2547,23 @@
       } else {
         const rows = profiles.map((p) => {
           const isActive = mc.state === "CONNECTED" && mc.profile_id === p.profile_id;
-          const appr = p.approval || {};
           const statusBadge = isActive
-            ? `<span class="badge badge-per">Đã kết nối · AI sẵn sàng</span>`
+            ? `<span class="badge badge-per">Đã kết nối</span>`
             : p.has_credentials === false
               ? `<span class="badge badge-fail">Thiếu chứng thực</span>`
-              : appr.has_placeholder_approval
-                ? `<span class="badge badge-warn">Cần phê duyệt thật</span>`
-                : appr.approved_for_ai === false
-                  ? `<span class="badge badge-warn">Đã liên kết · Chưa bật AI</span>`
-                  : `<span class="badge">Chưa kết nối</span>`;
+              : `<span class="badge">Sẵn sàng</span>`;
           return `
             <tr>
               <td class="mono"><strong>${escapeHtml(p.profile_id)}</strong></td>
               <td class="mono">${escapeHtml(p.expected_workspace)}</td>
-              <td class="mono">${escapeHtml(p.app)} / ${escapeHtml(p.environment)}</td>
-              <td class="tnum">${escapeHtml(formatTimestampVi(p.expires_at))}</td>
               <td>${statusBadge}</td>
             </tr>`;
         }).join("");
         listBox.innerHTML = `
-          <div style="font-size:0.8rem;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Hồ sơ cục bộ (${profiles.length})</div>
+          <div style="font-size:0.8rem;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Tài khoản đã lưu (${profiles.length})</div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Hồ sơ</th><th>Workspace</th><th>Ứng dụng / Môi trường</th><th>Hạn hiệu lực</th><th>Trạng thái</th></tr></thead>
+              <thead><tr><th>Tài khoản</th><th>Workspace</th><th>Trạng thái</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>`;
@@ -2602,10 +2573,10 @@
 
   function renderSetupJobStatusHtml(job) {
     if (job.state === "RUNNING" || job.state === "STARTING") {
-      return `<div class="banner banner-warn">Đang ${job.action === "setup_ai" ? "thiết lập AI" : "cập nhật nguồn"}. Giữ ứng dụng mở.</div>`;
+      return `<div class="banner banner-warn">Đang thiết lập AI (cài ứng dụng và tải 4 mô hình). Giữ ứng dụng mở đến khi hoàn tất.</div>`;
     }
     if (job.state === "COMPLETED") {
-      return `<div class="banner banner-per">${job.result?.inspection?.approval_ready ? "Đã duyệt nguồn. Chọn Kết nối." : "Đã thiết lập. Nhập tệp để duyệt nguồn."}</div>`;
+      return `<div class="banner banner-per">Đã thiết lập AI hoàn tất. Bạn có thể vào Phân loại mới ngay.</div>`;
     }
     const diag = job.error_stage || job.error_type
       ? ` (bước: ${job.error_stage || "—"}, loại: ${job.error_type || "—"})`

@@ -628,13 +628,13 @@ def test_guided_setup_checks_role_records_confirmation_and_separates_setup_from_
                 "model_cache": {"status": "ready" if ready else "empty"}}
 
     def deploy(p, *args, **kwargs):
-        assert kwargs["audited_setup"] and not p.config.provider_permitted and not p.config.media_hosts
+        assert kwargs["audited_setup"] and p.config.provider_permitted and p.config.media_hosts == (mo.AUTO_POLICY_HOST,)
         assert len(list((tmp_path / "modal-scope-audit").glob("audit-*.json"))) == 1
         stages.append(("deploy", None))
 
     def bootstrap(p, *args, **kwargs):
         nonlocal ready
-        assert kwargs["audited_setup"] and not p.config.is_authorized()
+        assert kwargs["audited_setup"] and p.config.is_authorized()
         stages.append(("cache", None))
         ready = True
         return {"inspection": inspect(p)}
@@ -656,19 +656,20 @@ def test_guided_setup_checks_role_records_confirmation_and_separates_setup_from_
         mo.guided_setup(profile, creds, directory=tmp_path, action="setup_ai", hosts=())
     assert not stages and not (tmp_path / "modal-scope-audit").exists()
     monkeypatch.setattr(mo, "_role_and_identity", lambda *args: dict(workspace_id="ac-test", role="owner", actor_sha256="f" * 64))
-    mo.guided_setup(profile, creds, directory=tmp_path, action="setup_ai", hosts=())
-    assert [key for key, value in stages] == ["deploy", "cache"]
-    locked = mc.ModalProfiles(tmp_path).profiles()["company"]
-    assert not locked.config.is_authorized()
-    granted = mo.guided_setup(locked, creds, directory=tmp_path, action="enable_scope", hosts=(HOST,), upload_sha256="a" * 64)
-    assert [key for key, value in stages] == ["deploy", "cache", "secret", "verify"]
+    setup_res = mo.guided_setup(profile, creds, directory=tmp_path, action="setup_ai", hosts=())
+    assert [key for key, value in stages] == ["deploy", "secret", "cache", "verify"]
+    activated = mc.ModalProfiles(tmp_path).profiles()["company"]
+    assert mc.is_profile_approved_for_ai(activated)
+    assert activated.config.media_hosts == (mo.AUTO_POLICY_HOST,)
+    granted = mo.guided_setup(activated, creds, directory=tmp_path, action="enable_scope", hosts=(HOST,), upload_sha256="a" * 64)
+    assert [key for key, value in stages] == ["deploy", "secret", "cache", "verify", "secret", "verify"]
     record = json.loads((tmp_path / "modal-scope-audit" / f"{granted['audit_id']}.json").read_bytes())
     assert record["role"] == "owner" and record["media_hosts"] == [HOST] and record["input_sha256"] == "a" * 64
     assert "VALID-SECRET" not in json.dumps(record)
     configured = mc.ModalProfiles(tmp_path).profiles()["company"]
     assert mc.is_profile_approved_for_ai(configured)
-    assert json.loads(stages[2][1]["C05_MODAL_ADMIN_JSON"]) == json.loads(json.dumps(asdict(configured.config)))
-    assert record["expires_at"] == stages[2][1]["C05_MODAL_SCOPE_EXPIRES_AT"] == configured.expires_at.isoformat()
+    assert json.loads(stages[4][1]["C05_MODAL_ADMIN_JSON"]) == json.loads(json.dumps(asdict(configured.config)))
+    assert record["expires_at"] == stages[4][1]["C05_MODAL_SCOPE_EXPIRES_AT"] == configured.expires_at.isoformat()
 
 
 def test_workspace_admin_uses_the_sdk_authenticated_human_membership():
@@ -761,3 +762,314 @@ def test_modal_app_entry_builds_non_serialized_posix_image_from_packaged_dir(tmp
     assert "/root/product_classifier/modal_worker.py" in source_targets
     assert "/root/product_classifier/production_worker.py" in source_targets
     assert all(p.startswith("/root/product_classifier/") and "\\" not in p for p in source_targets)
+
+
+def test_rc9_one_click_connect_reuses_existing_infra_and_blocks_missing_infra(tmp_path, monkeypatch):
+    """Connecting to a workspace with existing AI auto-activates audited scope without uploading a file."""
+    cfg_dir = tmp_path / "config"
+    # Seed a legacy RC.5 placeholder profile (like PO's existing personal-rc5)
+    legacy_scope = {
+        "kaggle_owner": "po-local",
+        "written_approval": "ADMIN-ONBOARDED",
+        "provider_permitted": True,
+        "data_approval": "ADMIN-DATA-APPROVED",
+        "media_hosts": [HOST],
+        "qwen_devices": [0],
+        "max_seconds": 300,
+        "provider": "modal",
+        "modal_app": "pc-c05-r03-v1",
+        "modal_environment": "main",
+    }
+    (cfg_dir / "modal-credentials").mkdir(parents=True)
+    (cfg_dir / "modal-profiles.json").write_text(
+        json.dumps({"personal-rc5": {"workspace": "ws-ready", "expires_at": "2099-01-01T00:00:00+00:00", "scope": legacy_scope}}),
+        encoding="utf-8",
+    )
+    (cfg_dir / "modal-credentials" / "personal-rc5.json").write_text(
+        json.dumps({"token_id": "ak-ready", "token_secret": "VALID-SECRET"}), encoding="utf-8"
+    )
+    # Seed a second workspace without AI infrastructure yet
+    unready_scope = mo.build_profile_scope(modal_app="pc-c05-v2", modal_environment="main")
+    mo.save_profile_entry(cfg_dir, profile_id="ws-empty", workspace="ws-empty", scope=unready_scope, expires_at="2099-01-01T00:00:00+00:00")
+    mo.write_credentials_atomic(cfg_dir, "ws-empty", "ak-empty", "VALID-SECRET")
+
+    secret_updates = []
+    class FakeSecret:
+        objects = SimpleNamespace(create=lambda *a, **kw: None)
+        @staticmethod
+        def from_name(*a, **kw):
+            return SimpleNamespace(update=lambda payload: secret_updates.append(payload))
+
+    fake_sdk = SimpleNamespace(Client=SimpleNamespace(from_credentials=lambda *a: SimpleNamespace(close=lambda: None)), Secret=FakeSecret)
+    monkeypatch.setattr(mo, "_check_sdk_runtime", lambda sdk=None: fake_sdk)
+    monkeypatch.setattr(mo, "close_client", lambda client: None)
+    monkeypatch.setattr(mo, "_role_and_identity", lambda client, ws: {"workspace_id": f"ac-{ws}", "role": "owner", "actor_sha256": "a" * 64})
+    monkeypatch.setattr(mo, "discover_target", lambda prof, creds: prof)
+
+    def fake_inspect(prof, creds, **kw):
+        ready = prof.workspace == "ws-ready"
+        return {
+            "profile_id": prof.id,
+            "expected_workspace": prof.workspace,
+            "actual_workspace": prof.workspace,
+            "account_verified": True,
+            "workspace_matches": True,
+            "infrastructure_ready": ready,
+            "deployment": {"app": prof.config.modal_app, "exists": ready, "run_gpu_ready": ready, "scope_fn_ready": ready},
+            "environment": {"target": prof.config.modal_environment, "exists": True},
+            "storage": {"all_ready": ready},
+            "model_cache": {"status": "ready" if ready else "empty", "present_count": 4 if ready else 0},
+        }
+
+    monkeypatch.setattr(mo, "inspect_workspace", fake_inspect)
+
+    def fake_connect(prof, creds, **kw):
+        assert mc.is_profile_approved_for_ai(prof)
+        return SimpleNamespace(
+            client=SimpleNamespace(close=lambda: None),
+            deployment={"app": prof.config.modal_app, "environment": prof.config.modal_environment},
+            binding={"workspace": prof.workspace, "app": prof.config.modal_app, "environment": prof.config.modal_environment, "scope_sha256": mc.scope_sha(prof.config)},
+            check=lambda: None,
+        )
+
+    monkeypatch.setattr(mc, "connect", fake_connect)
+
+    engine = build_managed_modal_engine(tmp_path / "work", cfg_dir)
+    # 1. Existing infra + legacy placeholder -> 1-click Connect succeeds and records audited scope
+    connected = engine.change_connection("select", "personal-rc5")
+    assert connected["state"] == "CONNECTED"
+    assert connected["binding"]["workspace"] == "ws-ready"
+    assert len(secret_updates) == 1
+    assert len(list((cfg_dir / "modal-scope-audit").glob("audit-*.json"))) == 1
+    # 2. Switch to empty workspace -> fails cleanly with SETUP_REQUIRED so UI offers single 'Thiết lập AI' CTA
+    engine.change_connection("disconnect")
+    with pytest.raises(mc.ConnectionError, match="SETUP_REQUIRED"):
+        engine.change_connection("select", "ws-empty")
+
+
+def test_rc9_auto_job_media_scope_and_row_fallback_preserves_ssrf_guard(tmp_path, monkeypatch):
+    """Managed Modal derives HTTPS hosts per job automatically while ApprovedMedia strictly blocks HTTP/SSRF."""
+    from product_classifier import linux_worker
+    from product_classifier.config import V1Config
+    from product_classifier.media import MediaLoader
+    from product_classifier.production_media import ApprovedMedia
+
+    cfg_dir = tmp_path / "config"
+    initial_scope = mo.build_profile_scope(
+        modal_app="pc-c05-v2", modal_environment="main",
+        written_approval="audit-" + "1" * 32, data_approval="audit-" + "1" * 32,
+        media_hosts=(mo.AUTO_POLICY_HOST,), provider_permitted=True, require_approval=True,
+    )
+    mo.save_profile_entry(cfg_dir, profile_id="co", workspace="co-ws", scope=initial_scope, expires_at="2099-01-01T00:00:00+00:00")
+    mo.write_credentials_atomic(cfg_dir, "co", "ak-co", "VALID-SECRET")
+
+    synced_hosts = []
+    def fake_activate(profile, creds, *, directory, hosts=(), upload_sha256=None, action="connect_workspace", sdk=None):
+        synced_hosts.append(hosts)
+        updated = replace(profile, config=replace(profile.config, media_hosts=hosts))
+        mo.save_profile_entry(directory, profile_id=profile.id, workspace=profile.workspace,
+                              scope=updated.config, expires_at=updated.expires_at.isoformat(), replace=True)
+        return updated, "audit-" + "2" * 32
+
+    submitted_payloads = []
+    def fake_connect(profile, creds, **kw):
+        transport = SimpleNamespace(
+            client=SimpleNamespace(close=lambda: None),
+            deployment={"app": profile.config.modal_app, "environment": profile.config.modal_environment},
+            binding={"workspace": profile.workspace, "app": profile.config.modal_app,
+                     "environment": profile.config.modal_environment, "scope_sha256": mc.scope_sha(profile.config)},
+            check=lambda: None,
+            require_client=lambda: None,
+            submit_attempt=lambda job, data, checkpoint: (submitted_payloads.append((job, data)) or {"modal_call_id": "fc-1"}),
+        )
+        return transport
+
+    monkeypatch.setattr(mo, "activate_workspace_scope", fake_activate)
+    monkeypatch.setattr(mc, "connect", fake_connect)
+
+    engine = build_managed_modal_engine(tmp_path / "work", cfg_dir)
+    engine.change_connection("select", "co")
+
+    mixed_rows = [
+        {"provider": "P1", "title": "Good HTTPS", "product_type": "Mug", "size": "M",
+         "thumbnail": "", "designs": "https://cdn.example.com/a.png"},
+        {"provider": "P2", "title": "HTTP design + HTTPS thumb", "product_type": "Tee", "size": "L",
+         "thumbnail": "https://thumb.example.com/t.png", "designs": "http://legacy.example.com/old.png"},
+        {"provider": "P3", "title": "Non-HTTP path", "product_type": "Cap", "size": "",
+         "thumbnail": "", "designs": r"\\private\share\file.png"},
+    ]
+    job_id = engine.start(mixed_rows, filename="mixed.csv")
+    assert job_id and len(submitted_payloads) == 1
+    assert synced_hosts == [("cdn.example.com", "thumb.example.com")]
+    job_doc, data_bytes = submitted_payloads[0]
+    assert job_doc["media_policy"] == "auto_https_fallback"
+    assert job_doc["media_hosts"] == ["cdn.example.com", "thumb.example.com"]
+    # Worker validation accepts auto_https_fallback while keeping exact media_hosts/scope binding
+    updated_prof = mc.ModalProfiles(cfg_dir).profiles()["co"]
+    attempt_doc = dict(job_doc, execution_target="modal", remote_ref=None, remote_version=None)
+    linux_worker.validate_attempt(attempt_doc, data_bytes, updated_prof.config, target="modal")
+
+    # Meanwhile ApprovedMedia + MediaLoader strictly refuse HTTP / non-HTTP / SSRF and preserve thumbnail fallback / FAILED
+    loader = MediaLoader(V1Config())
+    loader.fetch_bytes = ApprovedMedia(job_doc["media_hosts"], V1Config().max_download_bytes).fetch
+    row3_result = loader.load_row(2, mixed_rows[2])
+    assert row3_result["artworks"] == [] and len(row3_result["errors"]) == 1
+    # Private IP / loopback URL is strictly refused with MediaAccessError
+    with pytest.raises(ValueError, match="outside the approved HTTPS hosts"):
+        ApprovedMedia(job_doc["media_hosts"], V1Config().max_download_bytes).fetch("https://127.0.0.1/secret")
+    with pytest.raises(ValueError, match="outside the approved HTTPS hosts"):
+        ApprovedMedia(job_doc["media_hosts"], V1Config().max_download_bytes).fetch("http://cdn.example.com/a.png")
+
+
+def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_offline(tmp_path):
+    """Single Start click auto-chains 9 GPU attempts over 4,409 rows with exact PER+FIX+FAILED=4409 and 5 exports."""
+    import csv
+    from openpyxl import load_workbook
+
+    from product_classifier.config import SOURCE_FIELDS
+    from product_classifier.ui_backend import C05ProductionEngineAdapter
+
+    total_rows = 4409
+    lines = ["provider;title;product_type;size;thumbnail;designs"]
+    for i in range(total_rows):
+        if i < 4:
+            design = f"\\\\local-share\\missing_{i}.png"
+            thumb = ""
+        elif i < 150:
+            design = f"http://legacy-http.example/design_{i}.png"
+            thumb = ""
+        else:
+            design = f"https://cdn.example.com/design_{i}.png"
+            thumb = f"https://thumb.example.com/thumb_{i}.png"
+        lines.append(f"Prov{i % 5};Product {i};Mug;M;{thumb};{design}")
+    csv_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+
+    # Fake managed Modal engine inheriting C05ProductionEngineAdapter so LocalUIApp treats it as managed Modal
+    class MultiAttemptOfflineModalEngine(C05ProductionEngineAdapter):
+        def __init__(self, jobs_root, config_dir):
+            self.jobs_root = jobs_root
+            self.profiles = SimpleNamespace(directory=config_dir)
+            self._rows = {}
+            self._processed = {}
+            self._attempts = {}
+            self._batch_size = 500
+            self._zero_progress_mode = False
+
+        def discover_jobs(self):
+            return []
+
+        def get_job_dir(self, job_id):
+            d = self.jobs_root / job_id
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+
+        def get_verified_artifact_fingerprint(self, job_id):
+            return None
+
+        def start(self, rows, *, max_rows=None, filename="", selection=None):
+            jid = "b1b2c3d4e5f60708" if hasattr(self, "_seq") else "a1b2c3d4e5f60708"
+            self._seq = True
+            self._rows[jid] = rows
+            self._processed[jid] = 0
+            self._attempts[jid] = 1
+            return jid
+
+        def resume(self, job_id, *, max_rows=None):
+            self._attempts[job_id] += 1
+            return job_id
+
+        def local_status(self, job_id):
+            return {"job_id": job_id, "state": "STARTING", "remote_state": "QUEUED", "provider": "modal",
+                    "attempt": self._attempts[job_id], "row_count": len(self._rows[job_id]),
+                    "processed": self._processed[job_id], "pending": len(self._rows[job_id]) - self._processed[job_id],
+                    "counts": {"PER": 0, "FIX": 0, "failed": 0}, "devices": [0], "elapsed_seconds": 0.1}
+
+        def status(self, job_id):
+            total = len(self._rows[job_id])
+            if not self._zero_progress_mode:
+                self._processed[job_id] = min(total, self._processed[job_id] + self._batch_size)
+            proc = self._processed[job_id]
+            done = proc >= total
+            per = sum(1 for i in range(proc) if i >= 150 and i % 2 == 0)
+            fix = sum(1 for i in range(proc) if i >= 150 and i % 2 == 1)
+            fail = min(proc, 150)
+            return {
+                "job_id": job_id,
+                "state": "COMPLETED" if done else "INTERRUPTED",
+                "remote_state": "COMPLETED" if done else "PARTIAL",
+                "provider": "modal",
+                "attempt": self._attempts[job_id],
+                "row_count": total,
+                "processed": proc,
+                "pending": total - proc,
+                "counts": {"PER": per, "FIX": fix, "failed": fail},
+                "devices": [0],
+                "elapsed_seconds": round(self._attempts[job_id] * 0.5, 2),
+            }
+
+        def results(self, job_id):
+            proc = self._processed[job_id]
+            out = []
+            for i in range(proc):
+                if i < 150:
+                    out.append({"row_index": i, "status": "failed", "classification": "", "confidence": 0.0,
+                                "needs_review": True, "evidence": "HTTPS policy blocked", "media_errors": ["blocked"],
+                                "artworks_analyzed": 0, "used_thumbnail": False, "model_error": ""})
+                else:
+                    label = "PER" if i % 2 == 0 else "FIX"
+                    out.append({"row_index": i, "status": "completed", "classification": label, "confidence": 0.92,
+                                "needs_review": False, "evidence": "mock", "media_errors": [],
+                                "artworks_analyzed": 1, "used_thumbnail": False, "model_error": ""})
+            return out
+
+    engine = MultiAttemptOfflineModalEngine(tmp_path / "jobs", tmp_path / "cfg")
+    ui_app = LocalUIApp(tmp_path / "ui_work", classification_engine=engine, engine_poll_interval=0.005)
+
+    # 1. Validate full 4,409-row CSV with default selection (all rows)
+    draft = ui_app.validate_upload("merged_designs_4409.csv", csv_bytes)
+    assert len(draft.loaded.rows) == total_rows
+
+    # 2. Start ONCE with auto_resume=None (default) -> MUST auto-chain all 9 attempts to COMPLETED!
+    managed = ui_app.start_engine_job(draft.job_id)
+    deadline = time.time() + 30
+    while managed.active and time.time() < deadline:
+        time.sleep(0.05)
+    assert not managed.active
+    snap = managed.to_dict()
+    assert snap["state"] == "COMPLETED"
+    assert snap["attempt"] == 9
+    assert snap["processed"] == total_rows
+    assert snap["counts"]["PER"] + snap["counts"]["FIX"] + snap["counts"]["failed"] == total_rows
+    assert snap["counts"]["failed"] == 150
+    assert snap["export_ready"] is True and snap["is_partial_export"] is False
+
+    # 3. Verify all 5 exports & exact row conservation (4,409 rows, FAILED has empty classification)
+    assert set(snap["export_files"].keys()) == {"combined_xlsx", "combined_csv", "personalized_csv", "fixed_csv", "failed_csv"}
+    exports = managed.export_summary.files
+    for key, path in exports.items():
+        assert path.is_file() and path.stat().st_size > 0
+
+    with exports["combined_csv"].open("r", encoding="utf-8-sig", newline="") as fh:
+        combined_rows = list(csv.DictReader(fh, delimiter=";"))
+    assert len(combined_rows) == total_rows
+    failed_exported = [r for r in combined_rows if r["status"] == "failed"]
+    assert len(failed_exported) == 150
+    assert all(r["classification"] == "" for r in failed_exported)
+    assert {r["classification"] for r in combined_rows if r["status"] == "completed"} == {"PER", "FIX"}
+
+    wb = load_workbook(exports["combined_xlsx"], read_only=True)
+    try:
+        assert wb.active.max_row == total_rows + 1
+    finally:
+        wb.close()
+
+    # 4. Zero-progress guard: if an attempt makes zero progress, auto-resume MUST stop safely instead of looping
+    engine._zero_progress_mode = True
+    draft2 = ui_app.validate_upload("small.csv", b"provider;title;product_type;size;thumbnail;designs\nP;T;M;S;;https://cdn.example.com/1.png\n")
+    m2 = ui_app.start_engine_job(draft2.job_id)
+    deadline = time.time() + 10
+    while m2.active and time.time() < deadline:
+        time.sleep(0.02)
+    assert not m2.active
+    assert m2.to_dict()["state"] == "INTERRUPTED"
+    assert m2.to_dict()["attempt"] == 2  # attempt 1 (0 rows) -> 1 resume attempt 2 (still 0 rows) -> stopped!

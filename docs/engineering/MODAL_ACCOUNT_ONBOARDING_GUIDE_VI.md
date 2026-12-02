@@ -39,59 +39,27 @@ Tài liệu này dành cho PO hướng dẫn trực tiếp Leader / quản trị
 
 ---
 
-## Bước 3 — Xác minh Workspace, Cấu hình quản trị & Kiểm tra hạ tầng (Chỉ đọc)
+## Bước 3 — Kết nối hoặc Thiết lập AI (1 chạm, không cần nhập file trước)
 
-Ngay sau khi thêm tài khoản (hoặc bất kỳ lúc nào nhấn **Kiểm tra**), ứng dụng thực hiện kiểm tra **chỉ đọc** (không deploy, không gọi GPU, chi phí `\$0.00`) và tách rõ **3 mức trạng thái độc lập**:
-
-1. **Đã xác thực tài khoản (`workspace` thực khớp máy chủ)** — chứng thực hợp lệ trên đúng workspace đích.
-2. **Hạ tầng có mặt (`INFRASTRUCTURE_PRESENT`)** — ứng dụng AI, lưu trữ, Secret phạm vi và 4/4 mô hình đã hiện diện trên workspace (kiểm tra chỉ đọc, **chưa xác minh quyền mở phạm vi chạy AI**).
-3. **Đã kết nối & xác minh quyền AI (`CONNECTED`)** — chỉ đạt được sau khi quản trị viên nhập phê duyệt thật, bật cho phép chạy AI và nhấn **Kết nối** để máy chủ Modal xác minh trực tiếp Secret phạm vi (`check_connection_scope`).
-
-### Điền cấu hình quản trị (trước khi Thiết lập AI hoặc Kết nối)
-- Mở mục gấp gọn **Cấu hình quản trị (ứng dụng, allowlist, phê duyệt)** ngay dưới thẻ tài khoản.
-- Không có giá trị phê duyệt mẫu hay giữ chỗ (`ADMIN-ONBOARDED`, `ADMIN-DATA-APPROVED`, `PENDING-*`... đều bị hệ thống tự động chặn).
-- Quản trị viên điền thông tin đã được duyệt thực tế:
-  - **Ứng dụng Modal** (ví dụ `pc-company-v2`) và **Môi trường** (`main` cho gói Modal Starter; hoặc environment do IT tạo trên gói Team/Enterprise).
-  - **Tên miền ảnh HTTPS được phép** (phân tách bằng dấu phẩy).
-  - **Đơn vị sở hữu**, **Mã phê duyệt hạ tầng**, **Mã phê duyệt dữ liệu** và **Hạn hiệu lực** (ISO-8601).
-  - Đánh dấu **Đã có phê duyệt mở phạm vi chạy AI trên workspace này (`provider_permitted`)** rồi nhấn **Lưu cấu hình**.
+1. Nếu workspace **đã có sẵn hạ tầng AI**:
+   - Chọn tài khoản trong danh sách và nhấn **Kết nối**.
+   - Ứng dụng tự nhận diện workspace, môi trường, ứng dụng triển khai tương thích và xác minh quyền tài khoản thực tế, sau đó chuyển sang trạng thái **Đã kết nối · Modal**.
+2. Nếu workspace **chưa có hạ tầng AI**:
+   - Nhấn nút **Thiết lập AI** (duy nhất 1 nút).
+   - Đọc ngắn gọn tên workspace và chi phí dự kiến (~5–10 phút, ước tính `~\$0.07–\$0.20` một lần duy nhất cho CPU build + 1 lượt GPU T4 tải 4 mô hình), đánh dấu xác nhận và nhấn **Bắt đầu thiết lập AI**.
+   - Hệ thống tự điều phối triển khai ứng dụng, khởi tạo bộ nhớ đệm 4 mô hình (`Qwen3.5-4B`, `CLIP`, `YuNet`, `RapidOCR`) và tự động kết nối sẵn sàng.
 
 ---
 
-## Bước 4 — Thiết lập AI lần đầu cho Workspace mới (Chỉ khi Admin xác nhận)
+## Bước 4 — Nhập CSV/Excel & Chạy phân loại AI thật
 
-> **Lưu ý quan trọng trước khi thực hiện**
-> - Quy trình này sử dụng **đúng mã AI hiện có của sản phẩm** (4 mô hình ghim revision/hash, hợp đồng `PER`/`FIX`/`FAILED` và 5 tệp export giữ nguyên).
-> - Nếu workspace mới chưa có hạ tầng hoặc chưa có bộ nhớ đệm 4 mô hình, nhấn nút **Thiết lập AI** để mở 2 bước thiết lập gọn. Không có bước nào tự chạy, không tự thử lại khi lỗi và không tự gọi GPU.
-
-### Bước 4.1 — Tạo Secret phạm vi & Triển khai ứng dụng AI (CPU build, không gọi GPU)
-- **Quyền yêu cầu**: tạo/cập nhật Secret `<app>-scope`, tạo Volume/Dict và triển khai App `<app>` trong environment đích.
-- **Chi phí dự kiến**: build container image trên CPU của Modal (~2–5 phút lần đầu, ước tính `~\$0.02–\$0.08` CPU; thường nằm trong hạn mức miễn phí hàng tháng của Modal Starter). **Không gọi GPU.**
-- **Thao tác**:
-  1. Đánh dấu ô xác nhận quản trị viên.
-  2. Gõ chính xác tên workspace đích vào ô xác nhận.
-  3. Nhấn **Bước 1: Tạo Secret & Triển khai AI** và chờ trạng thái chuyển sang **Hoàn tất**.
-
-### Bước 4.2 — Khởi tạo bộ nhớ đệm 4 mô hình AI (1 lượt GPU T4 duy nhất)
-- **Quyền yêu cầu**: gọi hàm `run_gpu` (khóa chống trùng `preflight-hf04`) và ghi vào Volume `<app>-models`.
-- **Chi phí dự kiến**: chạy 1 lượt **NVIDIA T4** duy nhất (~3–6 phút, ước tính `~\$0.05–\$0.12`) để tải 4 mô hình đã ghim từ nguồn gốc và kiểm tra checksum, chiếm ~10–12 GB trên Volume `<app>-models`.
-- **Thao tác**:
-  1. Đánh dấu ô xác nhận và nhập chính xác tên workspace đích.
-  2. Nhấn **Bước 2: Khởi tạo Cache 4 mô hình (GPU T4)** và chờ **Hoàn tất**.
-  3. Quay lại nhấn **Kết nối** để xác minh phạm vi chạy AI với máy chủ Modal.
-
----
-
-## Bước 5 — Kết nối & Chạy phân loại sản phẩm
-
-1. Trong thẻ **Kết nối Cloud**, chọn hồ sơ công ty trong danh sách và nhấn **Kết nối**.
-2. Xác nhận khung **Thông tin kết nối đã xác minh** hiển thị đúng `Workspace`, `Môi trường`, `Ứng dụng triển khai (vN)` và trạng thái **Đã kết nối · Modal**.
-3. (Tùy chọn) Nhấn **Kiểm tra kết nối** bất kỳ lúc nào để xác minh lại scope và deployment.
-4. Chuyển sang mục **Phân loại mới** (`Alt + 2`):
-   - Tải tệp `.xlsx` hoặc `.csv`, chọn bảng tính, kiểm tra ánh xạ 6 cột (`provider`, `title`, `product_type`, `size`, `designs`, `thumbnail`) và khoảng dòng.
-   - Nhấn **Bắt đầu phân loại AI thật**.
-   - Nếu phiên tạm dừng (`PARTIAL`) hoặc cần khởi động lại máy: mở lại ứng dụng → kết nối lại **đúng hồ sơ/workspace gốc** → nhấn **Tiếp tục phiên (Resume)**. Ứng dụng tự chặn Resume nếu chọn nhầm workspace khác.
-5. Vào **Kết quả chi tiết** (`Alt + 5`) để rà soát 100% dòng pilot, và **Trung tâm xuất tệp** (`Alt + 6`) để tải đủ 5 tệp (`Combined.xlsx`, `Combined.csv`, `Personalized.csv`, `Fixed.csv`, `Failed.csv`).
+1. Nhấn **Mở Phân loại mới** (hoặc chọn **Phân loại mới** ở thanh bên trái, `Alt + 2`).
+2. Kéo thả hoặc chọn tệp `.csv` / `.xlsx` (ví dụ Root CSV `4.409` dòng). Hệ thống mặc định chọn **Toàn bộ tệp** và tự động khớp 6 cột chuẩn (`provider`, `title`, `product_type`, `size`, `thumbnail`, `designs`).
+3. Nhấn **Phân loại bằng AI thật** một lần duy nhất:
+   - Backend tự nhận diện các nguồn ảnh HTTPS hợp lệ trong tệp, áp dụng chính sách bảo vệ SSRF/HTTPS/IP công cộng ở tầng hệ thống (người dùng không cần chọn từng tên miền hay quay lại Cài đặt).
+   - Hệ thống tự động chia nhiều lượt GPU (`300s`/lượt) và tự tiếp tục nối tiếp qua checkpoint SQLite cho đến khi hoàn tất toàn bộ tệp (ví dụ `PER + FIX + FAILED = 4.409`).
+   - Nếu gặp gián đoạn thực sự (mất mạng, tắt máy), mở lại ứng dụng → kết nối lại đúng tài khoản → nhấn **Tiếp tục** (`Resume`) để chạy tiếp an toàn mà không mất hay trùng dòng nào.
+4. Vào **Kết quả chi tiết** (`Alt + 5`) để rà soát 100% dòng pilot, và **Trung tâm xuất tệp** (`Alt + 6`) để tải đủ 5 tệp (`Combined.xlsx`, `Combined.csv`, `Personalized.csv`, `Fixed.csv`, `Failed.csv`).
 
 ---
 

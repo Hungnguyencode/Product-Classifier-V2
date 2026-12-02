@@ -100,7 +100,7 @@ class ProductionBackend(KaggleBackend):
             raise ValueError("Modal transport requires a Modal production configuration")
         self.transport = transport
 
-    def prepare_rows(self, rows, *, selection=None):
+    def prepare_rows(self, rows, *, selection=None, allow_unapproved_row_fallback=False):
         if self.admin is None:
             raise PermissionError("No authorized production connection")
         if not isinstance(rows, (list, tuple)) or not rows:
@@ -110,12 +110,13 @@ class ProductionBackend(KaggleBackend):
             if not isinstance(row, dict) or any(not isinstance(row.get(field), str) for field in SOURCE_FIELDS):
                 raise ValueError(f"Row {index} must provide six validated string fields")
             product = {field: row[field] for field in SOURCE_FIELDS}
-            urls = product["designs"].split("|") + [product["thumbnail"]]
-            for url in (item.strip() for item in urls if item.strip()):
-                try:
-                    approved_target(url, self.admin.media_hosts)
-                except ValueError:
-                    raise ValueError(f"Row {index} contains an invalid or unapproved media URL") from None
+            if not allow_unapproved_row_fallback:
+                urls = product["designs"].split("|") + [product["thumbnail"]]
+                for url in (item.strip() for item in urls if item.strip()):
+                    try:
+                        approved_target(url, self.admin.media_hosts)
+                    except ValueError:
+                        raise ValueError(f"Row {index} contains an invalid or unapproved media URL") from None
             prepared.append(product)
         snapshot = {"rows": prepared}
         if selection is not None:
@@ -127,6 +128,8 @@ class ProductionBackend(KaggleBackend):
         if len(snapshot) > INPUT_LIMIT:
             raise ValueError("Input exceeds the private-script transport limit")
         provider = {"provider": self.admin.provider}
+        if allow_unapproved_row_fallback:
+            provider["media_policy"] = "auto_https_fallback"
         if self.transport is not None:
             provider["modal_deployment"] = self.transport.deployment
             if getattr(self.transport, "binding", None) is not None:
