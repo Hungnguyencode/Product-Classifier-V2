@@ -128,24 +128,24 @@ def test_r04_demo_persistence_restart_and_malformed_snapshot_rejection(tmp_path:
     assert detail["selection"] == up.loaded.selection
 
 
-def test_r04_desktop_port_conflict_fallback_and_self_check(tmp_path: Path) -> None:
+def test_r04_desktop_port_conflict_fallback_and_self_check(tmp_path: Path, monkeypatch) -> None:
     packaging_dir = Path(__file__).resolve().parents[2] / "packaging" / "windows"
     sys.path.insert(0, str(packaging_dir))
     import desktop as desktop_mod
 
     assert desktop_mod.run_self_check() == 0
 
-    # Occupy preferred port 8595 with SO_EXCLUSIVEADDRUSE -> bind_local must fall back to 8596
-    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-    blocker.bind(("127.0.0.1", 8595))
-    blocker.listen(1)
-    try:
+    # Create our own port conflict without claiming a port used by a running desktop.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        preferred = blocker.getsockname()[1]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as alternative:
+            alternative.bind(("127.0.0.1", 0))
+            fallback = alternative.getsockname()[1]
+        monkeypatch.setattr(desktop_mod, "PORTS", (preferred, fallback))
         app = LocalUIApp(tmp_path / "work")
-        with desktop_mod.bind_local(app, 8595) as srv:
-            bound_port = srv.server_address[1]
-            assert bound_port != 8595
-            assert bound_port in desktop_mod.PORTS
-    finally:
-        blocker.close()
+        with desktop_mod.bind_local(app, preferred) as srv:
+            assert srv.server_address[1] == fallback
