@@ -1,19 +1,9 @@
-# Hướng dẫn sử dụng nhanh · Leader & Vận hành (RC.9)
+# Product Classifier V2 · Hướng dẫn nhanh cho Leader
 
-Quy trình đầy đủ chỉ gồm **7 bước đơn giản** (không cần PowerShell, không cần Python, không cần tích chọn tên miền hay nhập mã phê duyệt):
+1. Mở ứng dụng từ bộ cài Windows x64 được IT duyệt. Trong **Cài đặt & Kết nối**, chọn **Thêm tài khoản Modal**, đăng nhập trên trang Modal và chọn workspace công ty. Nếu đã có hồ sơ hợp lệ, chọn lại hồ sơ đó.
+2. Chọn **Kết nối**. Đối chiếu tên workspace và trạng thái. Nếu ứng dụng yêu cầu **Thiết lập AI**, Owner/Manager xác nhận chi phí và quyền công ty trong hộp thoại. Ứng dụng triển khai khi cần và dùng lại cache nếu hiện diện. Đăng nhập hoặc Kết nối không tự mở phạm vi mới.
+3. Trong **Phân loại mới**, nhập CSV/XLSX, kiểm sheet, cột và khoảng dòng rồi xem trước. Khi có nguồn HTTPS mới, giữ tệp đã chọn, ngắt kết nối và trở lại **Thiết lập AI** để Owner/Manager xác nhận danh sách tự nhận diện. Chọn lại **Kết nối** sau khi hoàn tất. Các nguồn phải thuộc phạm vi đã được công ty phê duyệt.
+4. Chọn **Phân loại bằng AI thật**. Theo dõi tiến độ. Nếu cần Resume sau restart, chọn đúng tài khoản và deployment gốc rồi mở cùng job. Nếu thấy UNKNOWN, chuyển Leader/IT đối soát lượt cũ trước khi thao tác tiếp.
+5. Vào **Kết quả chi tiết** và **Trung tâm xuất tệp**. Tải `Personalized.csv`, `Fixed.csv`, `Failed.csv`, `Combined.csv` và `Combined.xlsx`. Rà soát tất cả dòng pilot. FAILED là lỗi kỹ thuật và để trống ô phân loại.
 
-1. **Mở ứng dụng** **Product Classifier V2** từ Start Menu hoặc Desktop.
-2. Vào **Cài đặt & Kết nối**, chọn tài khoản Modal đã lưu hoặc nhấn **+ Thêm tài khoản → Đăng nhập qua trình duyệt** và chọn đúng workspace công ty trên Modal.
-3. Nhấn **Kết nối**. Hệ thống tự nhận diện workspace, môi trường và ứng dụng AI sẵn có (nếu có) và xác minh quyền tài khoản thực tế.
-4. Nếu tài khoản chưa có hạ tầng AI, nhấn một nút duy nhất **Thiết lập AI**, đọc ngắn gọn tên workspace & chi phí dự kiến, tích xác nhận và chờ hệ thống tự triển khai + tải 4 mô hình + tự kết nối.
-5. Vào **Phân loại mới**, kéo thả hoặc chọn tệp **CSV** / **Excel (.xlsx)** (mặc định xử lý toàn bộ tệp, ví dụ đủ 4.409 dòng Root CSV).
-6. Nhấn **Phân loại bằng AI thật** một lần duy nhất. Hệ thống tự nhận diện nguồn ảnh HTTPS an toàn và tự chia nhiều lượt GPU, tự nối tiếp cho đến khi hoàn tất toàn bộ tệp.
-7. Xem kết quả chi tiết (`PER`, `FIX`, `FAILED`) và tải đủ **5 tệp xuất** (`Combined.xlsx`, `Combined.csv`, `Personalized.csv`, `Fixed.csv`, `Failed.csv`) tại **Trung tâm xuất tệp**.
-
-## Quản lý tài khoản & Bảo mật nền (IT)
-
-- **Chuyển / Ngắt / Xóa tài khoản**: Khi không có phiên đang chạy, chọn **Ngắt kết nối**, đổi sang tài khoản khác hoặc nhấn **Xóa tài khoản** (nhập tên hồ sơ để xác nhận; chỉ xóa tệp cục bộ trên máy, giữ nguyên lịch sử phân loại và dữ liệu trên Modal).
-- **Chính sách nguồn ảnh tự động & SSRF**: Backend tự trích các tên miền HTTPS công cộng hợp lệ trong tệp CSV/XLSX để đồng bộ phạm vi cho từng phiên chạy; mọi đường dẫn không phải HTTPS (`http://`, đường dẫn nội bộ) hoặc IP nội bộ/redirect không hợp lệ đều bị chặn ở tầng worker và xử lý theo hợp đồng thumbnail fallback / `FAILED` (`classification` để trống) mà không làm dừng cả lô dữ liệu.
-- **Xác minh quyền & Audit**: Chỉ tài khoản có vai trò Owner/Manager xác minh trực tiếp qua Modal SDK mới tự tạo/cập nhật phạm vi `<app>-scope` (hạn 7 ngày, ghi nhật ký kiểm toán không chứa bí mật trong `config/modal-scope-audit/`). Không đóng gói credential cá nhân vào bộ cài và không dùng billing của workspace khác làm dự phòng.
-- **Tùy chọn nâng cao**: Tên ứng dụng, môi trường, giới hạn giây mỗi lượt GPU (`300s`) và kiểm tra kết nối/workspace được gom gọn trong mục **Nâng cao**.
-- **Lưu ý chất lượng Pilot**: Nhân sự vẫn rà soát 100% kết quả pilot `PER`/`FIX`/`FAILED`. Khi kết thúc pilot, IT thu hồi token và dừng/dọn tài nguyên trên Modal Dashboard theo quy trình nội bộ.
+Đổi tài khoản hoặc ngắt kết nối sau khi đối soát các lượt đang chạy. Lịch sử và checkpoint cục bộ vẫn được giữ. Hoàn thành các job tạm dừng trước khi cập nhật deployment hoặc scope để giữ khả năng Resume. Dùng `demo-4-rows.csv` với chế độ Demo. Với AI thật, chỉ gửi dữ liệu và media đã được phê duyệt trong workspace công ty.
