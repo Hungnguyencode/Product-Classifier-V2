@@ -306,3 +306,93 @@ def test_media_rechecks_redirect_hosts_and_rejects_nonpublic_dns(monkeypatch):
     ])
     with pytest.raises(ValueError, match="non-public"):
         production_media.public_address(HOST)
+
+
+def test_verified_https_redirect_chains_preserve_ssrf_and_block_unverified_targets(monkeypatch):
+    from types import SimpleNamespace
+
+    class FakeResponse:
+        def __init__(self, status, *, location=None, body=b"\xff\xd8\xff\xe0", content_type="image/jpeg"):
+            self.status = status
+            self._location = location
+            self._body = body
+            self._content_type = content_type
+
+        def getheader(self, name, default=None):
+            if name.lower() == "location":
+                return self._location
+            if name.lower() == "content-type":
+                return self._content_type
+            return default
+
+        def read(self, n=-1):
+            return self._body[:n] if n and n > 0 else self._body
+
+    # 1. All 3 verified HTTPS redirect chains succeed when their origin host is in media_hosts
+    cases = [
+        ("www.dropbox.com", "https://www.dropbox.com/s/abc/img.jpg?dl=0", "https://uc1234abcd.dl.dropboxusercontent.com/cd/0/get/x"),
+        ("drive.google.com", "https://drive.google.com/uc?id=123", "https://drive.usercontent.google.com/download?id=123"),
+        ("api.gearlaunch.com", "https://api.gearlaunch.com/art/1", "https://render.gearint.com/art/1.jpg"),
+    ]
+    for origin, start_url, redirect_url in cases:
+        seen = []
+
+        def make_conn(host, **kwargs):
+            def req(method, target, headers=None):
+                seen.append((host, target))
+
+            def getresp():
+                if host == origin:
+                    return FakeResponse(302, location=redirect_url)
+                return FakeResponse(200, body=b"JPEG-OK", content_type="image/jpeg")
+
+            return SimpleNamespace(request=req, getresponse=getresp, close=lambda: None)
+
+        monkeypatch.setattr(production_media, "_PublicHTTPS", make_conn)
+        data, ct = production_media.ApprovedMedia((origin,), 1024).fetch(start_url)
+        assert data == b"JPEG-OK" and ct == "image/jpeg"
+        assert len(seen) == 2 and seen[0][0] == origin
+        if origin == "www.dropbox.com":
+            assert "dl=1" in seen[0][1] and "dl=0" not in seen[0][1]
+
+    # 2. Direct requests to redirect CDN hosts MUST fail if they are not themselves in media_hosts
+    for origin, direct_url in (
+        ("www.dropbox.com", "https://uc1234abcd.dl.dropboxusercontent.com/x"),
+        ("drive.google.com", "https://drive.usercontent.google.com/download?id=1"),
+        ("api.gearlaunch.com", "https://render.gearint.com/art/1.jpg"),
+    ):
+        with pytest.raises(production_media.MediaAccessError):
+            production_media.ApprovedMedia((origin,), 1024).fetch(direct_url)
+
+    # 3. Cross-mapped, nested-subdomain, downgrade, non-443, userinfo, and foreign redirects MUST fail
+    bad_redirects = [
+        ("www.dropbox.com", "https://render.gearint.com/x"),
+        ("www.dropbox.com", "https://a.b.dl.dropboxusercontent.com/x"),
+        ("www.dropbox.com", "https://evil.example.invalid/x"),
+        ("drive.google.com", "http://drive.usercontent.google.com/x"),
+        ("api.gearlaunch.com", "https://render.gearint.com:8443/x"),
+        ("api.gearlaunch.com", "https://user@render.gearint.com/x"),
+        (HOST, "https://uc1234abcd.dl.dropboxusercontent.com/x"),
+    ]
+    for origin, bad_loc in bad_redirects:
+        monkeypatch.setattr(
+            production_media,
+            "_PublicHTTPS",
+            lambda host, **kw: SimpleNamespace(
+                request=lambda *a, **k: None,
+                getresponse=lambda loc=bad_loc: FakeResponse(302, location=loc),
+                close=lambda: None,
+            ),
+        )
+        with pytest.raises(production_media.MediaAccessError):
+            production_media.ApprovedMedia((origin,), 1024).fetch(f"https://{origin}/start")
+
+    # 4. SSRF non-public DNS resolution on a verified redirect host MUST still be rejected by public_address()
+    for bad_ip in ("127.0.0.1", "169.254.169.254", "10.0.0.5", "::ffff:127.0.0.1"):
+        monkeypatch.setattr(
+            production_media.socket,
+            "getaddrinfo",
+            lambda *a, ip=bad_ip, **k: [(None, None, None, "", (ip, 443))],
+        )
+        with pytest.raises(production_media.MediaAccessError, match="non-public"):
+            production_media.public_address("drive.usercontent.google.com")

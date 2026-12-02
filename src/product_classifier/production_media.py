@@ -2,8 +2,42 @@
 
 import http.client
 import ipaddress
+import re
 import socket
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+
+_REDIRECT_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+# Strictly bounded HTTPS redirect destinations permitted ONLY as a redirect hop
+# after an approved source host in self.hosts responds with 301/302/303/307/308.
+# Every hop still enforces https://, port 443, no userinfo/fragment, and global public IP via _PublicHTTPS.
+_VERIFIED_REDIRECT_TARGETS = {
+    "www.dropbox.com": (".dl.dropboxusercontent.com",),
+    "drive.google.com": ("drive.usercontent.google.com",),
+    "api.gearlaunch.com": ("render.gearint.com",),
+}
+
+
+def _verified_redirect_allowed(origin_host, target_host):
+    rules = _VERIFIED_REDIRECT_TARGETS.get(origin_host)
+    if not rules or not isinstance(target_host, str):
+        return False
+    for rule in rules:
+        if rule.startswith("."):
+            if target_host.endswith(rule):
+                label = target_host[:-len(rule)]
+                if _REDIRECT_LABEL.fullmatch(label):
+                    return True
+        elif target_host == rule:
+            return True
+    return False
+
+
+def _normalize_verified_url(url, parts):
+    if parts.hostname == "www.dropbox.com" and "dl=0" in parts.query:
+        query = re.sub(r"(^|&)dl=0(?=&|$)", r"\1dl=1", parts.query)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    return url
 
 
 class MediaAccessError(ValueError):
@@ -62,8 +96,24 @@ class ApprovedMedia:
         self.byte_limit = byte_limit
 
     def fetch(self, url):
-        for _ in range(4):
-            parts = approved_target(url, self.hosts)
+        origin_host = None
+        for hop in range(4):
+            if hop == 0:
+                parts = approved_target(url, self.hosts)
+                origin_host = parts.hostname
+                url = _normalize_verified_url(url, parts)
+                parts = approved_target(url, self.hosts)
+            else:
+                try:
+                    parts = approved_target(url, self.hosts)
+                except MediaAccessError:
+                    try:
+                        candidate = urlsplit(url)
+                    except ValueError:
+                        raise MediaAccessError("Invalid media URL") from None
+                    if not (candidate.hostname and _verified_redirect_allowed(origin_host, candidate.hostname)):
+                        raise
+                    parts = approved_target(url, (candidate.hostname,))
             connection = _PublicHTTPS(parts.hostname, timeout=35)
             try:
                 target = parts.path or "/"

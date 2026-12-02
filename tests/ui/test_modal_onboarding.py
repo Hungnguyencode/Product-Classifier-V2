@@ -1263,3 +1263,69 @@ def test_rc10_guided_setup_resumes_partial_state_and_auto_connects_second_accoun
         time.sleep(0.02)
     assert snap["state"] == "COMPLETED"
     assert engine.connection_status()["profile_id"] == "acc-b"
+
+
+def test_rc11_guided_setup_upgrades_outdated_worker_without_running_gpu_preflight(tmp_path, monkeypatch):
+    """Outdated deployment (v4) with ready model cache triggers CPU-only redeploy and 0 GPU preflight calls."""
+    from product_classifier.production import worker_compatibility_sha256
+
+    cfg_dir = tmp_path / "config"
+    scope = _approved_scope(app="pc-c05-r03-v1", env="main")
+    prof = mo.save_profile_entry(cfg_dir, profile_id="personal-rc5", workspace="van21727", scope=scope, expires_at="2099-01-01T00:00:00+00:00")
+    mo.write_credentials_atomic(cfg_dir, "personal-rc5", "ak-v", "VALID-SECRET")
+
+    worker_state = {"upgraded": False, "deploy_calls": 0, "cache_calls": 0}
+    expected_worker = worker_compatibility_sha256()
+
+    class ScopeProbe:
+        def remote(self, *args):
+            if not worker_state["upgraded"]:
+                if len(args) > 1:
+                    raise TypeError("check_connection_scope() takes 1 positional argument but 2 were given")
+                return True
+            return len(args) == 2 and args[1] == expected_worker
+
+    fake_sdk = SimpleNamespace(
+        Client=SimpleNamespace(from_credentials=lambda tid, tsec: SimpleNamespace(close=lambda: None)),
+        Function=SimpleNamespace(from_name=lambda *a, **kw: ScopeProbe()),
+        Secret=SimpleNamespace(
+            objects=SimpleNamespace(create=lambda *a, **kw: None),
+            from_name=lambda *a, **kw: SimpleNamespace(update=lambda payload: None),
+        ),
+    )
+
+    def fake_inspect(p, creds, **kw):
+        return {
+            "profile_id": p.id, "expected_workspace": p.workspace, "actual_workspace": p.workspace,
+            "account_verified": True, "workspace_matches": True, "infrastructure_ready": True,
+            "environment": {"target": "main", "exists": True, "available": ["main"]},
+            "deployment": {"app": p.config.modal_app, "exists": True, "run_gpu_ready": True, "scope_fn_ready": True},
+            "storage": {"jobs_volume": True, "models_volume": True, "attempts_dict": True, "all_ready": True},
+            "model_cache": {"status": "ready", "present_count": 4},
+        }
+
+    def fake_deploy(p, creds, **kw):
+        worker_state["deploy_calls"] += 1
+        worker_state["upgraded"] = True
+        return {"status": "COMPLETED"}
+
+    def fake_cache(p, creds, **kw):
+        worker_state["cache_calls"] += 1
+        raise AssertionError("GPU preflight MUST NOT run when model_cache is already ready")
+
+    def fake_connect(p, creds, **kw):
+        assert kw.get("expected_worker_sha256") == expected_worker
+        assert worker_state["upgraded"] is True
+        return SimpleNamespace(client=SimpleNamespace(close=lambda: None), binding={})
+
+    monkeypatch.setattr(mo, "_check_sdk_runtime", lambda sdk=None: fake_sdk)
+    monkeypatch.setattr(mo, "inspect_workspace", fake_inspect)
+    monkeypatch.setattr(mo, "_role_and_identity", lambda client, ws: {"workspace_id": "ws-id", "actor_sha256": "b" * 64, "role": "owner"})
+    monkeypatch.setattr(mo, "deploy_workspace_infrastructure", fake_deploy)
+    monkeypatch.setattr(mo, "bootstrap_workspace_model_cache", fake_cache)
+    monkeypatch.setattr(mc, "connect", fake_connect)
+
+    res = mo.guided_setup(prof, ("ak-v", "VALID-SECRET"), directory=cfg_dir, action="setup_ai")
+    assert worker_state["deploy_calls"] == 1
+    assert worker_state["cache_calls"] == 0
+    assert res["inspection"]["model_cache"]["status"] == "ready"

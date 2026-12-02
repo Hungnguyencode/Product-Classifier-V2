@@ -88,6 +88,14 @@ def _worker_files():
     return files
 
 
+def worker_compatibility_sha256():
+    """Fingerprint covering packaged C05 worker modules, production_worker, and linux_worker."""
+    files = dict(_worker_files())
+    source = Path(__file__).parent
+    files["product_classifier/linux_worker.py"] = (source / "linux_worker.py").read_text(encoding="utf-8")
+    return sha256(json_bytes(files))
+
+
 class ProductionBackend(KaggleBackend):
     def __init__(self, job_dir, admin, *, cli=kaggle_cli, transport=None):
         super().__init__(job_dir, cli=cli)

@@ -42,8 +42,9 @@ from .modal_connection import (
     lookup_deployment,
     lookup_workspace,
     scope_sha,
+    verify_scope_and_worker,
 )
-from .production import ProductionConfig
+from .production import ProductionConfig, worker_compatibility_sha256
 from .production_media import approved_target
 
 
@@ -905,8 +906,10 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
 
         storage = current.get("storage") or {}
         volumes_ready = bool(storage.get("all_ready") or (storage.get("jobs_volume") and storage.get("models_volume")))
+        deployed = False
         if not compatible or not volumes_ready:
             deploy_workspace_infrastructure(approved, credentials, sdk=sdk, audited_setup=True)
+            deployed = True
         elif not storage.get("all_ready") and not storage.get("attempts_dict"):
             try:
                 sdk.Dict.from_name(
@@ -917,6 +920,7 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
                 ).hydrate()
             except Exception:
                 deploy_workspace_infrastructure(approved, credentials, sdk=sdk, audited_setup=True)
+                deployed = True
 
         # An explicitly authorized scope change uses update(), not create(allow_existing=True).
         _require_workspace_setup_approval(approved, audited_setup=True)
@@ -939,12 +943,29 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
             )
             raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=exc_type, detail=detail) from None
 
+        if action == "setup_ai" and not deployed and hasattr(sdk, "Function"):
+            try:
+                probe = sdk.Function.from_name(
+                    cfg.modal_app,
+                    SCOPE_FUNCTION,
+                    environment_name=cfg.modal_environment,
+                    client=client,
+                )
+                verify_scope_and_worker(probe, scope_sha(approved.config), worker_compatibility_sha256())
+            except ConnectionError as exc:
+                if exc.code == "WORKER_VERSION_MISMATCH":
+                    deploy_workspace_infrastructure(approved, credentials, sdk=sdk, audited_setup=True)
+                    deployed = True
+                else:
+                    raise
+
         if action == "setup_ai" and current["model_cache"]["status"] != "ready":
             cache = bootstrap_workspace_model_cache(approved, credentials, sdk=sdk, audited_setup=True)
             if cache["inspection"]["model_cache"]["status"] != "ready":
                 raise ConnectionError("PREFLIGHT_FAILED", stage="preflight")
 
-        transport = connect(approved, credentials, sdk=sdk)
+        expected_worker = worker_compatibility_sha256() if hasattr(sdk, "Function") else None
+        transport = connect(approved, credentials, sdk=sdk, expected_worker_sha256=expected_worker)
         close_client(transport.client)
         saved = save_profile_entry(directory, profile_id=profile.id, workspace=profile.workspace,
                                    scope=approved.config, expires_at=approved.expires_at.isoformat(), replace=True)

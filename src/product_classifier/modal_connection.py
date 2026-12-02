@@ -8,7 +8,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from .modal_backend import ModalTransport, SDK_VERSION, SCOPE_FUNCTION
-from .production import ProductionConfig
+from .production import ProductionConfig, worker_compatibility_sha256
 from .remote import RemoteError
 from .remote_artifacts import json_bytes, sha256
 
@@ -187,11 +187,45 @@ def lookup_deployment(client, app, environment):
     return synchronize_api(lookup)(client, app, environment)
 
 
-def connect(profile, credentials, *, sdk=None, workspace_lookup=lookup_workspace, deployment_lookup=lookup_deployment):
+def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256=None):
+    """Verify server scope hash and (when supplied) remote worker compatibility fingerprint."""
+    if expected_worker_sha256 is None:
+        if probe.remote(expected_scope_sha256) is not True:
+            raise ConnectionError("SCOPE_MISMATCH")
+        return
+    try:
+        matched = probe.remote(expected_scope_sha256, expected_worker_sha256)
+    except TypeError:
+        # Legacy Modal deployment (e.g. v4) whose check_connection_scope only accepts 1 arg.
+        raise ConnectionError("WORKER_VERSION_MISMATCH") from None
+    except Exception as exc:
+        msg = str(exc)
+        if "positional argument" in msg or "unexpected keyword argument" in msg:
+            raise ConnectionError("WORKER_VERSION_MISMATCH") from None
+        raise
+    if matched is True:
+        return
+    if probe.remote(expected_scope_sha256) is True:
+        raise ConnectionError("WORKER_VERSION_MISMATCH")
+    raise ConnectionError("SCOPE_MISMATCH")
+
+
+def connect(
+    profile,
+    credentials,
+    *,
+    sdk=None,
+    workspace_lookup=lookup_workspace,
+    deployment_lookup=lookup_deployment,
+    expected_worker_sha256=...,
+):
     if not is_profile_approved_for_ai(profile):
         raise ConnectionError("APPROVAL_REQUIRED")
     if profile.expires_at <= datetime.now(timezone.utc):
         raise ConnectionError("APPROVAL_EXPIRED")
+    use_real_sdk = sdk is None
+    if expected_worker_sha256 is ...:
+        expected_worker_sha256 = worker_compatibility_sha256() if use_real_sdk else None
     if sdk is None:
         import modal as sdk
         from modal.config import config as sdk_config
@@ -251,8 +285,7 @@ def connect(profile, credentials, *, sdk=None, workspace_lookup=lookup_workspace
                 current.hydrate()
                 if current.object_id != transport.binding["scope_function_id"]:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
-                if current.remote(transport.binding["scope_sha256"]) is not True:
-                    raise ConnectionError("SCOPE_MISMATCH")
+                verify_scope_and_worker(current, transport.binding["scope_sha256"], expected_worker_sha256)
                 if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
             except ConnectionError:

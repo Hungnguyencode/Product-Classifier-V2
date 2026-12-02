@@ -687,6 +687,15 @@ class C05ProductionEngineAdapter:
                     try:
                         transport = connect(profile, credentials)
                     except ConnectionError as exc:
+                        if exc.code == "WORKER_VERSION_MISMATCH":
+                            if profile_id in self._inspections:
+                                self._inspections[profile_id] = dict(
+                                    self._inspections[profile_id],
+                                    infrastructure_ready=False,
+                                    worker_compatible=False,
+                                    readiness_state="WORKER_VERSION_MISMATCH",
+                                )
+                            raise
                         if is_external_approved or active is not None or exc.code not in ("SCOPE_MISMATCH", "DEPLOYMENT_UNAVAILABLE"):
                             raise
                 if transport is None:
@@ -717,7 +726,17 @@ class C05ProductionEngineAdapter:
                             directory=self.profiles.directory,
                             action="connect_workspace",
                         )
-                        transport = connect(profile, credentials)
+                        try:
+                            transport = connect(profile, credentials)
+                        except ConnectionError as exc:
+                            if exc.code == "WORKER_VERSION_MISMATCH":
+                                self._inspections[profile_id] = dict(
+                                    inspection,
+                                    infrastructure_ready=False,
+                                    worker_compatible=False,
+                                    readiness_state="WORKER_VERSION_MISMATCH",
+                                )
+                            raise
                 if active is not None:
                     if binding != transport.binding:
                         close_client(transport.client)

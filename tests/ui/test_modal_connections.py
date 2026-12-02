@@ -319,3 +319,94 @@ def test_modal_connection_http_keeps_demo_and_redacts(setup, tmp_path):
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_worker_version_compatibility_check_blocks_outdated_deployment_and_matches_current(tmp_path):
+    from product_classifier.production import worker_compatibility_sha256
+
+    cfg = configuration()
+    expected_worker = worker_compatibility_sha256()
+    assert len(expected_worker) == 64
+
+    profile = mc.Profile(
+        id="company-a",
+        workspace="company-a",
+        config=cfg,
+        expires_at=mc.datetime(2099, 1, 1, tzinfo=mc.timezone.utc),
+    )
+
+    mode = {"behavior": "match"}
+
+    class Client:
+        @classmethod
+        def from_credentials(cls, tid, tsec):
+            c = SimpleNamespace(workspace=tid, closed=False)
+            c.close = lambda: setattr(c, "closed", True)
+            return c
+
+    class Handle:
+        def __init__(self, obj_id):
+            self.object_id = obj_id
+
+        def hydrate(self):
+            return None
+
+        def remote(self, *args):
+            b = mode["behavior"]
+            if b == "legacy_v4_typeerror":
+                if len(args) > 1:
+                    raise TypeError("check_connection_scope() takes 1 positional argument but 2 were given")
+                return args[0] == mc.scope_sha(cfg)
+            if b == "legacy_v4_remote_error":
+                if len(args) > 1:
+                    raise RuntimeError("TypeError: check_connection_scope() takes 1 positional argument but 2 were given")
+                return args[0] == mc.scope_sha(cfg)
+            if b == "worker_mismatch":
+                return len(args) == 1 and args[0] == mc.scope_sha(cfg)
+            if b == "scope_mismatch":
+                return False
+            return len(args) == 2 and args[0] == mc.scope_sha(cfg) and args[1] == expected_worker
+
+    sdk = SimpleNamespace(
+        Client=Client,
+        Function=SimpleNamespace(from_name=lambda app, fn, *, environment_name, client: Handle(f"fu-{fn}")),
+        Volume=SimpleNamespace(from_name=lambda name, *, environment_name, client: Handle(f"vo-{name}")),
+        Dict=SimpleNamespace(from_name=lambda name, *, environment_name, client: Handle(f"di-{name}")),
+    )
+
+    # 1. Matching worker version succeeds
+    transport = mc.connect(
+        profile,
+        ("company-a", "PRIVATE-FIXTURE"),
+        sdk=sdk,
+        workspace_lookup=lambda c: c.workspace,
+        deployment_lookup=lambda c, a, e: ("ap-1", 5),
+        expected_worker_sha256=expected_worker,
+    )
+    assert transport.binding["deployment_version"] == 5
+    mc.close_client(transport.client)
+
+    # 2. Legacy v4 worker (TypeError or wrapped RemoteError) and mismatched worker SHA fail closed with WORKER_VERSION_MISMATCH
+    for bad_mode in ("legacy_v4_typeerror", "legacy_v4_remote_error", "worker_mismatch"):
+        mode["behavior"] = bad_mode
+        with pytest.raises(mc.ConnectionError, match="^WORKER_VERSION_MISMATCH$"):
+            mc.connect(
+                profile,
+                ("company-a", "PRIVATE-FIXTURE"),
+                sdk=sdk,
+                workspace_lookup=lambda c: c.workspace,
+                deployment_lookup=lambda c, a, e: ("ap-1", 4),
+                expected_worker_sha256=expected_worker,
+            )
+
+    # 3. Scope mismatch is still distinguished cleanly from worker version mismatch
+    mode["behavior"] = "scope_mismatch"
+    with pytest.raises(mc.ConnectionError, match="^SCOPE_MISMATCH$"):
+        mc.connect(
+            profile,
+            ("company-a", "PRIVATE-FIXTURE"),
+            sdk=sdk,
+            workspace_lookup=lambda c: c.workspace,
+            deployment_lookup=lambda c, a, e: ("ap-1", 5),
+            expected_worker_sha256=expected_worker,
+        )
