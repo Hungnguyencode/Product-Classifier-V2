@@ -378,6 +378,8 @@ def _format_c05_status(
         "state": ui_state,
         "remote_state": remote_state,
         "last_known_state": last_known,
+        "can_resume_verified_parent": bool(snap.get("provider") == "modal" and
+                                            remote_state in ("FAILED", "CANCELLED") and snap.get("resume_from")),
         "provider": snap.get("provider") or "kaggle",
         "modal_connection": _public_binding(snap.get("modal_connection")),
         "attempt": snap.get("attempt", 0),
@@ -974,7 +976,10 @@ class C05ProductionEngineAdapter:
             except RuntimeError as exc:
                 if self.profiles is not None and hasattr(exc, "code"):
                     self._connection_error = exc.code
-                raise
+                if not (self.profiles is not None and isinstance(exc, RemoteError)
+                        and backend.status().get("state") == "SUBMITTING"):
+                    raise
+                # A claim may already exist. Give the coordinator the ID to poll it.
             self._started_at[job_id] = time.monotonic()
             self._last_observed_remote_state[job_id] = str(backend.status().get("state", "QUEUED"))
             return job_id

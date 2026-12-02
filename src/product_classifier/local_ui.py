@@ -68,7 +68,9 @@ MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB raw file limit
 MAX_BODY_BYTES = 22 * 1024 * 1024  # ~15 MiB base64 JSON envelope limit
 SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 ALLOWED_UPLOAD_EXTS = frozenset({".csv", ".xlsx"})
-MAX_AUTO_RESUME_ATTEMPTS = 250
+MAX_AUTO_RESUME_ATTEMPTS = 250  # Legacy C03/Kaggle cap.
+MODAL_ATTEMPT_LIMIT = 9999  # Modal attempt-key range.
+MODAL_RECOVERY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30)
 
 EXPORT_KEY_TO_FILENAME = {
     "personalized_csv": "Personalized.csv",
@@ -314,6 +316,10 @@ class EngineManagedJob:
     export_summary: ExportSummary | None = None
     error_message: str | None = None
     active: bool = False
+    auto_resume: bool | None = None
+    pause_requested: bool = False
+    max_rows: int | None = None
+    recovering: bool = False
 
     def observe(self, snapshot: dict[str, Any]) -> None:
         if snapshot.get("processed") is None and self.status_snapshot.get("processed") is not None:
@@ -354,6 +360,10 @@ class EngineManagedJob:
             **({"selection": self.loaded.selection} if self.loaded.selection is not None else {}),
             "state": self.status_snapshot.get("state", "STARTING"),
             "remote_state": self.status_snapshot.get("remote_state"),
+            "coordinator_active": self.active,
+            "can_resume_verified_parent": self.status_snapshot.get("can_resume_verified_parent", False),
+            "pause_requested": self.pause_requested,
+            "recovering": self.recovering,
             "attempt": self.status_snapshot.get("attempt"),
             "remote_ref": self.status_snapshot.get("remote_ref"),
             "processed": self.status_snapshot.get("processed"),
@@ -407,7 +417,7 @@ class LocalUIApp:
         self.demo_step_delay = demo_step_delay
         self.engine_poll_interval = max(0.005, float(engine_poll_interval))
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._demo_jobs: dict[str, LocalDemoJob] = {}
         self._engine_jobs: dict[str, EngineManagedJob] = {}
         self._remote_jobs: dict[str, RemoteManagedJob] = {}
@@ -699,8 +709,18 @@ class LocalUIApp:
                 export_summary=exp,
                 active=False,
             )
+            if self._is_managed_modal():
+                try:
+                    policy = json.loads((job_dir / "ui-resume.json").read_bytes())
+                    managed.auto_resume = policy["auto_resume"] is True
+                    managed.pause_requested = policy["paused"] is not False
+                    managed.max_rows = policy.get("max_rows")
+                except FileNotFoundError:
+                    pass  # Old jobs reconcile the last attempt on reconnect, without submitting.
+                except (OSError, ValueError, KeyError, TypeError):
+                    managed.pause_requested = True
             with self._lock:
-                self._engine_jobs[jid] = managed
+                self._engine_jobs.setdefault(jid, managed)
             recovered_list.append(managed.to_dict())
         return recovered_list
 
@@ -768,6 +788,7 @@ class LocalUIApp:
             self._engine_jobs[managed_id] = managed
 
         should_auto_resume = self._resolve_auto_resume(auto_resume)
+        self._set_engine_policy(managed, should_auto_resume, max_rows)
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, max_rows, should_auto_resume),
@@ -809,10 +830,11 @@ class LocalUIApp:
             managed.finished_at = None
             managed.error_message = None
 
-        should_auto_resume = self._resolve_auto_resume(auto_resume)
+        should_auto_resume = (managed.auto_resume is True if self._is_managed_modal()
+                              else self._resolve_auto_resume(auto_resume))
         threading.Thread(
             target=self._run_engine_lifecycle,
-            args=(managed, None, should_auto_resume),
+            args=(managed, managed.max_rows, should_auto_resume),
             daemon=True,
         ).start()
         return managed
@@ -837,13 +859,17 @@ class LocalUIApp:
                 raise RuntimeError(
                     f"Duplicate submission blocked: job {job_id} is {cur_state}. Monitor existing attempt first."
                 )
-            if cur_state != "INTERRUPTED":
+            if cur_state != "INTERRUPTED" and not managed.status_snapshot.get("can_resume_verified_parent"):
                 raise ResultValidationError(
                     f"Only INTERRUPTED/PARTIAL jobs can be resumed (current state: {cur_state})."
                 )
             if isinstance(self._classification_engine, C05ProductionEngineAdapter):
                 self._classification_engine.require_remote_job(job_id)
             previous = managed.status_snapshot
+            if max_rows is None:
+                max_rows = managed.max_rows
+            should_auto_resume = self._resolve_auto_resume(managed.auto_resume if auto_resume is None else auto_resume)
+            self._set_engine_policy(managed, should_auto_resume, max_rows)
             managed.observe(dict(previous, state="STARTING", remote_state="SUBMITTING", processed=None))
             managed.active = True
             managed.finished_at = None
@@ -859,14 +885,16 @@ class LocalUIApp:
                 except Exception:
                     pass
             with self._lock:
-                if snap is not None and snap.get("state") == "INTERRUPTED" and snap.get("attempt") == previous.get("attempt"):
+                if (snap is not None and snap.get("state") == previous.get("state")
+                        and snap.get("attempt") == previous.get("attempt")):
                     managed.status_snapshot = previous
                 else:
                     managed.observe(dict(snap or previous, state="UNKNOWN", remote_state="UNKNOWN", processed=None))
                 managed.active = False
+            if self._is_managed_modal() and snap is not None and snap.get("state") in ("STARTING", "RUNNING", "UNKNOWN"):
+                return self.monitor_engine_job(job_id)
             raise
 
-        should_auto_resume = self._resolve_auto_resume(auto_resume)
         threading.Thread(
             target=self._run_engine_lifecycle,
             args=(managed, max_rows, should_auto_resume),
@@ -874,12 +902,43 @@ class LocalUIApp:
         ).start()
         return managed
 
+    def _is_managed_modal(self) -> bool:
+        return (isinstance(self._classification_engine, C05ProductionEngineAdapter)
+                and self._classification_engine.profiles is not None)
+
+    def _set_engine_policy(self, job, auto_resume, max_rows, *, paused=False):
+        if self._is_managed_modal():
+            path = job.job_dir / "ui-resume.json"
+            temporary = path.with_suffix(".tmp")
+            with self._lock:
+                temporary.write_text(json.dumps({"auto_resume": auto_resume, "max_rows": max_rows,
+                                                 "paused": paused}), encoding="utf-8")
+                temporary.replace(path)
+                job.auto_resume = auto_resume
+                job.max_rows = max_rows
+                job.pause_requested = paused
+
+    def pause_engine_job(self, job_id):
+        if not self._is_managed_modal():
+            raise ValueError("Safe pause is supported for managed Modal jobs only.")
+        job = self.get_engine_job(job_id)
+        self._set_engine_policy(job, job.auto_resume is not False, job.max_rows, paused=True)
+        return job
+
+    def recover_modal_coordination(self):
+        if not self._is_managed_modal():
+            return
+        for item in self.list_engine_jobs():
+            job = self.get_engine_job(item["job_id"])
+            if (item["state"] in ("STARTING", "RUNNING", "UNKNOWN")
+                    or item["state"] == "INTERRUPTED" and job.auto_resume and not job.pause_requested):
+                try:
+                    self.monitor_engine_job(job.job_id)
+                except (PermissionError, RuntimeError):
+                    continue  # Different binding, disconnected, or already monitored.
+
     def _resolve_auto_resume(self, auto_resume: bool | None) -> bool:
-        is_managed_modal = (
-            isinstance(self._classification_engine, C05ProductionEngineAdapter)
-            and self._classification_engine.profiles is not None
-        )
-        if is_managed_modal:
+        if self._is_managed_modal():
             return True if auto_resume is None else bool(auto_resume)
         should_auto_resume = self.admin_config.auto_resume if auto_resume is None else bool(auto_resume)
         return should_auto_resume and self.admin_config.provider != "modal"
@@ -894,10 +953,32 @@ class LocalUIApp:
         engine = self._classification_engine
         resumes_done = 0
         prev_partial_processed: int | None = None
+        modal = self._is_managed_modal()
+        failures = 0
+        resume_failures = 0
         try:
             while True:
-                snap = engine.status(managed.engine_job_id)
+                try:
+                    snap = engine.status(managed.engine_job_id)
+                except (OSError, TimeoutError):
+                    if not modal:
+                        raise
+                    snap = dict(managed.status_snapshot, state="UNKNOWN", remote_state="UNKNOWN", processed=None)
                 state = snap.get("state")
+
+                if state == "UNKNOWN":
+                    with self._lock:
+                        managed.observe(snap)
+                        managed.recovering = modal and failures < len(MODAL_RECOVERY_DELAYS)
+                    if not managed.recovering:
+                        break
+                    time.sleep(MODAL_RECOVERY_DELAYS[failures])
+                    failures += 1
+                    continue
+
+                failures = 0
+                with self._lock:
+                    managed.recovering = False
 
                 if state in ("STARTING", "RUNNING"):
                     with self._lock:
@@ -905,43 +986,60 @@ class LocalUIApp:
                     time.sleep(self.engine_poll_interval)
                     continue
 
-                if state == "UNKNOWN":
-                    # Stop honestly without fabricating progress or auto-resubmitting
-                    with self._lock:
-                        managed.observe(snap)
-                    break
-
                 if state == "INTERRUPTED":
+                    cur_proc = snap.get("processed")
+                    made_progress = (not modal or type(cur_proc) is int and cur_proc > 0) and (
+                        prev_partial_processed is None or type(cur_proc) is not int
+                        or cur_proc > prev_partial_processed)
+                    within_limit = (snap.get("attempt", 0) < MODAL_ATTEMPT_LIMIT if modal
+                                    else resumes_done < MAX_AUTO_RESUME_ATTEMPTS)
+                    with self._lock:
+                        advance = auto_resume and not managed.pause_requested and made_progress and within_limit
+                        if advance:
+                            managed.status_snapshot = dict(snap, state="STARTING", remote_state="SUBMITTING")
+                    if advance:
+                        try:
+                            engine.resume(managed.engine_job_id, max_rows=max_rows)
+                        except Exception as exc:
+                            if not modal:
+                                raise
+                            observed = engine.local_status(managed.engine_job_id)
+                            if observed.get("attempt") != snap.get("attempt") or observed.get("state") != "INTERRUPTED":
+                                # Submission may already have claimed the next attempt. Poll only.
+                                with self._lock:
+                                    managed.observe(observed)
+                                prev_partial_processed = cur_proc
+                                continue
+                            if (isinstance(exc, OSError) or getattr(exc, "code", None) == "CONNECTION_CHECK_FAILED") and resume_failures < len(MODAL_RECOVERY_DELAYS):
+                                with self._lock:
+                                    managed.recovering = True
+                                time.sleep(MODAL_RECOVERY_DELAYS[resume_failures])
+                                resume_failures += 1
+                                continue
+                            self._set_engine_policy(managed, auto_resume, max_rows, paused=True)
+                            with self._lock:
+                                managed.error_message = str(exc)
+                        else:
+                            resume_failures = 0
+                            resumes_done += 1
+                            if type(cur_proc) is int:
+                                prev_partial_processed = cur_proc
+                            continue
+                    elif modal and auto_resume and not managed.pause_requested:
+                        self._set_engine_policy(managed, auto_resume, max_rows, paused=True)
                     partial_rows = engine.results(managed.engine_job_id)
-                    exp = None
                     if partial_rows:
                         exp = export_c04_engine_results(
-                            managed.loaded.rows,
-                            partial_rows,
-                            managed.job_dir / "exports",
-                            allow_partial=True,
-                            selection=managed.loaded.selection,
+                            managed.loaded.rows, partial_rows, managed.job_dir / "exports",
+                            allow_partial=True, selection=managed.loaded.selection,
                         )
                         self._write_export_manifest(
-                            managed.job_dir / "exports",
-                            self._current_export_fingerprint(managed.engine_job_id, snap),
+                            managed.job_dir / "exports", self._current_export_fingerprint(managed.engine_job_id, snap),
                         )
+                        with self._lock:
+                            managed.export_summary = exp
                     with self._lock:
                         managed.status_snapshot = snap
-                        if exp is not None:
-                            managed.export_summary = exp
-                    cur_proc = snap.get("processed")
-                    made_progress = (
-                        prev_partial_processed is None
-                        or not isinstance(cur_proc, int)
-                        or cur_proc > prev_partial_processed
-                    )
-                    if isinstance(cur_proc, int):
-                        prev_partial_processed = cur_proc
-                    if auto_resume and made_progress and resumes_done < MAX_AUTO_RESUME_ATTEMPTS:
-                        resumes_done += 1
-                        engine.resume(managed.engine_job_id, max_rows=max_rows)
-                        continue
                     break
 
                 if state == "COMPLETED":
@@ -962,7 +1060,9 @@ class LocalUIApp:
                         managed.status_snapshot = snap
                     break
 
-                # FAILED or unknown terminal state
+                # Terminal provider errors leave the parent checkpoint available for explicit Resume.
+                if modal and managed.auto_resume is not None:
+                    self._set_engine_policy(managed, auto_resume, max_rows, paused=True)
                 with self._lock:
                     managed.observe(snap)
                 break
@@ -975,6 +1075,7 @@ class LocalUIApp:
         finally:
             with self._lock:
                 managed.active = False
+                managed.recovering = False
                 managed.finished_at = time.monotonic()
 
     # --- Real C03 Remote Backend workflow (strictly per C03_CONTRACT.md) ---
@@ -1391,7 +1492,10 @@ def create_server(
                     required = {"profile_id"} if operation == "select" else set()
                     if body.keys() != required or (required and type(body["profile_id"]) is not str):
                         raise ValueError("Invalid connection request")
-                    self._send_json(HTTPStatus.OK, engine.change_connection(operation, body.get("profile_id")))
+                    connection = engine.change_connection(operation, body.get("profile_id"))
+                    if operation == "select":
+                        app.recover_modal_coordination()
+                    self._send_json(HTTPStatus.OK, connection)
                 except ModalConnectionError as exc:
                     status = HTTPStatus.CONFLICT if exc.code in ("JOB_ACTIVE_OR_UNKNOWN", "DISCONNECTED") else HTTPStatus.BAD_REQUEST
                     self._send_json(status, {"error": exc.code})
@@ -1585,6 +1689,16 @@ def create_server(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": msg, "user_message_vi": humanize_error_vi(msg)})
                     return
                 self._send_json(HTTPStatus.OK, managed.to_dict())
+                return
+
+            if path.startswith("/api/engine/pause/"):
+                job_id = path.removeprefix("/api/engine/pause/")
+                try:
+                    self._send_json(HTTPStatus.OK, app.pause_engine_job(job_id).to_dict())
+                except KeyError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown job"})
+                except (ValueError, OSError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Could not persist safe pause"})
                 return
 
             if path.startswith("/api/engine/monitor/"):

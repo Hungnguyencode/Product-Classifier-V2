@@ -322,9 +322,8 @@
                 <div class="field">
                   <label for="advAutoResumeSelect">Tự động tiếp tục giữa các lượt GPU</label>
                   <select id="advAutoResumeSelect" class="select">
-                    <option value="default">Tự động chạy đến hết tệp (mặc định)</option>
-                    <option value="true">Bật tự động tiếp tục</option>
-                    <option value="false">Tạm dừng sau mỗi lượt để kiểm tra</option>
+                    <option value="true">Tự động chạy đến hết tệp</option>
+                    <option value="false">Tạm dừng sau mỗi lượt</option>
                   </select>
                 </div>
               </div>
@@ -369,6 +368,7 @@
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;">
                   <button id="procMonitorBtn" type="button" class="btn btn-secondary btn-sm hidden">Theo dõi lại</button>
+                  <button id="pauseEngineBtn" type="button" class="btn btn-secondary btn-sm hidden">Tạm dừng an toàn</button>
                   <button id="resumeEngineBtn" type="button" class="btn btn-primary btn-sm hidden">Tiếp tục phiên</button>
                   <button id="procGoResultsBtn" type="button" class="btn btn-secondary btn-sm hidden">Xem kết quả</button>
                   <button id="procGoExportsBtn" type="button" class="btn btn-primary btn-sm hidden">Xuất tệp</button>

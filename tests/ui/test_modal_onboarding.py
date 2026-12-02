@@ -919,8 +919,9 @@ def test_job_cannot_rotate_scope_and_row_fallback_preserves_ssrf_guard(tmp_path,
         ApprovedMedia(job_doc["media_hosts"], V1Config().max_download_bytes).fetch("http://cdn.example.com/a.png")
 
 
-def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_offline(tmp_path):
-    """Single Start click auto-chains 9 GPU attempts over 4,409 rows with exact PER+FIX+FAILED=4409 and 5 exports."""
+def test_full_4409_rows_auto_resume_conservation_and_exports_offline(tmp_path, monkeypatch):
+    """One Start chains 37 verified attempts, including ambiguous claim and transient outages."""
+    monkeypatch.setattr("product_classifier.local_ui.MODAL_RECOVERY_DELAYS", (0.001,) * 3)
     import csv
     from openpyxl import load_workbook
 
@@ -950,7 +951,10 @@ def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_o
             self._rows = {}
             self._processed = {}
             self._attempts = {}
-            self._batch_size = 500
+            self._batch_size = 120
+            self.calls = []
+            self.transitions = set()
+            self.visited = []
             self._zero_progress_mode = False
 
         def discover_jobs(self):
@@ -970,22 +974,41 @@ def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_o
             self._rows[jid] = rows
             self._processed[jid] = 0
             self._attempts[jid] = 1
+            self.calls.append((jid, 1))
             return jid
 
         def resume(self, job_id, *, max_rows=None):
-            self._attempts[job_id] += 1
+            attempt = self._attempts[job_id] + 1
+            if attempt == 9 and "preclaim" not in self.transitions:
+                self.transitions.add("preclaim")
+                raise mc.ConnectionError("CONNECTION_CHECK_FAILED")
+            self._attempts[job_id] = attempt
+            self.calls.append((job_id, attempt))
+            if attempt == 14:
+                self.transitions.add("lost_submit")
+                raise OSError("fixture lost submit response")
             return job_id
 
         def local_status(self, job_id):
-            return {"job_id": job_id, "state": "STARTING", "remote_state": "QUEUED", "provider": "modal",
+            partial = (job_id, self._attempts[job_id], "verified") in self.transitions
+            return {"job_id": job_id, "state": "INTERRUPTED" if partial else "STARTING",
+                    "remote_state": "PARTIAL" if partial else "QUEUED", "provider": "modal",
                     "attempt": self._attempts[job_id], "row_count": len(self._rows[job_id]),
                     "processed": self._processed[job_id], "pending": len(self._rows[job_id]) - self._processed[job_id],
                     "counts": {"PER": 0, "FIX": 0, "failed": 0}, "devices": [0], "elapsed_seconds": 0.1}
 
         def status(self, job_id):
             total = len(self._rows[job_id])
-            if not self._zero_progress_mode:
-                self._processed[job_id] = min(total, self._processed[job_id] + self._batch_size)
+            attempt = self._attempts[job_id]
+            key = (job_id, attempt)
+            if attempt in (3, 12, 27) and (*key, "outage") not in self.transitions:
+                self.transitions.add((*key, "outage"))
+                return dict(self.local_status(job_id), state="UNKNOWN", remote_state="UNKNOWN", processed=None)
+            if (*key, "verified") not in self.transitions and not self._zero_progress_mode:
+                old = self._processed[job_id]
+                self._processed[job_id] = min(total, old + self._batch_size)
+                self.visited.extend(range(old, self._processed[job_id]))
+            self.transitions.add((*key, "verified"))
             proc = self._processed[job_id]
             done = proc >= total
             per = sum(1 for i in range(proc) if i >= 150 and i % 2 == 0)
@@ -1027,7 +1050,7 @@ def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_o
     draft = ui_app.validate_upload("merged_designs_4409.csv", csv_bytes)
     assert len(draft.loaded.rows) == total_rows
 
-    # 2. Start ONCE with auto_resume=None (default) -> MUST auto-chain all 9 attempts to COMPLETED!
+    # 2. Start once with backend-default automatic mode.
     managed = ui_app.start_engine_job(draft.job_id)
     deadline = time.time() + 30
     while managed.active and time.time() < deadline:
@@ -1035,7 +1058,10 @@ def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_o
     assert not managed.active
     snap = managed.to_dict()
     assert snap["state"] == "COMPLETED"
-    assert snap["attempt"] == 9
+    assert snap["attempt"] == 37
+    assert engine.calls == [(managed.job_id, n) for n in range(1, 38)]
+    assert engine.visited == list(range(total_rows))
+    assert {"preclaim", "lost_submit"} <= engine.transitions
     assert snap["processed"] == total_rows
     assert snap["counts"]["PER"] + snap["counts"]["FIX"] + snap["counts"]["failed"] == total_rows
     assert snap["counts"]["failed"] == 150
@@ -1070,7 +1096,8 @@ def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_o
         time.sleep(0.02)
     assert not m2.active
     assert m2.to_dict()["state"] == "INTERRUPTED"
-    assert m2.to_dict()["attempt"] == 2  # attempt 1 (0 rows) -> 1 resume attempt 2 (still 0 rows) -> stopped!
+    assert m2.to_dict()["attempt"] == 1
+    assert m2.pause_requested
 
 
 def test_rc10_modal_app_entry_disables_redundant_source_automount():

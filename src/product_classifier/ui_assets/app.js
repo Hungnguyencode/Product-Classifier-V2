@@ -1733,7 +1733,7 @@
         if (mode === "v2_engine") updateEngineSnapshot(snap);
         else state.viewedJob.data = snap;
         renderProcessing();
-        if (["COMPLETED", "FAILED", "INTERRUPTED", "UNKNOWN", "CANCELLED"].includes(snap.state)) {
+        if (!snap.coordinator_active && ["COMPLETED", "FAILED", "INTERRUPTED", "UNKNOWN", "CANCELLED"].includes(snap.state)) {
           stopPolling();
           await refreshJobs();
           if (state.viewedJob.jobId === jobId && state.viewedJob.mode === mode &&
@@ -1830,6 +1830,10 @@
       statusText.textContent = "Đang gửi yêu cầu tiếp tục. Tiến độ hiện tại lấy từ checkpoint đã xác minh.";
     } else if (st === "INTERRUPTED") {
       statusText.textContent = `Phiên tạm dừng ở ${job.processed}/${job.row_count} sản phẩm. Bạn có thể tải bản xuất một phần hoặc nhấn Tiếp tục phiên.`;
+    } else if (job.recovering) {
+      statusText.textContent = "Đang tự khôi phục kết nối";
+    } else if (job.pause_requested && job.coordinator_active) {
+      statusText.textContent = "Đang đợi lượt hiện tại hoàn tất để tạm dừng.";
     } else if (st === "UNKNOWN") {
       statusText.textContent = "Trạng thái từ xa chưa xác định (UNKNOWN). Không gửi lại phiên mới; hãy nhấn Theo dõi lại.";
     } else if (st === "FAILED") {
@@ -1838,9 +1842,14 @@
       statusText.textContent = `Đang theo dõi phiên (${formatStateVi(job.state, job.remote_state)}).`;
     }
 
-    const canMonitor = !isDemo && ["STARTING", "RUNNING", "UNKNOWN"].includes(st);
+    const canMonitor = !isDemo && !job.coordinator_active && ["STARTING", "RUNNING", "UNKNOWN"].includes(st);
     const resumeCheck = modalResumeCheck(job);
-    const canShowResume = !isDemo && st === "INTERRUPTED";
+    const canShowResume = !isDemo && !job.coordinator_active && (st === "INTERRUPTED" || job.can_resume_verified_parent);
+    const pauseBtn = $("pauseEngineBtn");
+    if (pauseBtn) {
+      pauseBtn.classList.toggle("hidden", isDemo || job.provider !== "modal" || !job.coordinator_active);
+      pauseBtn.disabled = Boolean(job.pause_requested);
+    }
     const hasResults = ["COMPLETED", "INTERRUPTED"].includes(st);
     $("procMonitorBtn").classList.toggle("hidden", !canMonitor);
     $("resumeEngineBtn").classList.toggle("hidden", !canShowResume);
@@ -1854,7 +1863,7 @@
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Chưa thể tiếp tục trên kết nối hiện tại:</strong> ${escapeHtml(resumeCheck.reason)}</div></div></div>`;
     } else if (st === "INTERRUPTED") {
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Đã lưu điểm dừng an toàn:</strong> ${escapeHtml(job.processed)}/${escapeHtml(job.row_count)} sản phẩm đã được lưu. Nhấn <strong>Tiếp tục phiên</strong> để chạy nốt phần còn lại.</div></div></div>`;
-    } else if (st === "UNKNOWN") {
+    } else if (st === "UNKNOWN" && !job.recovering) {
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Cảnh báo trạng thái chưa xác định (UNKNOWN):</strong> Tạm mất xác nhận từ máy chủ. <strong>Không tạo phiên trùng</strong> — hãy nhấn <strong>Theo dõi lại</strong>.</div></div></div>`;
     } else {
       recBox.innerHTML = "";
@@ -1918,7 +1927,7 @@
 
   async function handleResumeEngineJob(jobId) {
     const previous = state.engineJobs.find((job) => job.job_id === jobId);
-    if (!previous || previous.state !== "INTERRUPTED" || state.submitting) return;
+    if (!previous || (previous.state !== "INTERRUPTED" && !previous.can_resume_verified_parent) || previous.coordinator_active || state.submitting) return;
     const check = modalResumeCheck(previous);
     if (!check.allowed) {
       showToast(check.reason || "Không thể tiếp tục phiên trên kết nối hiện tại.", "fail");
@@ -2027,7 +2036,7 @@
           : "";
       const canMonitor = !isDemo && ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state);
       const resumeCheck = modalResumeCheck(j);
-      const showResume = !isDemo && j.state === "INTERRUPTED";
+      const showResume = !isDemo && !j.coordinator_active && (j.state === "INTERRUPTED" || j.can_resume_verified_parent);
       const canResults = ["COMPLETED", "INTERRUPTED"].includes(j.state);
       const ts = formatTimestampVi(j.created_at);
       html += `
@@ -2972,6 +2981,26 @@
     $("startBtn").addEventListener("click", handleStartDemoJob);
 
     // Processing
+    $("pauseEngineBtn")?.addEventListener("click", async () => {
+      const button = $("pauseEngineBtn");
+      const id = state.viewedJob.jobId;
+      if (!id || button.disabled) return;
+      button.disabled = true;
+      try {
+        const response = await fetch(`/api/engine/pause/${encodeURIComponent(id)}`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+        });
+        if (!response.ok) throw new Error("pause");
+        const snapshot = await response.json();
+        if (state.viewedJob.jobId === id) {
+          updateEngineSnapshot(snapshot);
+          renderProcessing();
+        }
+      } catch (_) {
+        button.disabled = false;
+        showToast("Chưa xác nhận được tạm dừng an toàn.", "fail");
+      }
+    });
     $("resumeEngineBtn").addEventListener("click", () => handleResumeEngineJob(state.viewedJob.jobId));
     $("procMonitorBtn").addEventListener("click", () => handleMonitorEngineJob(state.viewedJob.jobId));
     $("procGoResultsBtn").addEventListener("click", () => switchView("results"));
