@@ -1,0 +1,14 @@
+# Kết nối Modal · Leader và IT
+
+1. Mở **Cài đặt & Kết nối → Thêm tài khoản**. Chọn đăng nhập qua trình duyệt và chọn workspace công ty trên Modal. Nếu đã có hồ sơ RC.5, chọn lại hồ sơ đó. Ứng dụng dùng chứng thực đã lưu nếu còn hợp lệ và kiểm tra workspace tự động.
+2. Xem tên workspace. Nếu hạ tầng đã có, chọn **Kết nối**. Nếu cần thiết lập, chọn **Thiết lập AI**. Tài khoản Owner hoặc Manager thực hiện xác nhận quyền công ty, workspace và chi phí một lần. Ứng dụng triển khai trước, rồi khởi tạo cache T4 nếu thiếu. Hạ tầng đã có và quyền chạy AI được hiển thị riêng.
+3. Nếu AI đang khóa, mở **Phân loại mới**, nhập CSV/XLSX, chọn sheet và khoảng dòng rồi cập nhật xem trước. Mở **Quản lý nguồn AI → Bật AI / cập nhật nguồn**. Owner hoặc Manager đánh dấu đúng những host HTTPS được công ty cho phép và xác nhận. Nguồn đã chọn thay thế phạm vi hiện hành. Hạn là bảy ngày theo chính sách ứng dụng. Nhấn **Kết nối** để xác minh scope trên server trước khi Start.
+4. Nếu host bị chặn, sửa phạm vi dữ liệu hoặc liên hệ IT để xác minh nguồn. Chỉ dùng HTTPS và host được phép. Redirect phải qua các guard hiện hành. Với nhiều deployment, dùng **Nâng cao** để chọn chính xác đích được IT chỉ định.
+5. Trước khi đổi tài khoản, xử lý xong phiên active/UNKNOWN. **Ngắt kết nối** rồi chọn hồ sơ khác. Resume dùng đúng hồ sơ và deployment gốc. Xóa hồ sơ yêu cầu xác nhận ID, giữ lịch sử trên máy. Việc thu hồi token và dừng tài nguyên cloud do IT quản lý.
+
+## Bàn giao IT
+
+- Xác nhận quyền dữ liệu, workspace và billing thuộc công ty. Tài khoản quản trị bắt buộc có vai trò Owner/Manager do SDK xác minh. Service token dùng kết nối vào scope đã được cấp nếu phù hợp, nhưng không tạo phê duyệt mới trong giao diện. Nếu Modal không cho đọc membership hoặc không trả danh tính người dùng, bước cấp quyền dừng. IT xác minh người thực sự có thẩm quyền dữ liệu và giới hạn chi phí trước khi xác nhận.
+- Sự kiện xác nhận lưu trong thư mục dữ liệu `config/modal-scope-audit`. Chỉ gồm mã audit, định danh workspace, dấu vân tay người xác nhận, thời gian, scope, host và hash tệp nguồn nếu có. Giữ riêng ngoài tài liệu phân phối. Đồng bộ client/server dùng Secret `<app>-scope`. `check_connection_scope` kiểm fingerprint trước Start/Resume. Worker đóng gói mới cũng kiểm hạn; app triển khai theo phiên bản cũ dựa vào hạn ở client và cần IT đóng Secret theo thời hạn đã giao.
+- Khi cập nhật scope, giao diện dừng nếu có checkpoint còn khôi phục ở đích đó. Hoàn thành lượt trước khi đổi scope. Nếu hết hạn với job đang tạm dừng, giữ checkpoint và chuyển IT đối soát quy trình, tránh gửi lại thành job khác.
+- Kiểm quota/billing, quyền quản trị, retention, Volume `<app>-jobs`/`<app>-models` và Dict `<app>-attempts`. Khi đóng pilot, kiểm job và usage, ngắt phiên, thu hồi credential và đóng scope theo phê duyệt. Giữ bằng chứng được phép lưu.
