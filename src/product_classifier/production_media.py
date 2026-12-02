@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 _REDIRECT_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 # Strictly bounded HTTPS redirect destinations permitted ONLY as a redirect hop
-# after an approved source host in self.hosts responds with 301/302/303/307/308.
+# from the matching approved source, with same-host continuation only.
 # Every hop still enforces https://, port 443, no userinfo/fragment, and global public IP via _PublicHTTPS.
 _VERIFIED_REDIRECT_TARGETS = {
     "www.dropbox.com": (".dl.dropboxusercontent.com",),
@@ -96,11 +96,10 @@ class ApprovedMedia:
         self.byte_limit = byte_limit
 
     def fetch(self, url):
-        origin_host = None
+        previous_host = None
         for hop in range(4):
             if hop == 0:
                 parts = approved_target(url, self.hosts)
-                origin_host = parts.hostname
                 url = _normalize_verified_url(url, parts)
                 parts = approved_target(url, self.hosts)
             else:
@@ -111,9 +110,11 @@ class ApprovedMedia:
                         candidate = urlsplit(url)
                     except ValueError:
                         raise MediaAccessError("Invalid media URL") from None
-                    if not (candidate.hostname and _verified_redirect_allowed(origin_host, candidate.hostname)):
+                    if not (candidate.hostname and (candidate.hostname == previous_host
+                            or previous_host in self.hosts and _verified_redirect_allowed(previous_host, candidate.hostname))):
                         raise
                     parts = approved_target(url, (candidate.hostname,))
+            previous_host = parts.hostname
             connection = _PublicHTTPS(parts.hostname, timeout=35)
             try:
                 target = parts.path or "/"

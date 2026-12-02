@@ -788,78 +788,6 @@ def _scope_payload(profile):
     return payload
 
 
-def activate_workspace_scope(
-    profile: Profile,
-    credentials: tuple[str, str],
-    *,
-    directory: Path,
-    hosts: tuple[str, ...] = (),
-    upload_sha256: str | None = None,
-    action: str = "connect_workspace",
-    sdk=None,
-) -> tuple[Profile, str]:
-    """Verify real workspace admin role, sync <app>-scope Secret, and persist audited grant."""
-    sdk = _check_sdk_runtime(sdk)
-    cfg = profile.config
-    effective_hosts = tuple(sorted(set(hosts))) if hosts else (AUTO_POLICY_HOST,)
-    client = sdk.Client.from_credentials(*credentials)
-    try:
-        identity = _role_and_identity(client, profile.workspace)
-        now = datetime.now(timezone.utc)
-        audit_id = "audit-" + uuid.uuid4().hex
-        approved = replace(
-            profile,
-            expires_at=now + timedelta(days=GUIDED_SCOPE_DAYS),
-            config=replace(
-                cfg,
-                provider_permitted=True,
-                media_hosts=effective_hosts,
-                written_approval=audit_id,
-                data_approval=audit_id,
-            ),
-        )
-        audit = {
-            "id": audit_id,
-            "confirmed_at": now.isoformat(),
-            "expires_at": approved.expires_at.isoformat(),
-            "workspace": profile.workspace,
-            "profile_id": profile.id,
-            "app": cfg.modal_app,
-            "environment": cfg.modal_environment,
-            "action": action,
-            "media_hosts": list(effective_hosts),
-            "input_sha256": upload_sha256,
-            "max_seconds": cfg.max_seconds,
-            "confirmed_compute_and_data_authority": True,
-            **identity,
-        }
-        _atomic_write_text(Path(directory) / "modal-scope-audit" / f"{audit_id}.json", json.dumps(audit, indent=2))
-        secret_name = f"{cfg.modal_app}-scope"
-        try:
-            sdk.Secret.objects.create(
-                secret_name,
-                _scope_payload(approved),
-                allow_existing=True,
-                environment_name=cfg.modal_environment,
-                client=client,
-            )
-            secret = sdk.Secret.from_name(secret_name, environment_name=cfg.modal_environment, client=client)
-            secret.update(_scope_payload(approved))
-        except Exception:
-            raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret") from None
-        saved = save_profile_entry(
-            Path(directory),
-            profile_id=profile.id,
-            workspace=profile.workspace,
-            scope=approved.config,
-            expires_at=approved.expires_at.isoformat(),
-            replace=True,
-        )
-        return saved, audit_id
-    finally:
-        close_client(client)
-
-
 def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sha256=None):
     """Convert an explicit confirmation and a verified role into a bounded provider operation."""
     from .modal_connection import connect
@@ -901,7 +829,7 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
                  "workspace": profile.workspace, "profile_id": profile.id, "app": cfg.modal_app,
                  "environment": cfg.modal_environment, "action": action, "media_hosts": list(effective_hosts),
                  "input_sha256": upload_sha256, "max_seconds": cfg.max_seconds,
-                 "confirmed_compute_and_data_authority": True, **identity}
+                 "confirmed_compute_authority": True, "confirmed_data_authority": bool(hosts), **identity}
         _atomic_write_text(directory / "modal-scope-audit" / f"{audit_id}.json", json.dumps(audit, indent=2))
 
         storage = current.get("storage") or {}

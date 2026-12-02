@@ -637,16 +637,11 @@ class C05ProductionEngineAdapter:
             profile_id = snap.get("profile_id")
             if isinstance(insp, dict) and profile_id:
                 self._inspections[profile_id] = insp
-            if profile_id and (self._connection is None or self._connection[0].id != profile_id) and not self.find_active_or_unknown_job():
-                try:
-                    self.change_connection("select", profile_id)
-                except Exception:
-                    pass
         return snap
 
     def change_connection(self, operation, profile_id=None):
         from .modal_connection import ConnectionError, close_client, connect, is_profile_approved_for_ai
-        from .modal_onboarding import activate_workspace_scope, discover_target, inspect_workspace, save_profile_entry
+        from .modal_onboarding import discover_target, inspect_workspace, save_profile_entry
 
         with _submission_lock(self.jobs_root):
             if self._setup_busy():
@@ -688,13 +683,13 @@ class C05ProductionEngineAdapter:
                         transport = connect(profile, credentials)
                     except ConnectionError as exc:
                         if exc.code == "WORKER_VERSION_MISMATCH":
-                            if profile_id in self._inspections:
-                                self._inspections[profile_id] = dict(
-                                    self._inspections[profile_id],
-                                    infrastructure_ready=False,
-                                    worker_compatible=False,
-                                    readiness_state="WORKER_VERSION_MISMATCH",
-                                )
+                            inspection = self._inspections.get(profile_id)
+                            if inspection is None:
+                                inspection = inspect_workspace(profile, credentials)
+                            self._inspections[profile_id] = dict(
+                                inspection, infrastructure_ready=False, worker_compatible=False,
+                                readiness_state="WORKER_VERSION_MISMATCH",
+                            )
                             raise
                         if is_external_approved or active is not None or exc.code not in ("SCOPE_MISMATCH", "DEPLOYMENT_UNAVAILABLE"):
                             raise
@@ -720,23 +715,9 @@ class C05ProductionEngineAdapter:
                             raise ConnectionError("WORKSPACE_MISMATCH")
                         if not inspection.get("infrastructure_ready"):
                             raise ConnectionError("SETUP_REQUIRED")
-                        profile, _ = activate_workspace_scope(
-                            profile,
-                            credentials,
-                            directory=self.profiles.directory,
-                            action="connect_workspace",
-                        )
-                        try:
-                            transport = connect(profile, credentials)
-                        except ConnectionError as exc:
-                            if exc.code == "WORKER_VERSION_MISMATCH":
-                                self._inspections[profile_id] = dict(
-                                    inspection,
-                                    infrastructure_ready=False,
-                                    worker_compatible=False,
-                                    readiness_state="WORKER_VERSION_MISMATCH",
-                                )
-                            raise
+                        # Connecting is a verification operation. Only the explicit setup
+                        # confirmation may grant or replace a server-side data scope.
+                        raise ConnectionError("APPROVAL_REQUIRED")
                 if active is not None:
                     if binding != transport.binding:
                         close_client(transport.client)
@@ -951,29 +932,14 @@ class C05ProductionEngineAdapter:
                     raise PermissionError("No authorized Modal connection")
                 self._check_connection(remote=False)
                 profile, transport, _ = self._connection
-                if profile.config.written_approval.startswith("audit-"):
-                    from .modal_connection import close_client, connect
-                    from .modal_onboarding import AUTO_POLICY_HOST, activate_workspace_scope, media_host_summary
-                    from .remote_artifacts import json_bytes, sha256
+                allow_fallback = profile.config.written_approval.startswith("audit-")
+                if allow_fallback:
+                    from .modal_onboarding import AUTO_POLICY_HOST, media_host_summary
 
-                    allow_fallback = True
-                    derived = tuple(sorted(item["hostname"] for item in media_host_summary(rows)["hosts"]))
-                    target_hosts = derived or (AUTO_POLICY_HOST,)
-                    if not set(target_hosts) <= set(profile.config.media_hosts):
-                        credentials = self.profiles.credentials(profile)
-                        updated_profile, _ = activate_workspace_scope(
-                            profile,
-                            credentials,
-                            directory=self.profiles.directory,
-                            hosts=target_hosts,
-                            upload_sha256=sha256(json_bytes({"rows": rows})),
-                            action="auto_job_scope",
-                        )
-                        new_transport = connect(updated_profile, credentials)
-                        old_client = transport.client
-                        self._connection = (updated_profile, new_transport, self._credential_digest(credentials))
-                        profile, transport = updated_profile, new_transport
-                        close_client(old_client)
+                    derived = {item["hostname"] for item in media_host_summary(rows)["hosts"]}
+                    if (profile.config.media_hosts == (AUTO_POLICY_HOST,)
+                            or not derived.issubset(profile.config.media_hosts)):
+                        raise PermissionError("MEDIA_SCOPE_REQUIRED")
                 backend = ProductionBackend(job_dir, profile.config, transport=transport)
             else:
                 backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)

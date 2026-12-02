@@ -387,6 +387,15 @@ def test_verified_https_redirect_chains_preserve_ssrf_and_block_unverified_targe
         with pytest.raises(production_media.MediaAccessError):
             production_media.ApprovedMedia((origin,), 1024).fetch(f"https://{origin}/start")
 
+    # Another allowed host may be visited but cannot borrow the original host's redirect rule.
+    locations = iter([f"https://{HOST}/second", "https://drive.usercontent.google.com/download"])
+    monkeypatch.setattr(production_media, "_PublicHTTPS", lambda host, **kw: SimpleNamespace(
+        request=lambda *a, **k: None,
+        getresponse=lambda: FakeResponse(302, location=next(locations)), close=lambda: None,
+    ))
+    with pytest.raises(production_media.MediaAccessError):
+        production_media.ApprovedMedia(("drive.google.com", HOST), 1024).fetch("https://drive.google.com/start")
+
     # 4. SSRF non-public DNS resolution on a verified redirect host MUST still be rejected by public_address()
     for bad_ip in ("127.0.0.1", "169.254.169.254", "10.0.0.5", "::ffff:127.0.0.1"):
         monkeypatch.setattr(

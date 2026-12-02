@@ -764,7 +764,7 @@ def test_modal_app_entry_builds_non_serialized_posix_image_from_packaged_dir(tmp
     assert all(p.startswith("/root/product_classifier/") and "\\" not in p for p in source_targets)
 
 
-def test_rc9_one_click_connect_reuses_existing_infra_and_blocks_missing_infra(tmp_path, monkeypatch):
+def test_connect_never_grants_scope_to_old_profiles_even_with_existing_infra(tmp_path, monkeypatch):
     """Connecting to a workspace with existing AI auto-activates audited scope without uploading a file."""
     cfg_dir = tmp_path / "config"
     # Seed a legacy RC.5 placeholder profile (like PO's existing personal-rc5)
@@ -835,20 +835,19 @@ def test_rc9_one_click_connect_reuses_existing_infra_and_blocks_missing_infra(tm
     monkeypatch.setattr(mc, "connect", fake_connect)
 
     engine = build_managed_modal_engine(tmp_path / "work", cfg_dir)
-    # 1. Existing infra + legacy placeholder -> 1-click Connect succeeds and records audited scope
-    connected = engine.change_connection("select", "personal-rc5")
-    assert connected["state"] == "CONNECTED"
-    assert connected["binding"]["workspace"] == "ws-ready"
-    assert len(secret_updates) == 1
-    assert len(list((cfg_dir / "modal-scope-audit").glob("audit-*.json"))) == 1
+    with pytest.raises(mc.ConnectionError, match="APPROVAL_REQUIRED"):
+        engine.change_connection("select", "personal-rc5")
+    assert engine.connection_status()["state"] == "DISCONNECTED"
+    assert secret_updates == []
+    assert not (cfg_dir / "modal-scope-audit").exists()
     # 2. Switch to empty workspace -> fails cleanly with SETUP_REQUIRED so UI offers single 'Thiết lập AI' CTA
     engine.change_connection("disconnect")
     with pytest.raises(mc.ConnectionError, match="SETUP_REQUIRED"):
         engine.change_connection("select", "ws-empty")
 
 
-def test_rc9_auto_job_media_scope_and_row_fallback_preserves_ssrf_guard(tmp_path, monkeypatch):
-    """Managed Modal derives HTTPS hosts per job automatically while ApprovedMedia strictly blocks HTTP/SSRF."""
+def test_job_cannot_rotate_scope_and_row_fallback_preserves_ssrf_guard(tmp_path, monkeypatch):
+    """Keep relative row fallback inside the previously confirmed allowlist."""
     from product_classifier import linux_worker
     from product_classifier.config import V1Config
     from product_classifier.media import MediaLoader
@@ -863,14 +862,6 @@ def test_rc9_auto_job_media_scope_and_row_fallback_preserves_ssrf_guard(tmp_path
     mo.save_profile_entry(cfg_dir, profile_id="co", workspace="co-ws", scope=initial_scope, expires_at="2099-01-01T00:00:00+00:00")
     mo.write_credentials_atomic(cfg_dir, "co", "ak-co", "VALID-SECRET")
 
-    synced_hosts = []
-    def fake_activate(profile, creds, *, directory, hosts=(), upload_sha256=None, action="connect_workspace", sdk=None):
-        synced_hosts.append(hosts)
-        updated = replace(profile, config=replace(profile.config, media_hosts=hosts))
-        mo.save_profile_entry(directory, profile_id=profile.id, workspace=profile.workspace,
-                              scope=updated.config, expires_at=updated.expires_at.isoformat(), replace=True)
-        return updated, "audit-" + "2" * 32
-
     submitted_payloads = []
     def fake_connect(profile, creds, **kw):
         transport = SimpleNamespace(
@@ -884,7 +875,6 @@ def test_rc9_auto_job_media_scope_and_row_fallback_preserves_ssrf_guard(tmp_path
         )
         return transport
 
-    monkeypatch.setattr(mo, "activate_workspace_scope", fake_activate)
     monkeypatch.setattr(mc, "connect", fake_connect)
 
     engine = build_managed_modal_engine(tmp_path / "work", cfg_dir)
@@ -898,9 +888,17 @@ def test_rc9_auto_job_media_scope_and_row_fallback_preserves_ssrf_guard(tmp_path
         {"provider": "P3", "title": "Non-HTTP path", "product_type": "Cap", "size": "",
          "thumbnail": "", "designs": r"\\private\share\file.png"},
     ]
+    with pytest.raises(PermissionError, match="MEDIA_SCOPE_REQUIRED"):
+        engine.start(mixed_rows, filename="mixed.csv")
+    assert not submitted_payloads and not engine.discover_jobs()
+    assert engine.profiles.profiles()["co"].config == initial_scope
+    engine.change_connection("disconnect")
+    approved = replace(initial_scope, media_hosts=("cdn.example.com", "thumb.example.com"))
+    mo.save_profile_entry(cfg_dir, profile_id="co", workspace="co-ws", scope=approved,
+                          expires_at="2099-01-01T00:00:00+00:00", replace=True)
+    engine.change_connection("select", "co")
     job_id = engine.start(mixed_rows, filename="mixed.csv")
     assert job_id and len(submitted_payloads) == 1
-    assert synced_hosts == [("cdn.example.com", "thumb.example.com")]
     job_doc, data_bytes = submitted_payloads[0]
     assert job_doc["media_policy"] == "auto_https_fallback"
     assert job_doc["media_hosts"] == ["cdn.example.com", "thumb.example.com"]
@@ -1165,7 +1163,7 @@ def test_rc10_sanitized_modal_error_detail_and_duplicate_setup_guard(tmp_path, c
     assert snap["error_detail"] == sanitized
 
 
-def test_rc10_guided_setup_resumes_partial_state_and_auto_connects_second_account(tmp_path, monkeypatch):
+def test_guided_setup_resumes_partial_state_and_status_does_not_switch_account(tmp_path, monkeypatch):
     """Partial setup skips re-deploy when app+volumes exist, hydrates attempts dict, and auto-connects on completion."""
     cfg_dir = tmp_path / "config"
     scope_a = _approved_scope(app="pc-a", env="main")
@@ -1240,7 +1238,7 @@ def test_rc10_guided_setup_resumes_partial_state_and_auto_connects_second_accoun
     assert cache_called == ["acc-b"]
     assert res["inspection"]["model_cache"]["status"] == "ready"
 
-    # When connected to acc-a, completing setup on acc-b auto-switches connection to acc-b
+    # Polling a setup result is read-only. An explicit UI selection switches connections.
     engine = build_managed_modal_engine(tmp_path / "work", cfg_dir)
     engine.change_connection("select", "acc-a")
     assert engine.connection_status()["profile_id"] == "acc-a"
@@ -1262,7 +1260,11 @@ def test_rc10_guided_setup_resumes_partial_state_and_auto_connects_second_accoun
             break
         time.sleep(0.02)
     assert snap["state"] == "COMPLETED"
-    assert engine.connection_status()["profile_id"] == "acc-b"
+    assert engine.connection_status()["profile_id"] == "acc-a"
+    assert engine.change_connection("select", "acc-b")["profile_id"] == "acc-b"
+    engine.change_connection("select", "acc-a")
+    engine.get_workspace_setup(started["setup_id"])
+    assert engine.connection_status()["profile_id"] == "acc-a"
 
 
 def test_rc11_guided_setup_upgrades_outdated_worker_without_running_gpu_preflight(tmp_path, monkeypatch):

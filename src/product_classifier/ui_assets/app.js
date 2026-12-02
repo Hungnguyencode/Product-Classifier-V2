@@ -81,7 +81,8 @@
     SETUP_BUSY: "Đang có một tiến trình thiết lập hạ tầng khác đang chạy. Vui lòng chờ hoàn tất.",
     AUTH_CANCELLED: "Đã hủy phiên đăng nhập Modal qua trình duyệt.",
     BROWSER_AUTH_FAILED: "Đăng nhập Modal qua trình duyệt không thành công. Thử lại hoặc dùng cửa sổ chứng thực cục bộ.",
-    APPROVAL_REQUIRED: "Tài khoản chưa đủ quyền tự động bật AI. Cần tài khoản Owner hoặc Manager của workspace.",
+    APPROVAL_REQUIRED: "Nhờ Owner hoặc Manager xác nhận trong Thiết lập AI.",
+    MEDIA_SCOPE_REQUIRED: "Nguồn HTTPS mới cần quản trị viên xác nhận trong Thiết lập AI. Hãy ngắt kết nối trước khi đổi phạm vi.",
     WORKSPACE_ADMIN_REQUIRED: "Cần tài khoản Owner hoặc Manager của workspace trên Modal.",
     INVALID_SCOPE_SOURCES: "Nguồn ảnh trong tệp không hợp lệ.",
     MULTIPLE_AI_DEPLOYMENTS: "Workspace có nhiều ứng dụng AI. Chọn đích trong Nâng cao.",
@@ -571,7 +572,7 @@
           errBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
         }
         updateAdminDiag({ action: `modal_${action}`, status: resp.status, error: data.error || null });
-        if (action === "select" && data.error === "SETUP_REQUIRED" && body && body.profile_id) {
+        if (action === "select" && ["SETUP_REQUIRED", "APPROVAL_REQUIRED"].includes(data.error) && body?.profile_id) {
           setTimeout(() => handleModalInspectProfile(body.profile_id), 0);
         }
       } else {
@@ -886,11 +887,14 @@
   function openScopeDialog() {
     const insp = selectedInspection();
     if (!insp?.workspace_matches) return;
+    const draft = state.importDraft.validated;
+    const hosts = draft?.media_sources?.hosts?.map(item => item.hostname) || [];
     $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Thiết lập AI cho Modal</h2>
       <p>Workspace: <strong>${escapeHtml(insp.actual_workspace)}</strong></p>
-      <p>Hệ thống sẽ tự động cài đặt ứng dụng AI và tải bộ 4 mô hình một lần duy nhất (~5–10 phút, ước tính ~$0.07–$0.20 trên Modal). Sau khi hoàn tất, ứng dụng sẽ tự kết nối sẵn sàng.</p>
-      <label><input id="setupAckCheckbox" type="checkbox"> Tôi xác nhận thiết lập AI và chi phí phát sinh trên workspace này.</label>`;
-    state.modalOnboarding.confirmation = { action: "setup_ai", insp };
+      <p>Ứng dụng chỉ triển khai và tải 4 model khi cần. Có thể phát sinh phí Modal.</p>
+      ${hosts.length ? `<details open><summary>${hosts.length} nguồn HTTPS từ tệp đã chọn sẽ thay phạm vi hiện tại</summary><ul class="onboarding-notes-list">${hosts.map(host => `<li>${escapeHtml(host)}</li>`).join("")}</ul></details>` : "<p>Thiết lập hạ tầng trước. Nguồn ảnh cần được xác nhận sau khi nhập tệp.</p>"}
+      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận chi phí và ${hosts.length ? "các nguồn dữ liệu trên" : "việc thiết lập hạ tầng"}.</label>`;
+    state.modalOnboarding.confirmation = { action: "setup_ai", insp, draft, hosts };
     $("modalScopeDialog").showModal();
   }
 
@@ -898,8 +902,8 @@
     const confirmation = state.modalOnboarding.confirmation;
     const setupActive = state.modalOnboarding.setupSubmitting || ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
     if (!confirmation || !$("setupAckCheckbox")?.checked || setupActive) return;
-    const { insp } = confirmation;
-    if (selectedInspection()?.profile_id !== insp.profile_id) return;
+    const { insp, draft, hosts } = confirmation;
+    if (selectedInspection()?.profile_id !== insp.profile_id || state.importDraft.validated !== draft) return;
     $("modalScopeDialog").close();
     state.modalOnboarding.setupSubmitting = true;
     const confirmBtn = $("modalScopeConfirmBtn");
@@ -911,7 +915,7 @@
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
           profile_id: insp.profile_id, action: "setup_ai", confirm_workspace: insp.actual_workspace,
           app: insp.deployment.app, environment: insp.environment.target,
-          upload_job_id: null, hosts: [], acknowledge_cost_and_permissions: true
+          upload_job_id: draft?.job_id || null, hosts, acknowledge_cost_and_permissions: true
         })
       });
       const data = await resp.json();
@@ -921,7 +925,9 @@
         if (job.state === "COMPLETED") {
           state.modalOnboarding.inspection = job.result?.inspection || null;
           await loadModalConnection();
-          await loadAdminConfig();
+          if (selectedInspection()?.profile_id === job.profile_id) {
+            await performModalConnectionAction("select", { profile_id: job.profile_id });
+          }
         }
         renderCloudConnection();
       };
@@ -1615,7 +1621,6 @@
         statusText.textContent = msg;
         updateAdminDiag({ action: "start_engine", status: resp.status, error: data.error || null });
         $("startActionError").innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
-        showToast(msg, "fail");
         if (state.modalConnection.supported === true) {
           await loadModalConnection();
           await loadAdminConfig();
@@ -2589,12 +2594,12 @@
         const job = onb.setupJob?.profile_id === insp.profile_id ? onb.setupJob : null;
         const locked = hasActiveOrUnknownEngineJob() || onb.setupSubmitting || ["STARTING", "RUNNING"].includes(job?.state);
         const connected = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id;
-        const ready = insp.infrastructure_ready;
+        const ready = insp.infrastructure_ready && insp.worker_compatible !== false;
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)
           : connected ? "Đã kết nối · Sẵn sàng phân loại AI"
             : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
               : "Chưa có hạ tầng AI · Nhấn Thiết lập AI";
-        const button = !locked && !connected && !ready && insp.workspace_matches
+        const button = !locked && !connected && insp.workspace_matches && (!ready || !insp.approval_ready || state.importDraft.validated)
           ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="setup_ai">Thiết lập AI</button>` : "";
         inspBox.innerHTML = `<div class="onboarding-panel">
           <div class="onboarding-panel-header"><strong>${escapeHtml(insp.actual_workspace || insp.expected_workspace)}</strong><span>${escapeHtml(title)}</span></div>
