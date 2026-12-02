@@ -63,10 +63,18 @@ def is_profile_approved_for_ai(profile) -> bool:
 
 
 class ConnectionError(RuntimeError):
-    def __init__(self, code, *, stage: str | None = None, error_type: str | None = None):
+    def __init__(
+        self,
+        code,
+        *,
+        stage: str | None = None,
+        error_type: str | None = None,
+        detail: str | None = None,
+    ):
         self.code = code
         self.stage = stage
         self.error_type = error_type
+        self.detail = detail
         super().__init__(code)
 
 

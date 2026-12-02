@@ -484,11 +484,11 @@ class C05ProductionEngineAdapter:
         if profile is None:
             raise ConnectionError("UNKNOWN_PROFILE")
         credentials = self.profiles.credentials(profile)
-        if not self._connection and not self._setup_busy() and not self.find_active_or_unknown_job():
+        if (not self._connection or self._connection[0].id != profile_id) and not self._setup_busy() and not self.find_active_or_unknown_job():
             target = discover_target(profile, credentials)
             if target != profile:
                 with _submission_lock(self.jobs_root):
-                    if (self._connection or self._setup_busy() or self.find_active_or_unknown_job()
+                    if ((self._connection and self._connection[0].id == profile_id) or self._setup_busy() or self.find_active_or_unknown_job()
                             or self.profiles.profiles().get(profile_id) != profile):
                         raise ConnectionError("PROFILE_IN_USE")
                     profile = save_profile_entry(self.profiles.directory, profile_id=profile_id,
@@ -637,7 +637,7 @@ class C05ProductionEngineAdapter:
             profile_id = snap.get("profile_id")
             if isinstance(insp, dict) and profile_id:
                 self._inspections[profile_id] = insp
-            if profile_id and self._connection is None and not self.find_active_or_unknown_job():
+            if profile_id and (self._connection is None or self._connection[0].id != profile_id) and not self.find_active_or_unknown_job():
                 try:
                     self.change_connection("select", profile_id)
                 except Exception:

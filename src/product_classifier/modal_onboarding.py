@@ -163,6 +163,46 @@ def _safe_exc_name(exc: BaseException) -> str:
     return kind if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", kind) else "Exception"
 
 
+_MODAL_DIAG_EXCEPTION_NAMES = frozenset({
+    "InvalidError",
+    "RemoteError",
+    "AuthError",
+    "NotFoundError",
+    "ServiceError",
+    "PermissionDeniedError",
+    "DeprecationError",
+    "ExecutionError",
+    "AlreadyExistsError",
+    "RequestSizeError",
+    "TimeoutError",
+    "GRPCError",
+})
+
+
+def _sanitize_modal_error_detail(exc: BaseException) -> str | None:
+    """Return a short, secret-free diagnostic summary from a Modal/gRPC exception only."""
+    if isinstance(exc, OSError):
+        return None
+    mod = getattr(type(exc), "__module__", "") or ""
+    name = type(exc).__name__
+    if not (mod.startswith(("modal", "grpclib")) or name in _MODAL_DIAG_EXCEPTION_NAMES):
+        return None
+    raw = str(exc or "").strip()
+    if not raw:
+        return None
+    text = re.sub(r"\b(?:ak|as)-[A-Za-z0-9_-]{4,}\b", "[REDACTED]", raw)
+    text = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", text)
+    text = re.sub(r"(?i)\b(?:token|secret|password|apikey|api_key)\s*[:=]\s*\S+", "[REDACTED]", text)
+    text = re.sub(r"https?://\S+", "[URL]", text)
+    text = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "[EMAIL]", text)
+    text = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "[PATH]", text)
+    text = re.sub(r"/(?:Users|home)/[^\s'\"]+", "[PATH]", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return None
+    return text[:240]
+
+
 def _parse_media_hosts(raw: Any, *, allow_empty: bool = False) -> tuple[str, ...]:
     if raw is None or raw == "" or raw == []:
         if allow_empty:
@@ -863,8 +903,20 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
                  "confirmed_compute_and_data_authority": True, **identity}
         _atomic_write_text(directory / "modal-scope-audit" / f"{audit_id}.json", json.dumps(audit, indent=2))
 
-        if not compatible or not current["storage"]["all_ready"]:
+        storage = current.get("storage") or {}
+        volumes_ready = bool(storage.get("all_ready") or (storage.get("jobs_volume") and storage.get("models_volume")))
+        if not compatible or not volumes_ready:
             deploy_workspace_infrastructure(approved, credentials, sdk=sdk, audited_setup=True)
+        elif not storage.get("all_ready") and not storage.get("attempts_dict"):
+            try:
+                sdk.Dict.from_name(
+                    f"{cfg.modal_app}-attempts",
+                    create_if_missing=True,
+                    environment_name=cfg.modal_environment,
+                    client=client,
+                ).hydrate()
+            except Exception:
+                deploy_workspace_infrastructure(approved, credentials, sdk=sdk, audited_setup=True)
 
         # An explicitly authorized scope change uses update(), not create(allow_existing=True).
         _require_workspace_setup_approval(approved, audited_setup=True)
@@ -874,8 +926,18 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
                                       environment_name=cfg.modal_environment, client=client)
             secret = sdk.Secret.from_name(secret_name, environment_name=cfg.modal_environment, client=client)
             secret.update(_scope_payload(approved))
-        except Exception:
-            raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret") from None
+        except Exception as exc:
+            exc_type = _safe_exc_name(exc)
+            detail = _sanitize_modal_error_detail(exc)
+            logger.error(
+                "Modal guided setup failed at stage=scope_secret error_type=%s workspace=%s app=%s env=%s detail=%s",
+                exc_type,
+                profile.workspace,
+                cfg.modal_app,
+                cfg.modal_environment,
+                detail or "-",
+            )
+            raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=exc_type, detail=detail) from None
 
         if action == "setup_ai" and current["model_cache"]["status"] != "ready":
             cache = bootstrap_workspace_model_cache(approved, credentials, sdk=sdk, audited_setup=True)
@@ -977,16 +1039,21 @@ def deploy_workspace_infrastructure(
                     environment_name=env_name,
                     client=client,
                 )
+                sec_handle = sdk.Secret.from_name(f"{app_name}-scope", environment_name=env_name, client=client)
+                if hasattr(sec_handle, "update"):
+                    sec_handle.update(scope_payload)
         except Exception as exc:
             exc_type = _safe_exc_name(exc)
+            detail = _sanitize_modal_error_detail(exc)
             logger.error(
-                "Modal setup failed at stage=scope_secret error_type=%s workspace=%s app=%s env=%s",
+                "Modal setup failed at stage=scope_secret error_type=%s workspace=%s app=%s env=%s detail=%s",
                 exc_type,
                 profile.workspace,
                 app_name,
                 env_name,
+                detail or "-",
             )
-            raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=exc_type) from None
+            raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=exc_type, detail=detail) from None
 
         # 3. Deploy the exact packaged modal_app_entry reusing C05 modal_worker (CPU build only)
         _require_workspace_setup_approval(profile, audited_setup=audited_setup)
@@ -1020,18 +1087,30 @@ def deploy_workspace_infrastructure(
                             os.environ.pop("PC_MODAL_ENVIRONMENT", None)
                         else:
                             os.environ["PC_MODAL_ENVIRONMENT"] = prev_env
+                # Ensure <app>-attempts Dict exists so storage['all_ready'] is True for partial-setup resume.
+                try:
+                    sdk.Dict.from_name(
+                        f"{app_name}-attempts",
+                        create_if_missing=True,
+                        environment_name=env_name,
+                        client=client,
+                    ).hydrate()
+                except Exception:
+                    pass
         except ConnectionError:
             raise
         except Exception as exc:
             exc_type = _safe_exc_name(exc)
+            detail = _sanitize_modal_error_detail(exc)
             logger.error(
-                "Modal setup failed at stage=deploy_app error_type=%s workspace=%s app=%s env=%s",
+                "Modal setup failed at stage=deploy_app error_type=%s workspace=%s app=%s env=%s detail=%s",
                 exc_type,
                 profile.workspace,
                 app_name,
                 env_name,
+                detail or "-",
             )
-            raise ConnectionError("DEPLOY_FAILED", stage="deploy_app", error_type=exc_type) from None
+            raise ConnectionError("DEPLOY_FAILED", stage="deploy_app", error_type=exc_type, detail=detail) from None
     finally:
         if client is not None:
             close_client(client)
@@ -1089,14 +1168,16 @@ def bootstrap_workspace_model_cache(
             raise
         except Exception as exc:
             exc_type = _safe_exc_name(exc)
+            detail = _sanitize_modal_error_detail(exc)
             logger.error(
-                "Modal preflight failed at stage=preflight error_type=%s workspace=%s app=%s env=%s",
+                "Modal preflight failed at stage=preflight error_type=%s workspace=%s app=%s env=%s detail=%s",
                 exc_type,
                 profile.workspace,
                 app_name,
                 env_name,
+                detail or "-",
             )
-            raise ConnectionError("PREFLIGHT_FAILED", stage="preflight", error_type=exc_type) from None
+            raise ConnectionError("PREFLIGHT_FAILED", stage="preflight", error_type=exc_type, detail=detail) from None
     finally:
         if client is not None:
             close_client(client)
@@ -1388,6 +1469,7 @@ class WorkspaceSetupManager:
                 "error": None,
                 "error_stage": None,
                 "error_type": None,
+                "error_detail": None,
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "finished_at": None,
             }
@@ -1408,16 +1490,19 @@ class WorkspaceSetupManager:
                     job["error"] = exc.code
                     job["error_stage"] = exc.stage
                     job["error_type"] = exc.error_type
+                    job["error_detail"] = exc.detail
                     job["finished_at"] = datetime.now(timezone.utc).isoformat()
             except Exception as exc:
                 exc_type = _safe_exc_name(exc)
-                stage = "deploy_app" if action == "deploy_app_and_scope" else "preflight"
-                logger.error("Modal setup manager failed at stage=%s error_type=%s workspace=%s", stage, exc_type, profile.workspace)
+                detail = _sanitize_modal_error_detail(exc)
+                stage = "deploy_app" if action in ("deploy_app_and_scope", "setup_ai") else "preflight"
+                logger.error("Modal setup manager failed at stage=%s error_type=%s workspace=%s detail=%s", stage, exc_type, profile.workspace, detail or "-")
                 with self._lock:
                     job["state"] = "FAILED"
-                    job["error"] = "DEPLOY_FAILED" if action == "deploy_app_and_scope" else "PREFLIGHT_FAILED"
+                    job["error"] = "DEPLOY_FAILED" if stage == "deploy_app" else "PREFLIGHT_FAILED"
                     job["error_stage"] = stage
                     job["error_type"] = exc_type
+                    job["error_detail"] = detail
                     job["finished_at"] = datetime.now(timezone.utc).isoformat()
             finally:
                 with self._lock:

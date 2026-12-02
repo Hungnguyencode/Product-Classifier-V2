@@ -571,6 +571,9 @@
           errBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
         }
         updateAdminDiag({ action: `modal_${action}`, status: resp.status, error: data.error || null });
+        if (action === "select" && data.error === "SETUP_REQUIRED" && body && body.profile_id) {
+          setTimeout(() => handleModalInspectProfile(body.profile_id), 0);
+        }
       } else {
         state.modalConnection = {
           supported: true,
@@ -583,6 +586,8 @@
           lastMessage: ""
         };
         if (action === "select") {
+          const sel = $("modalProfileSelect");
+          if (sel && data.profile_id) sel.value = data.profile_id;
           const ws = data.binding && data.binding.workspace ? ` (${data.binding.workspace})` : "";
           showToast(`Đã kết nối và xác minh Modal${ws}.`, "");
         } else if (action === "check") {
@@ -606,13 +611,52 @@
   }
 
   function handleModalSelect() {
+    const mc = state.modalConnection;
     const sel = $("modalProfileSelect");
     const profileId = sel ? sel.value : "";
     if (!profileId) {
       showToast("Vui lòng chọn một hồ sơ Modal trước khi kết nối.", "warn");
       return;
     }
+    const isConnected = mc.state === "CONNECTED" && Boolean(mc.binding);
+    if (isConnected && profileId === mc.profile_id) {
+      if (hasActiveOrUnknownEngineJob()) return;
+      const others = (mc.profiles || []).filter((p) => p.profile_id !== mc.profile_id);
+      if (others.length > 0) {
+        const nextId = others[0].profile_id;
+        sel.value = nextId;
+        state.modalOnboarding.deleteOpen = false;
+        state.modalOnboarding.adminCfgOpen = false;
+        renderCloudConnection();
+        if (typeof sel.focus === "function") sel.focus();
+        return handleModalInspectProfile(nextId);
+      }
+      state.modalOnboarding.addOpen = true;
+      state.modalOnboarding.deleteOpen = false;
+      state.modalOnboarding.adminCfgOpen = false;
+      renderCloudOnboardingPanels();
+      return;
+    }
     return performModalConnectionAction("select", { profile_id: profileId });
+  }
+
+  function handleSwitchProfile(targetId) {
+    const mc = state.modalConnection;
+    const setupBusy = state.modalOnboarding.setupSubmitting || ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
+    if (!targetId || mc.busy || setupBusy || hasActiveOrUnknownEngineJob()) return;
+    const sel = $("modalProfileSelect");
+    if (sel) sel.value = targetId;
+    state.modalOnboarding.deleteOpen = false;
+    state.modalOnboarding.adminCfgOpen = false;
+    renderCloudConnection();
+    const prof = (mc.profiles || []).find((p) => p.profile_id === targetId);
+    const insp = state.modalOnboarding.inspection?.profile_id === targetId
+      ? state.modalOnboarding.inspection
+      : prof?.last_inspection;
+    if (insp && insp.infrastructure_ready === false) {
+      return handleModalInspectProfile(targetId);
+    }
+    return performModalConnectionAction("select", { profile_id: targetId });
   }
 
   function handleModalCheck() {
@@ -852,11 +896,14 @@
 
   async function handleWorkspaceSetupStart() {
     const confirmation = state.modalOnboarding.confirmation;
-    if (!confirmation || !$("setupAckCheckbox")?.checked || state.modalOnboarding.setupSubmitting) return;
+    const setupActive = state.modalOnboarding.setupSubmitting || ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
+    if (!confirmation || !$("setupAckCheckbox")?.checked || setupActive) return;
     const { insp } = confirmation;
     if (selectedInspection()?.profile_id !== insp.profile_id) return;
     $("modalScopeDialog").close();
     state.modalOnboarding.setupSubmitting = true;
+    const confirmBtn = $("modalScopeConfirmBtn");
+    if (confirmBtn) confirmBtn.disabled = true;
     showModalError("");
     renderCloudConnection();
     try {
@@ -2376,25 +2423,36 @@
         p.app === binding.app && p.environment === binding.environment;
     }));
     const prevVal = sel.value;
+    let preferredId = "";
     if (profiles.length === 0) {
       sel.innerHTML = `<option value="">Chưa có hồ sơ Modal do IT cấu hình</option>`;
+      sel.value = "";
     } else {
+      preferredId = profiles.some((p) => p.profile_id === prevVal)
+        ? prevVal
+        : (profiles.some((p) => p.profile_id === mc.profile_id) ? mc.profile_id : profiles[0].profile_id);
       sel.innerHTML = profiles.map((p) => {
         const exp = formatTimestampVi(p.expires_at);
         const label = `${p.profile_id} · ${p.expected_workspace} · ${p.app}/${p.environment}${exp !== "—" ? ` (hạn ${exp})` : ""}`;
-        const selected = p.profile_id === (mc.profile_id || prevVal) ? "selected" : "";
+        const selected = p.profile_id === preferredId ? "selected" : "";
         return `<option value="${escapeHtml(p.profile_id)}" ${selected}>${escapeHtml(label)}</option>`;
       }).join("");
+      sel.value = preferredId;
     }
 
     const isConnected = mc.state === "CONNECTED" && Boolean(mc.binding);
     const isInvalid = mc.state === "INVALID";
+    const selectingOtherAccount = isConnected && Boolean(preferredId) && preferredId !== mc.profile_id;
 
     if (isConnected) {
       badge.className = "badge badge-per";
       badge.textContent = "Đã kết nối · Modal";
-      reasonEl.textContent = "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel.";
-      connectBtn.textContent = busy ? "Đang xử lý..." : "Đổi tài khoản";
+      reasonEl.textContent = selectingOtherAccount
+        ? `Đang xem tài khoản ${preferredId}. Nhấn Chuyển sang tài khoản này để đổi kết nối.`
+        : "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel.";
+      connectBtn.textContent = busy
+        ? "Đang xử lý..."
+        : (selectingOtherAccount ? "Chuyển sang tài khoản này" : "Đổi tài khoản");
     } else if (isInvalid) {
       badge.className = "badge badge-fail";
       badge.textContent = "Cần kết nối lại";
@@ -2416,8 +2474,13 @@
     const selected = selectedInspection();
     const setupBusy = state.modalOnboarding.setupSubmitting || ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
     sel.disabled = sel.disabled || setupBusy || state.modalOnboarding.inspecting;
-    connectBtn.classList.toggle("hidden", Boolean(selected && !selected.infrastructure_ready && !reconnectOnly && !isConnected));
+    const hideConnectForSetup = Boolean(
+      selected && !selected.infrastructure_ready && !reconnectOnly && (!isConnected || selectingOtherAccount)
+    );
+    connectBtn.classList.toggle("hidden", hideConnectForSetup);
     connectBtn.disabled = setupBusy || busy || (lockedByJob && !reconnectOnly) || profiles.length === 0;
+    const scopeConfirmBtn = $("modalScopeConfirmBtn");
+    if (scopeConfirmBtn) scopeConfirmBtn.disabled = setupBusy;
     if (checkBtn) checkBtn.disabled = busy || (!isConnected && !isInvalid);
     disconnectBtn.disabled = busy || lockedByJob || (!isConnected && !isInvalid);
     const goNewBtn = $("modalGoNewBtn");
@@ -2545,25 +2608,33 @@
       if (mc.supported !== true || profiles.length === 0) {
         listBox.innerHTML = "";
       } else {
+        const isConnected = mc.state === "CONNECTED" && Boolean(mc.binding);
+        const setupBusy = onb.setupSubmitting || ["STARTING", "RUNNING"].includes(onb.setupJob?.state);
+        const lockedByJob = hasActiveOrUnknownEngineJob();
         const rows = profiles.map((p) => {
-          const isActive = mc.state === "CONNECTED" && mc.profile_id === p.profile_id;
+          const isActive = isConnected && mc.profile_id === p.profile_id;
           const statusBadge = isActive
             ? `<span class="badge badge-per">Đã kết nối</span>`
             : p.has_credentials === false
               ? `<span class="badge badge-fail">Thiếu chứng thực</span>`
               : `<span class="badge">Sẵn sàng</span>`;
+          const actionDisabled = Boolean(mc.busy || setupBusy || lockedByJob || p.has_credentials === false);
+          const actionCell = isActive
+            ? `<span style="font-size:0.78rem;color:var(--text-muted);">Đang dùng</span>`
+            : `<button type="button" class="btn btn-secondary btn-sm" data-switch-profile="${escapeHtml(p.profile_id)}" ${actionDisabled ? "disabled" : ""}>${isConnected ? "Chuyển sang" : "Kết nối"}</button>`;
           return `
             <tr>
               <td class="mono"><strong>${escapeHtml(p.profile_id)}</strong></td>
               <td class="mono">${escapeHtml(p.expected_workspace)}</td>
               <td>${statusBadge}</td>
+              <td>${actionCell}</td>
             </tr>`;
         }).join("");
         listBox.innerHTML = `
           <div style="font-size:0.8rem;font-weight:600;color:var(--text-secondary);margin-bottom:6px;">Tài khoản đã lưu (${profiles.length})</div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Tài khoản</th><th>Workspace</th><th>Trạng thái</th></tr></thead>
+              <thead><tr><th>Tài khoản</th><th>Workspace</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>
           </div>`;
@@ -2581,7 +2652,10 @@
     const diag = job.error_stage || job.error_type
       ? ` (bước: ${job.error_stage || "—"}, loại: ${job.error_type || "—"})`
       : "";
-    return `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(job.error || "DEPLOY_FAILED"))}${escapeHtml(diag)}</div></div></div>`;
+    const detailLine = job.error_detail
+      ? `<div style="margin-top:4px;font-size:0.82rem;opacity:0.92;">Chi tiết từ Modal: ${escapeHtml(job.error_detail)}</div>`
+      : "";
+    return `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(job.error || "DEPLOY_FAILED"))}${escapeHtml(diag)}${detailLine}</div></div></div>`;
   }
 
   function renderSettings() {
@@ -2795,6 +2869,11 @@
       const setupBtn = ev.target.closest("[data-setup-action]");
       if (setupBtn) {
         openScopeDialog(setupBtn.getAttribute("data-setup-action"));
+        return;
+      }
+      const switchProfileBtn = ev.target.closest("[data-switch-profile]");
+      if (switchProfileBtn) {
+        handleSwitchProfile(switchProfileBtn.getAttribute("data-switch-profile"));
         return;
       }
       const resultRow = ev.target.closest("tr[data-result-row]");

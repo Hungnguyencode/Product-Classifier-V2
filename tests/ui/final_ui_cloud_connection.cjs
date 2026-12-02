@@ -57,6 +57,7 @@ function createHarness() {
       globalThis.app = {
         state, bindEvents, formatTimestampVi, renderDashboard, renderHistory, renderResults,
         renderExportCenter, renderCloudConnection, renderCloudOnboardingPanels, loadModalConnection, handleModalSelect,
+        handleSwitchProfile, renderSetupJobStatusHtml,
         handleModalCheck, handleModalDisconnect, handleOnboardingBrowserAuthStart, handleModalInspectProfile,
         handleModalDeleteProfile, openScopeDialog, handleWorkspaceSetupStart, modalResumeCheck, inspectCurrentDraft,
         resetImportDraft, renderProcessing
@@ -315,4 +316,121 @@ test('Modal Onboarding UI: browser auth sends no secrets or fake approvals, sepa
   get('modalDeleteConfirmInput').value = 'company-new';
   renderCloudOnboardingPanels();
   assert.equal(get('modalDeleteConfirmBtn').disabled, false);
+});
+
+test('RC.10: Đổi tài khoản switches directly without snap-back, renders sanitized error_detail, and blocks duplicate setup', async () => {
+  const {
+    state, requests, get, renderCloudConnection, handleModalSelect,
+    handleSwitchProfile, renderSetupJobStatusHtml, openScopeDialog, handleWorkspaceSetupStart,
+  } = createHarness();
+
+  state.modalConnection = {
+    supported: true,
+    state: 'CONNECTED',
+    profiles: [
+      { profile_id: 'acc-a', expected_workspace: 'ws-a', app: 'pc-a', environment: 'main', expires_at: '2099-01-01T00:00:00+00:00', has_credentials: true },
+      { profile_id: 'acc-b', expected_workspace: 'ws-b', app: 'pc-b', environment: 'main', expires_at: '2099-01-01T00:00:00+00:00', has_credentials: true },
+    ],
+    profile_id: 'acc-a',
+    binding: { workspace: 'ws-a', environment: 'main', app: 'pc-a', deployment_version: 1, function_id: 'fu-1' },
+    error: null,
+    busy: false,
+  };
+  get('modalProfileSelect').value = 'acc-a';
+  renderCloudConnection();
+  assert.equal(get('modalConnectBtn').textContent, 'Đổi tài khoản');
+  assert.match(get('modalProfilesList').innerHTML, /data-switch-profile="acc-b"/);
+  assert.match(get('modalProfilesList').innerHTML, /Chuyển sang/);
+
+  // 1. Clicking 'Đổi tài khoản' while on current account selects acc-b and inspects it (does NOT re-select acc-a)
+  const switchInspect = handleModalSelect();
+  assert.equal(get('modalProfileSelect').value, 'acc-b');
+  assert.equal(get('modalConnectBtn').textContent, 'Chuyển sang tài khoản này');
+  assert.equal(requests[0].url, '/api/modal/onboarding/inspect');
+  assert.deepEqual(JSON.parse(requests[0].options.body), { profile_id: 'acc-b' });
+  requests[0].respond({
+    profile_id: 'acc-b', expected_workspace: 'ws-b', actual_workspace: 'ws-b',
+    account_verified: true, workspace_matches: true, infrastructure_ready: true,
+    deployment: { app: 'pc-b', exists: true }, environment: { target: 'main', exists: true },
+  });
+  setTimeout(() => {
+    if (requests[1]) requests[1].respond(state.modalConnection);
+  }, 0);
+  await switchInspect;
+  // Dropdown MUST NOT snap back to acc-a!
+  assert.equal(get('modalProfileSelect').value, 'acc-b');
+  assert.equal(get('modalConnectBtn').textContent, 'Chuyển sang tài khoản này');
+
+  // 2. Direct 1-click switch via saved accounts table sends /api/modal/connection/select for acc-b
+  const beforeSwitch = requests.length;
+  const switchPromise = handleSwitchProfile('acc-b');
+  assert.equal(requests[beforeSwitch].url, '/api/modal/connection/select');
+  assert.deepEqual(JSON.parse(requests[beforeSwitch].options.body), { profile_id: 'acc-b' });
+  requests[beforeSwitch].respond({
+    ...state.modalConnection,
+    profile_id: 'acc-b',
+    binding: { workspace: 'ws-b', environment: 'main', app: 'pc-b', deployment_version: 2, function_id: 'fu-2' },
+  });
+  // Flush sequential follow-up requests: loadModalConnection -> loadAdminConfig -> refreshJobs
+  const flushNext = (expectedUrl, payload) => new Promise((resolveFlush) => {
+    const check = () => {
+      const req = requests.slice(beforeSwitch + 1).find((r) => !r._done && r.url === expectedUrl);
+      if (req) {
+        req._done = true;
+        req.respond(payload);
+        resolveFlush();
+      } else {
+        setImmediate(check);
+      }
+    };
+    setImmediate(check);
+  });
+  await Promise.all([
+    switchPromise,
+    (async () => {
+      await flushNext('/api/modal/connection', { ...state.modalConnection, profile_id: 'acc-b', binding: { workspace: 'ws-b', environment: 'main', app: 'pc-b' } });
+      await flushNext('/api/config', { engine_available: true, provider: 'modal' });
+      await Promise.all([
+        flushNext('/api/engine/jobs', { jobs: [] }),
+        flushNext('/api/demo/jobs', { jobs: [] }),
+      ]);
+    })(),
+  ]);
+  assert.equal(state.modalConnection.profile_id, 'acc-b');
+
+  // 3. Active job disables switching in saved accounts table and ignores handleSwitchProfile
+  state.engineJobs = [{ job_id: 'run1', mode: 'v2_engine', provider: 'modal', state: 'RUNNING' }];
+  renderCloudConnection();
+  assert.match(get('modalProfilesList').innerHTML, /data-switch-profile="acc-a" disabled/);
+  const reqCountLocked = requests.length;
+  handleSwitchProfile('acc-a');
+  assert.equal(requests.length, reqCountLocked);
+  state.engineJobs = [];
+
+  // 4. Sanitized error_detail is rendered in setup failure banner
+  const failHtml = renderSetupJobStatusHtml({
+    state: 'FAILED',
+    error: 'DEPLOY_FAILED',
+    error_stage: 'deploy_app',
+    error_type: 'InvalidError',
+    error_detail: 'Workspace requires verified payment method',
+  });
+  assert.match(failHtml, /deploy_app/);
+  assert.match(failHtml, /InvalidError/);
+  assert.match(failHtml, /Chi tiết từ Modal: Workspace requires verified payment method/);
+
+  // 5. Duplicate setup submission is blocked while a setup job is RUNNING
+  state.modalOnboarding.inspection = {
+    profile_id: 'acc-b', expected_workspace: 'ws-b', actual_workspace: 'ws-b',
+    account_verified: true, workspace_matches: true, infrastructure_ready: false,
+    deployment: { app: 'pc-b', exists: false }, environment: { target: 'main', exists: true },
+  };
+  state.modalOnboarding.setupJob = { setup_id: 's1', profile_id: 'acc-b', state: 'RUNNING' };
+  get('modalScopeDialog').showModal = () => {};
+  get('modalScopeDialog').close = () => {};
+  openScopeDialog();
+  get('setupAckCheckbox').checked = true;
+  const reqBeforeDup = requests.length;
+  await handleWorkspaceSetupStart();
+  assert.equal(requests.length, reqBeforeDup);
 });

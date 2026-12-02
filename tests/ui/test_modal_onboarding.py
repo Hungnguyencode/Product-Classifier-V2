@@ -1073,3 +1073,193 @@ def test_rc9_full_4409_rows_multi_attempt_auto_resume_conservation_and_exports_o
     assert not m2.active
     assert m2.to_dict()["state"] == "INTERRUPTED"
     assert m2.to_dict()["attempt"] == 2  # attempt 1 (0 rows) -> 1 resume attempt 2 (still 0 rows) -> stopped!
+
+
+def test_rc10_modal_app_entry_disables_redundant_source_automount():
+    """Packaged image already copies worker sources into /root/product_classifier; functions must not auto-mount local files/ui_assets."""
+    from product_classifier import modal_app_entry
+
+    entry = importlib.reload(modal_app_entry)
+    for fn_name, fn in (("check_connection_scope", entry.check_connection_scope), ("run_gpu", entry.run_gpu)):
+        local_mounts = [m for m in fn._spec_.mounts if m.is_local()]
+        assert local_mounts == [], f"{fn_name} must not attach redundant local entrypoint_mounts"
+
+
+def test_rc10_sanitized_modal_error_detail_and_duplicate_setup_guard(tmp_path, caplog):
+    """Modal/gRPC errors surface sanitized detail (redacting secrets/paths); OSError stays hidden; concurrent start returns SETUP_BUSY."""
+    from modal.exception import InvalidError
+
+    leaky = InvalidError(
+        "App deployment rejected for token ak-12345678 / as-99999999 Bearer supersecret "
+        "url=https://private.corp/x email=ops@example.com path=C:\\Users\\Alice\\secret.json"
+    )
+    sanitized = mo._sanitize_modal_error_detail(leaky)
+    assert sanitized is not None
+    assert "App deployment rejected" in sanitized
+    assert "ak-12345678" not in sanitized
+    assert "as-99999999" not in sanitized
+    assert "supersecret" not in sanitized
+    assert "private.corp" not in sanitized
+    assert "ops@example.com" not in sanitized
+    assert "Alice" not in sanitized
+    assert mo._sanitize_modal_error_detail(FileNotFoundError(r"C:\Users\Alice\local.txt")) is None
+
+    scope = _approved_scope(app="pc-co-v2", env="main")
+    profile = mo.save_profile_entry(
+        tmp_path, profile_id="co-main", workspace="company-ws", scope=scope, expires_at="2099-01-01T00:00:00+00:00"
+    )
+    sdk, _, _ = _make_fake_sdk(workspace_map={"ak-co": "company-ws"}, envs=["main"])
+    with caplog.at_level("ERROR"):
+        with pytest.raises(mc.ConnectionError, match="DEPLOY_FAILED") as exc_info:
+            mo.deploy_workspace_infrastructure(
+                profile,
+                ("ak-co", "VALID-SECRET"),
+                sdk=sdk,
+                workspace_lookup=lambda c: c.workspace,
+                deploy_fn=lambda **kw: (_ for _ in ()).throw(leaky),
+            )
+    assert exc_info.value.stage == "deploy_app"
+    assert exc_info.value.error_type == "InvalidError"
+    assert exc_info.value.detail and "App deployment rejected" in exc_info.value.detail
+    assert "ak-12345678" not in caplog.text and "supersecret" not in caplog.text
+
+    # WorkspaceSetupManager surfaces error_detail and rejects concurrent duplicate starts with SETUP_BUSY
+    gate = threading.Event()
+    started = threading.Event()
+
+    def slow_fail(prof, creds):
+        started.set()
+        gate.wait(timeout=5.0)
+        raise mc.ConnectionError("DEPLOY_FAILED", stage="deploy_app", error_type="InvalidError", detail=sanitized)
+
+    mgr = mo.WorkspaceSetupManager(deploy_runner=slow_fail)
+    job = mgr.start(
+        action="setup_ai",
+        profile=profile,
+        credentials=("ak-co", "VALID-SECRET"),
+        confirm_workspace="company-ws",
+        acknowledge_cost_and_permissions=True,
+        guided_runner=slow_fail,
+    )
+    assert started.wait(timeout=3.0)
+    with pytest.raises(mc.ConnectionError, match="SETUP_BUSY"):
+        mgr.start(
+            action="setup_ai",
+            profile=profile,
+            credentials=("ak-co", "VALID-SECRET"),
+            confirm_workspace="company-ws",
+            acknowledge_cost_and_permissions=True,
+            guided_runner=slow_fail,
+        )
+    gate.set()
+    deadline = time.monotonic() + 5.0
+    snap = job
+    while time.monotonic() < deadline:
+        snap = mgr.status(job["setup_id"])
+        if snap["state"] == "FAILED":
+            break
+        time.sleep(0.02)
+    assert snap["state"] == "FAILED"
+    assert snap["error_stage"] == "deploy_app"
+    assert snap["error_type"] == "InvalidError"
+    assert snap["error_detail"] == sanitized
+
+
+def test_rc10_guided_setup_resumes_partial_state_and_auto_connects_second_account(tmp_path, monkeypatch):
+    """Partial setup skips re-deploy when app+volumes exist, hydrates attempts dict, and auto-connects on completion."""
+    cfg_dir = tmp_path / "config"
+    scope_a = _approved_scope(app="pc-a", env="main")
+    scope_b = _approved_scope(app="pc-b", env="main")
+    mo.save_profile_entry(cfg_dir, profile_id="acc-a", workspace="ws-a", scope=scope_a, expires_at="2099-01-01T00:00:00+00:00")
+    mo.save_profile_entry(cfg_dir, profile_id="acc-b", workspace="ws-b", scope=scope_b, expires_at="2099-01-01T00:00:00+00:00")
+    mo.write_credentials_atomic(cfg_dir, "acc-a", "ak-a", "VALID-SECRET")
+    mo.write_credentials_atomic(cfg_dir, "acc-b", "ak-b", "VALID-SECRET")
+
+    dict_hydrated = []
+    secret_updated = []
+    deploy_called = []
+    cache_called = []
+    cache_ready = {"value": False}
+
+    class FakeDict:
+        def hydrate(self):
+            dict_hydrated.append(True)
+
+    class FakeSecret:
+        def update(self, payload):
+            secret_updated.append(payload)
+
+    fake_sdk = SimpleNamespace(
+        Client=SimpleNamespace(from_credentials=lambda tid, tsec: SimpleNamespace(close=lambda: None)),
+        Dict=SimpleNamespace(from_name=lambda name, **kw: FakeDict()),
+        Secret=SimpleNamespace(
+            objects=SimpleNamespace(create=lambda *a, **kw: None),
+            from_name=lambda name, **kw: FakeSecret(),
+        ),
+    )
+
+    def fake_inspect(profile, creds, **kw):
+        return {
+            "profile_id": profile.id,
+            "expected_workspace": profile.workspace,
+            "actual_workspace": profile.workspace,
+            "account_verified": True,
+            "workspace_matches": True,
+            "infrastructure_ready": cache_ready["value"],
+            "environment": {"target": "main", "exists": True, "available": ["main"]},
+            "deployment": {"app": profile.config.modal_app, "exists": True, "run_gpu_ready": True, "scope_fn_ready": True},
+            "storage": {"jobs_volume": True, "models_volume": True, "attempts_dict": bool(dict_hydrated), "all_ready": bool(dict_hydrated)},
+            "model_cache": {"status": "ready" if cache_ready["value"] else "empty", "present_count": 4 if cache_ready["value"] else 0},
+        }
+
+    def fake_cache(profile, creds, **kw):
+        cache_called.append(profile.id)
+        cache_ready["value"] = True
+        return {"inspection": fake_inspect(profile, creds)}
+
+    def fake_connect(profile, creds, **kw):
+        return SimpleNamespace(
+            client=SimpleNamespace(close=lambda: None),
+            deployment={"app": profile.config.modal_app, "environment": profile.config.modal_environment},
+            binding={"workspace": profile.workspace, "app": profile.config.modal_app, "environment": profile.config.modal_environment},
+            check=lambda: None,
+        )
+
+    monkeypatch.setattr(mo, "_check_sdk_runtime", lambda sdk=None: fake_sdk)
+    monkeypatch.setattr(mo, "inspect_workspace", fake_inspect)
+    monkeypatch.setattr(mo, "_role_and_identity", lambda client, ws: {"workspace_id": "ws-id", "actor_sha256": "a" * 64, "role": "owner"})
+    monkeypatch.setattr(mo, "deploy_workspace_infrastructure", lambda *a, **kw: deploy_called.append(True))
+    monkeypatch.setattr(mo, "bootstrap_workspace_model_cache", fake_cache)
+    monkeypatch.setattr(mc, "connect", fake_connect)
+
+    prof_b = mc.ModalProfiles(cfg_dir).profiles()["acc-b"]
+    res = mo.guided_setup(prof_b, ("ak-b", "VALID-SECRET"), directory=cfg_dir, action="setup_ai")
+    assert deploy_called == []  # Skipped redundant deploy because app + volumes already existed
+    assert dict_hydrated == [True]
+    assert len(secret_updated) == 1
+    assert cache_called == ["acc-b"]
+    assert res["inspection"]["model_cache"]["status"] == "ready"
+
+    # When connected to acc-a, completing setup on acc-b auto-switches connection to acc-b
+    engine = build_managed_modal_engine(tmp_path / "work", cfg_dir)
+    engine.change_connection("select", "acc-a")
+    assert engine.connection_status()["profile_id"] == "acc-a"
+    started = engine.start_workspace_setup(
+        "acc-b",
+        action="setup_ai",
+        confirm_workspace="ws-b",
+        acknowledge_cost_and_permissions=True,
+        hosts=(),
+        upload_sha256=None,
+        expected_app="pc-b",
+        expected_environment="main",
+    )
+    deadline = time.monotonic() + 5.0
+    snap = started
+    while time.monotonic() < deadline:
+        snap = engine.get_workspace_setup(started["setup_id"])
+        if snap["state"] == "COMPLETED":
+            break
+        time.sleep(0.02)
+    assert snap["state"] == "COMPLETED"
+    assert engine.connection_status()["profile_id"] == "acc-b"

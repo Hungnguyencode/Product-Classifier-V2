@@ -100,7 +100,7 @@ def _scope_is_current(config):
     return expiry.tzinfo is not None and expiry > datetime.now(timezone.utc)
 
 
-@app.function(image=image, timeout=20, retries=0, max_containers=1, secrets=[scope])
+@app.function(image=image, timeout=20, retries=0, max_containers=1, secrets=[scope], include_source=False)
 def check_connection_scope(expected_sha256):
     """Read-only CPU check; return no Secret contents and mount no customer data."""
     try:
@@ -132,6 +132,7 @@ def check_connection_scope(expected_sha256):
     startup_timeout=STARTUP_LIMIT,
     volumes={JOB_ROOT.as_posix(): jobs, CACHE.as_posix(): cache},
     secrets=[scope],
+    include_source=False,
 )
 def run_gpu(key):
     os.umask(0o077)
