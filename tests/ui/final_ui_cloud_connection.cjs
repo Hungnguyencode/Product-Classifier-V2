@@ -275,9 +275,9 @@ test('Modal Onboarding UI: browser auth sends no secrets or fake approvals, sepa
   }, 0);
   await inspPromise;
   const infraHtml = get('modalInspectionBox').innerHTML;
-  assert.match(infraHtml, /Hạ tầng đã có — Chưa xác minh scope/);
-  assert.match(infraHtml, /Tồn tại \(chưa xác minh quyền AI\)/);
-  assert.doesNotMatch(infraHtml, /Đã sẵn sàng kết nối &amp; chạy AI/);
+  assert.match(infraHtml, /Hạ tầng AI đã có/);
+  assert.match(infraHtml, /Bật AI \/ cập nhật nguồn/);
+  assert.doesNotMatch(infraHtml, /Đã xác minh quyền AI/);
 
   // 3. New workspace NEEDS_DEPLOY shows single primary 'Thiết lập AI' button and gates setup behind confirmation
   state.modalOnboarding.inspection = {

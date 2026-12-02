@@ -118,51 +118,21 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
         wraplength=460,
     ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
 
-    raw_hosts = defaults.get("media_hosts")
-    hosts_str = ", ".join(raw_hosts) if isinstance(raw_hosts, (list, tuple)) else str(raw_hosts or "")
-
     vars_map = {
         "profile_id": tk.StringVar(value=str(defaults.get("profile_id") or "")),
         "token_id": tk.StringVar(),
         "token_secret": tk.StringVar(),
         "modal_app": tk.StringVar(value=str(defaults.get("modal_app") or "pc-c05-v2")),
         "modal_environment": tk.StringVar(value=str(defaults.get("modal_environment") or "main")),
-        "media_hosts": tk.StringVar(value=hosts_str),
-        "kaggle_owner": tk.StringVar(value=str(defaults.get("kaggle_owner") or "company-ops")),
-        "written_approval": tk.StringVar(value=str(defaults.get("written_approval") or "")),
-        "data_approval": tk.StringVar(value=str(defaults.get("data_approval") or "")),
-        "expires_at": tk.StringVar(value=str(defaults.get("expires_at") or _default_expires_at(90))),
     }
-    permitted_var = tk.BooleanVar(value=bool(defaults.get("provider_permitted", False)))
-    replace_var = tk.BooleanVar(value=False)
     status_var = tk.StringVar(value="")
-
-    rows = [
-        ("Tên hồ sơ (để trống = tự lấy theo workspace):", "profile_id", False),
-        ("Modal Token ID (ak-...):", "token_id", False),
-        ("Modal Token Secret (as-...):", "token_secret", True),
-        ("Tên ứng dụng AI (modal_app):", "modal_app", False),
-        ("Môi trường (environment):", "modal_environment", False),
-        ("Tên miền HTTPS ảnh (tùy chọn khi chỉ liên kết):", "media_hosts", False),
-        ("Mã đơn vị vận hành (owner):", "kaggle_owner", False),
-        ("Mã phê duyệt hạ tầng (chỉ nhập mã thật):", "written_approval", False),
-        ("Mã phê duyệt dữ liệu (chỉ nhập mã thật):", "data_approval", False),
-        ("Hạn hiệu lực (ISO-8601 có múi giờ):", "expires_at", False),
-    ]
+    rows = [("Modal Token ID", "token_id", False), ("Modal Token Secret", "token_secret", True)]
     for idx, (label, key, masked) in enumerate(rows, start=2):
         ttk.Label(frame, text=label).grid(row=idx, column=0, sticky="w", pady=3, padx=(0, 10))
         entry = ttk.Entry(frame, textvariable=vars_map[key], width=38, show="*" if masked else "")
         entry.grid(row=idx, column=1, sticky="ew", pady=3)
 
     row_chk = len(rows) + 2
-    ttk.Checkbutton(
-        frame,
-        text="Đã có phê duyệt thực tế cho phép chạy AI (yêu cầu mã phê duyệt & tên miền HTTPS)",
-        variable=permitted_var,
-    ).grid(row=row_chk, column=0, columnspan=2, sticky="w", pady=(6, 2))
-    ttk.Checkbutton(frame, text="Ghi đè nếu hồ sơ đã tồn tại", variable=replace_var).grid(
-        row=row_chk + 1, column=0, columnspan=2, sticky="w", pady=(2, 4)
-    )
     status_lbl = ttk.Label(frame, textvariable=status_var, wraplength=460)
     status_lbl.grid(row=row_chk + 2, column=0, columnspan=2, sticky="w", pady=(2, 8))
 
@@ -183,16 +153,11 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
             if isinstance(prof, dict):
                 if prof.get("profile_id"):
                     vars_map["profile_id"].set(str(prof["profile_id"]))
-                if prof.get("expires_at"):
-                    vars_map["expires_at"].set(str(prof["expires_at"]))
                 scope = prof.get("scope")
                 if isinstance(scope, dict):
-                    for field in ("modal_app", "modal_environment", "kaggle_owner", "written_approval", "data_approval"):
+                    for field in ("modal_app", "modal_environment"):
                         if scope.get(field):
                             vars_map[field].set(str(scope[field]))
-                    if scope.get("media_hosts"):
-                        hosts = scope["media_hosts"]
-                        vars_map["media_hosts"].set(", ".join(hosts) if isinstance(hosts, list) else str(hosts))
             status_var.set("Đã nạp tệp JSON cục bộ (chưa gửi mạng). Nhấn 'Xác minh & Lưu' để xác thực với Modal.")
         except Exception:
             status_var.set("Tệp JSON không đúng định dạng chứng thực IT hợp lệ.")
@@ -212,28 +177,11 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
         desired_pid = vars_map["profile_id"].get().strip().lower()
         app_name = vars_map["modal_app"].get().strip().lower()
         env_name = vars_map["modal_environment"].get().strip() or "main"
-        hosts_text = vars_map["media_hosts"].get().strip()
-        owner = vars_map["kaggle_owner"].get().strip()
-        w_app = vars_map["written_approval"].get().strip()
-        d_app = vars_map["data_approval"].get().strip()
-        exp = vars_map["expires_at"].get().strip()
-        permitted = bool(permitted_var.get())
-        replace = bool(replace_var.get())
-
         if not tid or not tsec:
             status_var.set("Vui lòng nhập đủ Modal Token ID và Token Secret (hoặc chọn tệp JSON do IT cấp).")
             return
         try:
-            scope = build_profile_scope(
-                modal_app=app_name,
-                modal_environment=env_name,
-                kaggle_owner=owner,
-                written_approval=w_app,
-                data_approval=d_app,
-                media_hosts=hosts_text,
-                provider_permitted=permitted,
-                require_approval=permitted,
-            )
+            scope = build_profile_scope(modal_app=app_name, modal_environment=env_name)
         except ModalConnectionError as exc:
             status_var.set(f"Cấu hình phê duyệt chưa hợp lệ ({exc.code}). Không dùng chuỗi giữ chỗ.")
             return
@@ -254,8 +202,8 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
                     profile_id=pid,
                     workspace=actual_ws,
                     scope=scope,
-                    expires_at=exp,
-                    replace=replace,
+                    expires_at=_default_expires_at(),
+                    replace=False,
                 )
                 write_credentials_atomic(config_dir, pid, tid, tsec)
                 insp = inspect_workspace(saved, (tid, tsec))
@@ -269,7 +217,7 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
                         (
                             f"Đã xác thực và lưu hồ sơ '{pid}' cho workspace '{actual_ws}'.\n"
                             f"Trạng thái hạ tầng: {insp['readiness_state']}.\n"
-                            "Hãy nhấn Làm mới / Kiểm tra trong trình duyệt ở mục Kết nối Cloud."
+                            "Mở lại Cài đặt & Kết nối để chọn hồ sơ."
                         ),
                         parent=win,
                     )

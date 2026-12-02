@@ -1413,11 +1413,7 @@ def create_server(
                         return
 
                     if path == "/api/modal/onboarding/auth/start":
-                        allowed = {
-                            "profile_id", "modal_app", "modal_environment", "kaggle_owner",
-                            "written_approval", "data_approval", "media_hosts", "expires_at",
-                            "max_seconds", "provider_permitted", "replace",
-                        }
+                        allowed = {"profile_id", "modal_app", "modal_environment"}
                         if body.keys() - allowed:
                             raise ValueError("Unexpected field")
                         self._send_json(HTTPStatus.OK, engine.start_browser_auth(body))
@@ -1428,11 +1424,7 @@ def create_server(
                         self._send_json(HTTPStatus.OK, engine.cancel_browser_auth(body["flow_id"]))
                         return
                     if path == "/api/modal/onboarding/native-credential":
-                        allowed = {
-                            "profile_id", "modal_app", "modal_environment", "kaggle_owner",
-                            "written_approval", "data_approval", "media_hosts", "expires_at",
-                            "max_seconds", "provider_permitted",
-                        }
+                        allowed = {"profile_id", "modal_app", "modal_environment"}
                         if body.keys() - allowed:
                             raise ValueError("Unexpected field")
                         self._send_json(HTTPStatus.OK, engine.trigger_native_credential_dialog(body))
@@ -1445,11 +1437,7 @@ def create_server(
                     if path == "/api/modal/onboarding/profile/update":
                         if "profile_id" not in body or type(body["profile_id"]) is not str:
                             raise ValueError("Invalid profile_id")
-                        allowed = {
-                            "profile_id", "modal_app", "modal_environment", "kaggle_owner",
-                            "written_approval", "data_approval", "media_hosts", "expires_at",
-                            "max_seconds", "provider_permitted",
-                        }
+                        allowed = {"profile_id", "modal_app", "modal_environment", "max_seconds"}
                         if body.keys() - allowed:
                             raise ValueError("Unexpected field")
                         self._send_json(HTTPStatus.OK, engine.update_profile_settings(body["profile_id"], body))
@@ -1470,15 +1458,30 @@ def create_server(
                     if path == "/api/modal/onboarding/setup/start":
                         required = {
                             "profile_id", "action", "confirm_workspace", "acknowledge_cost_and_permissions",
+                            "app", "environment", "upload_job_id", "hosts",
                         }
                         if (
                             body.keys() != required
-                            or type(body["profile_id"]) is not str
-                            or type(body["action"]) is not str
-                            or type(body["confirm_workspace"]) is not str
+                            or any(type(body[k]) is not str for k in ("profile_id", "action", "confirm_workspace", "app", "environment"))
                             or type(body["acknowledge_cost_and_permissions"]) is not bool
+                            or body["action"] not in ("setup_ai", "enable_scope")
+                            or type(body["hosts"]) is not list or len(body["hosts"]) > 200
+                            or any(type(host) is not str for host in body["hosts"])
                         ):
                             raise ValueError("Invalid setup request")
+                        from .modal_onboarding import media_host_summary
+
+                        candidates, input_hash = set(), None
+                        if body["upload_job_id"] is not None:
+                            try:
+                                upload = app.get_demo_job(body["upload_job_id"])
+                            except (KeyError, TypeError):
+                                raise ModalConnectionError("INVALID_SCOPE_SOURCES") from None
+                            candidates = {item["hostname"] for item in media_host_summary(upload.loaded.rows)["hosts"]}
+                            input_hash = upload.loaded.input_sha256
+                        selected = tuple(sorted(set(body["hosts"])))
+                        if (not set(selected) <= candidates or (body["action"] == "enable_scope" and not selected)):
+                            raise ModalConnectionError("INVALID_SCOPE_SOURCES")
                         self._send_json(
                             HTTPStatus.OK,
                             engine.start_workspace_setup(
@@ -1486,6 +1489,8 @@ def create_server(
                                 action=body["action"],
                                 confirm_workspace=body["confirm_workspace"],
                                 acknowledge_cost_and_permissions=body["acknowledge_cost_and_permissions"],
+                                hosts=selected, upload_sha256=input_hash,
+                                expected_app=body["app"], expected_environment=body["environment"],
                             ),
                         )
                         return
@@ -1522,7 +1527,9 @@ def create_server(
                 except (InputValidationError, ValueError, KeyError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
-                self._send_json(HTTPStatus.OK, job.to_dict())
+                from .modal_onboarding import media_host_summary
+
+                self._send_json(HTTPStatus.OK, dict(job.to_dict(), media_sources=media_host_summary(job.loaded.rows)))
                 return
 
             if path == "/api/start-demo":

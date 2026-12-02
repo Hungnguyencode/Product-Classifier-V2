@@ -1279,3 +1279,5 @@ pre.diag-log {
   .metric-status { grid-column: 1 / -1; }
   .form-grid, .grid-4, .export-secondary-grid, .theme-cards { grid-template-columns: minmax(0, 1fr); }
 }
+.onboarding-panel:is(dialog) { color: var(--text-primary); background: var(--bg-elevated); width: min(94vw, 520px); }
+.onboarding-panel:is(dialog)::backdrop { background: rgb(0 0 0 / 45%); }

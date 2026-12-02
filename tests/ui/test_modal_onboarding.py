@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
 import json
 import os
@@ -334,23 +335,19 @@ def test_legacy_rc5_placeholder_approvals_can_inspect_but_cannot_connect_or_depl
     with pytest.raises(mc.ConnectionError, match="APPROVAL_REQUIRED"):
         mo.deploy_workspace_infrastructure(prof, ("ak-leg", "VALID-SECRET"), sdk=sdk, workspace_lookup=lambda c: c.workspace)
 
-    # Updating with placeholder strings is rejected; real approvals succeed
+    # The advanced route cannot mint approvals, including plausible manual references.
     engine = build_managed_modal_engine(tmp_path / "work", config_dir)
-    with pytest.raises(mc.ConnectionError, match="APPROVAL_REQUIRED"):
+    with pytest.raises(mc.ConnectionError, match="INVALID_PROFILE_CONFIG"):
         engine.update_profile_settings("rc5-legacy", {
             "written_approval": "PENDING-APPROVAL",
             "data_approval": "ADMIN-DATA-APPROVED",
             "media_hosts": [HOST],
             "provider_permitted": True,
         })
-    updated = engine.update_profile_settings("rc5-legacy", {
-        "written_approval": "APR-REAL-2026",
-        "data_approval": "DATA-REAL-2026",
-        "media_hosts": [HOST],
-        "provider_permitted": True,
-    })
-    assert updated["profiles"][0]["approval"]["approved_for_ai"] is True
-    assert updated["profiles"][0]["approval"]["has_placeholder_approval"] is False
+    with pytest.raises(mc.ConnectionError, match="INVALID_PROFILE_CONFIG"):
+        engine.update_profile_settings("rc5-legacy", {"written_approval": "APR-REAL-2026"})
+    assert not engine.connection_status()["profiles"][0]["approval"]["approved_for_ai"]
+    assert engine.profiles.credentials(prof) == ("ak-leg", "VALID-SECRET")
 
 
 def test_explicit_admin_setup_enforces_confirmation_logs_sanitized_stage_and_handles_starter_env_error(tmp_path, caplog):
@@ -498,13 +495,27 @@ def test_http_onboarding_blocks_raw_tokens_enforces_job_locks_and_preserves_hist
                 url + "/api/modal/onboarding/setup/start",
                 {
                     "profile_id": "company-a",
-                    "action": "deploy_app_and_scope",
+                    "action": "setup_ai",
                     "confirm_workspace": "wrong-ws",
                     "acknowledge_cost_and_permissions": True,
+                    "app": "pc-co", "environment": "main", "upload_job_id": None, "hosts": [],
                 },
                 headers=headers,
             )
             assert st == 400 and payload["error"] == "ADMIN_CONFIRMATION_REQUIRED"
+
+            # Only hosts from the locally validated selection can enter a guided scope.
+            media = b"provider;title;product_type;size;thumbnail;designs\nP;A;Mug;1;http://not-https.example/a;https://cdn.example/a?signature=private\n"
+            _, draft = _post_json(url + "/api/validate", {
+                "filename": "scope.csv", "content_b64": base64.b64encode(media).decode(),
+            })
+            assert draft["media_sources"] == {"hosts": [{"hostname": "cdn.example", "references": 1}], "blocked_references": 1}
+            st, payload = _post_json(url + "/api/modal/onboarding/setup/start", {
+                "profile_id": "company-a", "action": "enable_scope", "confirm_workspace": "company-a",
+                "acknowledge_cost_and_permissions": True, "app": "pc-co", "environment": "main",
+                "upload_job_id": draft["job_id"], "hosts": ["unseen.example"],
+            }, headers=headers)
+            assert st == 400 and payload == {"error": "INVALID_SCOPE_SOURCES"}
 
             # 5. Active/UNKNOWN job blocks delete AND setup AND auth start
             backend._save(dict(job, state="RUNNING", attempt=1))
@@ -590,6 +601,104 @@ def test_expired_approval_blocks_setup_before_any_provider_access(tmp_path):
                           confirm_workspace=profile.workspace, acknowledge_cost_and_permissions=True)
         with pytest.raises(mc.ConnectionError, match="APPROVAL_EXPIRED"):
             runner(profile, creds, sdk=object())
+
+
+def test_guided_setup_checks_role_records_confirmation_and_separates_setup_from_enable(tmp_path, monkeypatch):
+    profile = mo.save_profile_entry(tmp_path, profile_id="company", workspace="company-ws",
+                                    scope=mo.build_profile_scope(), expires_at="2099-01-01T00:00:00+00:00")
+    creds = ("ak-co", "VALID-SECRET")
+    stages = []
+
+    class Secret:
+        class objects:
+            @staticmethod
+            def create(name, payload, **kwargs):
+                assert name == "pc-c05-v2-scope" and kwargs["environment_name"] == "main"
+
+        @staticmethod
+        def from_name(name, **kwargs):
+            return SimpleNamespace(update=lambda payload: stages.append(("secret", payload)))
+
+    sdk = SimpleNamespace(Secret=Secret, Client=SimpleNamespace(from_credentials=lambda *args: object()))
+    ready = False
+
+    def inspect(p, *args, **kwargs):
+        return {"workspace_matches": True, "deployment": dict(exists=ready, run_gpu_ready=ready, scope_fn_ready=ready),
+                "infrastructure_ready": ready, "storage": {"all_ready": ready},
+                "model_cache": {"status": "ready" if ready else "empty"}}
+
+    def deploy(p, *args, **kwargs):
+        assert kwargs["audited_setup"] and not p.config.provider_permitted and not p.config.media_hosts
+        assert len(list((tmp_path / "modal-scope-audit").glob("audit-*.json"))) == 1
+        stages.append(("deploy", None))
+
+    def bootstrap(p, *args, **kwargs):
+        nonlocal ready
+        assert kwargs["audited_setup"] and not p.config.is_authorized()
+        stages.append(("cache", None))
+        ready = True
+        return {"inspection": inspect(p)}
+
+    monkeypatch.setattr(mo, "_check_sdk_runtime", lambda: sdk)
+    monkeypatch.setattr(mo, "close_client", lambda client: None)
+    monkeypatch.setattr(mo, "inspect_workspace", inspect)
+    monkeypatch.setattr(mo, "_listed_apps", lambda *args: set())
+    monkeypatch.setattr(mo, "deploy_workspace_infrastructure", deploy)
+    monkeypatch.setattr(mo, "bootstrap_workspace_model_cache", bootstrap)
+    monkeypatch.setattr(mc, "connect", lambda p, *a, **kw: (
+        stages.append(("verify", p.config.media_hosts)) or SimpleNamespace(client=object())))
+
+    def deny(*args):
+        raise mc.ConnectionError("WORKSPACE_ADMIN_REQUIRED")
+
+    monkeypatch.setattr(mo, "_role_and_identity", deny)
+    with pytest.raises(mc.ConnectionError, match="WORKSPACE_ADMIN_REQUIRED"):
+        mo.guided_setup(profile, creds, directory=tmp_path, action="setup_ai", hosts=())
+    assert not stages and not (tmp_path / "modal-scope-audit").exists()
+    monkeypatch.setattr(mo, "_role_and_identity", lambda *args: dict(workspace_id="ac-test", role="owner", actor_sha256="f" * 64))
+    mo.guided_setup(profile, creds, directory=tmp_path, action="setup_ai", hosts=())
+    assert [key for key, value in stages] == ["deploy", "cache"]
+    locked = mc.ModalProfiles(tmp_path).profiles()["company"]
+    assert not locked.config.is_authorized()
+    granted = mo.guided_setup(locked, creds, directory=tmp_path, action="enable_scope", hosts=(HOST,), upload_sha256="a" * 64)
+    assert [key for key, value in stages] == ["deploy", "cache", "secret", "verify"]
+    record = json.loads((tmp_path / "modal-scope-audit" / f"{granted['audit_id']}.json").read_bytes())
+    assert record["role"] == "owner" and record["media_hosts"] == [HOST] and record["input_sha256"] == "a" * 64
+    assert "VALID-SECRET" not in json.dumps(record)
+    configured = mc.ModalProfiles(tmp_path).profiles()["company"]
+    assert mc.is_profile_approved_for_ai(configured)
+    assert json.loads(stages[2][1]["C05_MODAL_ADMIN_JSON"]) == json.loads(json.dumps(asdict(configured.config)))
+    assert record["expires_at"] == stages[2][1]["C05_MODAL_SCOPE_EXPIRES_AT"] == configured.expires_at.isoformat()
+
+
+def test_workspace_admin_uses_the_sdk_authenticated_human_membership():
+    from modal_proto import api_pb2
+
+    class Stub:
+        identity = api_pb2.TokenInfoGetResponse(workspace_name="company-ws", workspace_id="ac-1",
+                                                user_identity=api_pb2.UserIdentity(user_id="user-1"))
+        role = api_pb2.MEMBER_ROLE_OWNER
+
+        async def TokenInfoGet(self, request, *, retry, timeout):
+            assert retry is None and timeout == 10
+            return self.identity
+
+        async def WorkspaceMembersList(self, request, *, retry, timeout):
+            return api_pb2.WorkspaceMembersListResponse(members=[
+                api_pb2.WorkspaceMembersListItem(user_id="someone-else", member_role=api_pb2.MEMBER_ROLE_OWNER),
+                api_pb2.WorkspaceMembersListItem(user_id="user-1", member_role=self.role),
+            ])
+
+    stub = Stub()
+    client = SimpleNamespace(_stub=stub)
+    assert mo._role_and_identity(client, "company-ws")["role"] == "owner"
+    stub.role = api_pb2.MEMBER_ROLE_USER
+    with pytest.raises(mc.ConnectionError, match="WORKSPACE_ADMIN_REQUIRED"):
+        mo._role_and_identity(client, "company-ws")
+    stub.role = api_pb2.MEMBER_ROLE_MANAGER
+    assert mo._role_and_identity(client, "company-ws")["role"] == "manager"
+    with pytest.raises(mc.ConnectionError, match="WORKSPACE_ADMIN_REQUIRED"):
+        mo._role_and_identity(client, "another-ws")
 
 
 def test_modal_app_entry_builds_non_serialized_posix_image_from_packaged_dir(tmp_path, monkeypatch):

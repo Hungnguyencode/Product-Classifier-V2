@@ -11,6 +11,7 @@ Security invariants preserved from RC.4:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import json
 import logging
@@ -22,7 +23,7 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import version
 from pathlib import Path
@@ -43,10 +44,13 @@ from .modal_connection import (
     scope_sha,
 )
 from .production import ProductionConfig
+from .production_media import approved_target
 
 
 logger = logging.getLogger(__name__)
 PREFLIGHT_KEY = "preflight-hf04"
+GUIDED_SCOPE_DAYS = 7
+DEFAULT_APP = "pc-c05-v2"
 EXPECTED_HF_MODEL_DIRS = (
     ("qwen", "models--Qwen--Qwen3.5-4B"),
     ("clip", "models--openai--clip-vit-base-patch32"),
@@ -415,6 +419,115 @@ def _list_environments(sdk, client) -> list[str] | None:
         return None
 
 
+def _role_and_identity(client, workspace):
+    """Use the authenticated human identity and its actual workspace membership."""
+    from google.protobuf.empty_pb2 import Empty
+    from modal._utils.async_utils import synchronize_api
+    from modal_proto import api_pb2
+
+    async def lookup(bound):
+        token = await bound._stub.TokenInfoGet(api_pb2.TokenInfoGetRequest(), retry=None, timeout=10)
+        if token.workspace_name != workspace or not token.workspace_id or not token.HasField("user_identity"):
+            return None
+        user = token.user_identity.user_id
+        if not user:
+            return None
+        members = await bound._stub.WorkspaceMembersList(Empty(), retry=None, timeout=10)
+        matches = [item for item in members.members if item.user_id == user and not item.deleted_at]
+        if len(matches) != 1 or matches[0].member_role not in (api_pb2.MEMBER_ROLE_MANAGER, api_pb2.MEMBER_ROLE_OWNER):
+            return None
+        return {"workspace_id": token.workspace_id, "actor_sha256": hashlib.sha256(user.encode()).hexdigest(),
+                "role": "owner" if matches[0].member_role == api_pb2.MEMBER_ROLE_OWNER else "manager"}
+
+    try:
+        identity = synchronize_api(lookup)(client)
+    except Exception:
+        identity = None
+    if not identity:
+        raise ConnectionError("WORKSPACE_ADMIN_REQUIRED", stage="approval")
+    return identity
+
+
+def _listed_apps(client, environment):
+    from modal._utils.async_utils import synchronize_api
+    from modal_proto import api_pb2
+
+    async def lookup(bound):
+        result = await bound._stub.AppList(api_pb2.AppListRequest(environment_name=environment), retry=None, timeout=10)
+        return {item.description for item in result.apps if item.state == api_pb2.APP_STATE_DEPLOYED}
+
+    return synchronize_api(lookup)(client)
+
+
+def discover_target(profile, credentials):
+    """Retain a working explicit target; otherwise discover a unique compatible deployment."""
+    cfg = profile.config
+    sdk = _check_sdk_runtime()
+    client = sdk.Client.from_credentials(*credentials)
+    try:
+        if lookup_workspace(client) != profile.workspace:
+            raise ConnectionError("WORKSPACE_MISMATCH")
+
+        def compatible(app, env):
+            try:
+                lookup_deployment(client, app, env)
+                for function in (FUNCTION, SCOPE_FUNCTION):
+                    sdk.Function.from_name(app, function, environment_name=env, client=client).hydrate()
+                return True
+            except Exception:
+                return False
+
+        if compatible(cfg.modal_app, cfg.modal_environment):
+            return profile
+        if (cfg.modal_app, cfg.modal_environment) != (DEFAULT_APP, "main"):
+            return profile  # Advanced or existing explicit target, never silently replace it.
+        envs = _list_environments(sdk, client) or [cfg.modal_environment]
+        candidates = []
+        for env in envs:
+            try:
+                apps = _listed_apps(client, env)
+            except Exception:
+                continue  # An explicit target can still be inspected without listing privileges.
+            for app in sorted(apps):
+                try:
+                    target = replace(cfg, modal_app=app, modal_environment=env)
+                except ValueError:
+                    continue
+                if compatible(app, env):
+                    candidates.append(target)
+        if len(candidates) > 1:
+            raise ConnectionError("MULTIPLE_AI_DEPLOYMENTS")
+        if candidates and not is_profile_approved_for_ai(profile):
+            return replace(profile, config=replace(candidates[0], written_approval="", data_approval="",
+                                                   provider_permitted=False, media_hosts=()))
+        return profile
+    finally:
+        close_client(client)
+
+
+def media_host_summary(rows):
+    from collections import Counter
+    from urllib.parse import urlsplit
+
+    from .production import HOST
+
+    hosts = Counter()
+    blocked = 0
+    for row in rows:
+        for url in {u.strip() for u in row["designs"].split("|") + [row["thumbnail"]] if u.strip()}:
+            try:
+                host = urlsplit(url).hostname
+                if not host or not re.fullmatch(HOST, host):
+                    raise ValueError("Unsupported hostname")
+                approved_target(url, (host,))
+            except (ValueError, UnicodeError):
+                blocked += 1
+                continue
+            hosts[host] += 1
+    return {"hosts": [{"hostname": host, "references": count} for host, count in sorted(hosts.items())],
+            "blocked_references": blocked}
+
+
 def _inspect_model_cache(models_vol) -> dict[str, Any]:
     """Read-only inspection of the 4 pinned model families inside <app>-models Volume."""
     details = {"qwen": False, "clip": False, "yunet": False, "rapidocr": False}
@@ -624,8 +737,90 @@ def inspect_workspace(
             close_client(client)
 
 
-def _require_workspace_setup_approval(profile: Profile) -> None:
-    if not is_profile_approved_for_ai(profile):
+def _scope_payload(profile):
+    payload = {"C05_MODAL_ADMIN_JSON": json.dumps(asdict(profile.config), ensure_ascii=False)}
+    if profile.config.written_approval.startswith("audit-"):
+        payload["C05_MODAL_SCOPE_EXPIRES_AT"] = profile.expires_at.isoformat()
+    return payload
+
+
+def guided_setup(profile, credentials, *, directory, action, hosts, upload_sha256=None):
+    """Convert an explicit confirmation and a verified role into a bounded provider operation."""
+    from .modal_connection import connect
+
+    sdk = _check_sdk_runtime()
+    current = inspect_workspace(profile, credentials, sdk=sdk)
+    if not current["workspace_matches"]:
+        raise ConnectionError("WORKSPACE_MISMATCH")
+    cfg = profile.config
+    dep = current["deployment"]
+    compatible = dep["exists"] and dep["run_gpu_ready"] and dep["scope_fn_ready"]
+    if dep["exists"] and not compatible:
+        raise ConnectionError("INCOMPATIBLE_DEPLOYMENT")
+    if action == "enable_scope" and not current["infrastructure_ready"]:
+        raise ConnectionError("SETUP_REQUIRED")
+
+    client = sdk.Client.from_credentials(*credentials)
+    try:
+        identity = _role_and_identity(client, profile.workspace)
+        if not compatible:
+            try:
+                if cfg.modal_app in _listed_apps(client, cfg.modal_environment):
+                    raise ConnectionError("INCOMPATIBLE_DEPLOYMENT")
+            except ConnectionError:
+                raise
+            except Exception:
+                if current["environment"]["exists"] or not current["environment"]["available"]:
+                    raise ConnectionError("DEPLOYMENT_UNAVAILABLE") from None
+                # The authenticated environment list can establish that a new target does not exist yet.
+
+        now = datetime.now(timezone.utc)
+        audit_id = "audit-" + uuid.uuid4().hex
+        approved = replace(profile, expires_at=now + timedelta(days=GUIDED_SCOPE_DAYS),
+                           config=replace(cfg, provider_permitted=bool(hosts), media_hosts=hosts,
+                                          written_approval=audit_id, data_approval=audit_id))
+        audit = {"id": audit_id, "confirmed_at": now.isoformat(), "expires_at": approved.expires_at.isoformat(),
+                 "workspace": profile.workspace, "profile_id": profile.id, "app": cfg.modal_app,
+                 "environment": cfg.modal_environment, "action": action, "media_hosts": list(hosts),
+                 "input_sha256": upload_sha256, "max_seconds": cfg.max_seconds,
+                 "confirmed_compute_and_data_authority": True, **identity}
+        _atomic_write_text(directory / "modal-scope-audit" / f"{audit_id}.json", json.dumps(audit, indent=2))
+
+        if not compatible or not current["storage"]["all_ready"]:
+            deploy_workspace_infrastructure(approved, credentials, sdk=sdk, audited_setup=True)
+
+        if hosts:
+            # An explicitly authorized scope change uses update(), not create(allow_existing=True).
+            _require_workspace_setup_approval(approved, audited_setup=True)
+            secret_name = f"{cfg.modal_app}-scope"
+            try:
+                sdk.Secret.objects.create(secret_name, _scope_payload(approved), allow_existing=True,
+                                          environment_name=cfg.modal_environment, client=client)
+                secret = sdk.Secret.from_name(secret_name, environment_name=cfg.modal_environment, client=client)
+                secret.update(_scope_payload(approved))
+            except Exception:
+                raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret") from None
+
+        if action == "setup_ai" and current["model_cache"]["status"] != "ready":
+            cache = bootstrap_workspace_model_cache(approved, credentials, sdk=sdk, audited_setup=True)
+            if cache["inspection"]["model_cache"]["status"] != "ready":
+                raise ConnectionError("PREFLIGHT_FAILED", stage="preflight")
+
+        if hosts:
+            transport = connect(approved, credentials, sdk=sdk)
+            close_client(transport.client)
+        saved = save_profile_entry(directory, profile_id=profile.id, workspace=profile.workspace,
+                                   scope=approved.config, expires_at=approved.expires_at.isoformat(), replace=True)
+        return {"audit_id": audit_id, "inspection": inspect_workspace(saved, credentials, sdk=sdk)}
+    finally:
+        close_client(client)
+
+
+def _require_workspace_setup_approval(profile: Profile, *, audited_setup=False) -> None:
+    cfg = profile.config
+    locked_setup = (audited_setup and not cfg.provider_permitted and not cfg.media_hosts
+                    and cfg.written_approval == cfg.data_approval and cfg.written_approval.startswith("audit-"))
+    if not locked_setup and not is_profile_approved_for_ai(profile):
         raise ConnectionError("APPROVAL_REQUIRED", stage="approval")
     if profile.expires_at <= datetime.now(timezone.utc):
         raise ConnectionError("APPROVAL_EXPIRED", stage="approval")
@@ -641,9 +836,10 @@ def deploy_workspace_infrastructure(
     environment_create_fn: Callable[..., Any] | None = None,
     secret_create_fn: Callable[..., Any] | None = None,
     inspect_fn: Callable[..., dict[str, Any]] = inspect_workspace,
+    audited_setup: bool = False,
 ) -> dict[str, Any]:
     """Explicit admin-confirmed deployment of <app>-scope Secret and Modal App (CPU build only)."""
-    _require_workspace_setup_approval(profile)
+    _require_workspace_setup_approval(profile, audited_setup=audited_setup)
     tid, tsec = _validate_credentials_pair(*credentials)
     sdk = _check_sdk_runtime(sdk)
     cfg = profile.config
@@ -664,7 +860,7 @@ def deploy_workspace_infrastructure(
             logger.error("Modal setup rejected at stage=auth error_type=WorkspaceMismatch workspace=%s", profile.workspace)
             raise ConnectionError("WORKSPACE_MISMATCH", stage="auth", error_type="WorkspaceMismatch")
 
-        _require_workspace_setup_approval(profile)
+        _require_workspace_setup_approval(profile, audited_setup=audited_setup)
         # 1. Ensure environment exists (Starter workspaces only support 'main'; surface clearly)
         envs = _list_environments(sdk, client)
         if envs is not None and env_name not in envs:
@@ -687,8 +883,8 @@ def deploy_workspace_infrastructure(
                 raise ConnectionError("ENVIRONMENT_CREATE_UNSUPPORTED", stage="environment", error_type=exc_type) from None
 
         # 2. Create/update <app>-scope Secret in the target environment (never includes tokens)
-        _require_workspace_setup_approval(profile)
-        scope_payload = {"C05_MODAL_ADMIN_JSON": json.dumps(asdict(cfg), ensure_ascii=False)}
+        _require_workspace_setup_approval(profile, audited_setup=audited_setup)
+        scope_payload = _scope_payload(profile)
         try:
             if secret_create_fn is not None:
                 secret_create_fn(
@@ -718,7 +914,7 @@ def deploy_workspace_infrastructure(
             raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=exc_type) from None
 
         # 3. Deploy the exact packaged modal_app_entry reusing C05 modal_worker (CPU build only)
-        _require_workspace_setup_approval(profile)
+        _require_workspace_setup_approval(profile, audited_setup=audited_setup)
         try:
             if deploy_fn is not None:
                 deploy_result = deploy_fn(app_name=app_name, environment_name=env_name, client=client)
@@ -785,9 +981,10 @@ def bootstrap_workspace_model_cache(
     workspace_lookup: Callable[[Any], str] = lookup_workspace,
     inspect_fn: Callable[..., dict[str, Any]] = inspect_workspace,
     timeout_seconds: int = 1000,
+    audited_setup: bool = False,
 ) -> dict[str, Any]:
     """Explicit admin-confirmed one-time GPU T4 preflight-hf04 model cache bootstrap."""
-    _require_workspace_setup_approval(profile)
+    _require_workspace_setup_approval(profile, audited_setup=audited_setup)
     tid, tsec = _validate_credentials_pair(*credentials)
     sdk = _check_sdk_runtime(sdk)
     cfg = profile.config
@@ -809,7 +1006,7 @@ def bootstrap_workspace_model_cache(
         try:
             fn = sdk.Function.from_name(app_name, FUNCTION, environment_name=env_name, client=client)
             fn.hydrate()
-            _require_workspace_setup_approval(profile)
+            _require_workspace_setup_approval(profile, audited_setup=audited_setup)
             call = fn.spawn(PREFLIGHT_KEY)
             call_id = getattr(call, "object_id", None)
             outcome = call.get(timeout=timeout_seconds)
@@ -874,42 +1071,16 @@ class BrowserAuthManager:
         self._cancel_events: dict[str, threading.Event] = {}
 
     def start(self, request_meta: dict[str, Any]) -> dict[str, Any]:
-        """Validate non-secret profile parameters and launch a background Modal TokenFlow.
-
-        Linking an account requires zero compute/data approvals — defaults to
-        ``provider_permitted=False`` and empty approval strings unless explicit
-        real approvals are supplied.
-        """
+        """Link an account without granting compute or data access."""
+        if request_meta.keys() - {"profile_id", "modal_app", "modal_environment"}:
+            raise ConnectionError("INVALID_PROFILE_CONFIG")
         desired_profile_id = str(request_meta.get("profile_id") or "").strip().lower()
         if desired_profile_id and not PROFILE_ID.fullmatch(desired_profile_id):
             raise ConnectionError("INVALID_PROFILE_CONFIG")
         modal_app = str(request_meta.get("modal_app") or "pc-c05-v2").strip().lower()
         modal_env = str(request_meta.get("modal_environment") or "main").strip()
-        kaggle_owner = str(request_meta.get("kaggle_owner") or "company-ops").strip()
-        written_approval = str(request_meta.get("written_approval") or "").strip()
-        data_approval = str(request_meta.get("data_approval") or "").strip()
-        media_hosts = request_meta.get("media_hosts") or ()
-        expires_at = str(request_meta.get("expires_at") or "").strip() or _default_expires_at(90)
-        max_seconds = int(request_meta.get("max_seconds") or 120)
-        provider_permitted = bool(request_meta.get("provider_permitted", False))
-        replace = bool(request_meta.get("replace", False))
-
-        # Validate non-secret scope BEFORE opening any network auth flow.
         try:
-            scope = build_profile_scope(
-                modal_app=modal_app,
-                modal_environment=modal_env,
-                kaggle_owner=kaggle_owner,
-                written_approval=written_approval,
-                data_approval=data_approval,
-                media_hosts=media_hosts,
-                max_seconds=max_seconds,
-                provider_permitted=provider_permitted,
-                require_approval=provider_permitted,
-            )
-            parsed_exp = datetime.fromisoformat(expires_at)
-            if parsed_exp.tzinfo is None:
-                raise ValueError("expires_at must include timezone offset")
+            scope = build_profile_scope(modal_app=modal_app, modal_environment=modal_env)
         except ConnectionError:
             raise
         except Exception as exc:
@@ -970,7 +1141,7 @@ class BrowserAuthManager:
                 )
                 profile_id = desired_profile_id or _sanitize_slug(actual_ws, "modal-account")
                 # Avoid accidental overwrite when auto-derived from workspace name.
-                if not desired_profile_id and not replace:
+                if not desired_profile_id:
                     existing = {}
                     try:
                         existing = ModalProfiles(self.config_dir).profiles()
@@ -987,8 +1158,8 @@ class BrowserAuthManager:
                     profile_id=profile_id,
                     workspace=actual_ws,
                     scope=scope,
-                    expires_at=parsed_exp.isoformat(),
-                    replace=replace,
+                    expires_at=_default_expires_at(90),
+                    replace=False,
                 )
                 write_credentials_atomic(self.config_dir, profile_id, tid, tsec)
                 inspection = self._inspect_fn(
@@ -1100,13 +1271,16 @@ class WorkspaceSetupManager:
         credentials: tuple[str, str],
         confirm_workspace: str,
         acknowledge_cost_and_permissions: bool,
+        guided_runner: Callable[..., dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        if action not in ("deploy_app_and_scope", "bootstrap_model_cache"):
+        actions = ("setup_ai", "enable_scope") if guided_runner else ("deploy_app_and_scope", "bootstrap_model_cache")
+        if action not in actions:
             raise ConnectionError("INVALID_SETUP_REQUEST")
         if acknowledge_cost_and_permissions is not True or confirm_workspace != profile.workspace:
             raise ConnectionError("ADMIN_CONFIRMATION_REQUIRED")
 
-        _require_workspace_setup_approval(profile)
+        if guided_runner is None:
+            _require_workspace_setup_approval(profile)
         with self._lock:
             if self._active_job_id is not None:
                 active = self._jobs.get(self._active_job_id)
@@ -1133,7 +1307,7 @@ class WorkspaceSetupManager:
 
         def _worker():
             try:
-                runner = self._deploy_runner if action == "deploy_app_and_scope" else self._cache_runner
+                runner = guided_runner or (self._deploy_runner if action == "deploy_app_and_scope" else self._cache_runner)
                 res = runner(profile, credentials)
                 with self._lock:
                     job["state"] = "COMPLETED"
@@ -1163,6 +1337,10 @@ class WorkspaceSetupManager:
 
         threading.Thread(target=_worker, daemon=True, name=f"modal-setup-{setup_id}").start()
         return self.status(setup_id)
+
+    def busy(self) -> bool:
+        with self._lock:
+            return self._active_job_id is not None
 
     def status(self, setup_id: str) -> dict[str, Any]:
         with self._lock:

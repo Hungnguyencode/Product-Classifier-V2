@@ -311,6 +311,7 @@
             </div>
 
             <div id="draftPreviewTable"></div>
+            <p id="draftMediaSources" class="card-subtitle" hidden><span></span> · <button type="button" class="btn btn-ghost btn-sm" data-go="settings">Quản lý nguồn AI</button></p>
 
             <details class="card" style="margin-top:12px;margin-bottom:12px;background:var(--bg-elevated);">
               <summary>Tùy chọn chia đợt xử lý (nâng cao)</summary>
@@ -576,8 +577,7 @@
             <div id="modalAccountActions" class="onboarding-action-bar">
               <button id="modalToggleAddBtn" type="button" class="btn btn-primary btn-sm">+ Thêm tài khoản</button>
               <button id="modalInspectBtn" type="button" class="btn btn-secondary btn-sm" disabled>Kiểm tra workspace</button>
-              <button id="modalToggleAdminCfgBtn" type="button" class="btn btn-secondary btn-sm" disabled>Cấu hình quản trị</button>
-              <button id="modalRefreshConnBtn" type="button" class="btn btn-ghost btn-sm">Làm mới</button>
+              <button id="modalToggleAdminCfgBtn" type="button" class="btn btn-ghost btn-sm" disabled>Nâng cao</button>
               <button id="modalToggleDeleteBtn" type="button" class="btn btn-danger btn-sm" disabled>Xóa hồ sơ</button>
             </div>
 
@@ -590,14 +590,13 @@
                 <button id="modalCloseAddBtn" type="button" class="btn btn-ghost btn-sm">Đóng</button>
               </div>
               <p style="margin:0 0 10px;font-size:0.82rem;color:var(--text-secondary);">
-                Đăng nhập trên trang chính thức của Modal để liên kết workspace. Không thu thập mật khẩu, không gửi token qua trình duyệt và không tự gọi GPU.
+                Đăng nhập trên trang Modal và chọn workspace của công ty.
               </p>
               <div class="onboarding-confirm-row" style="margin-bottom:10px;">
-                <input id="onbProfileId" type="text" class="input mono" placeholder="Tên hồ sơ (để trống = tự lấy theo workspace)" aria-label="Tên hồ sơ tùy chọn" />
                 <button id="onbStartBrowserAuthBtn" type="button" class="btn btn-primary btn-sm">Đăng nhập qua trình duyệt</button>
               </div>
               <details style="font-size:0.8rem;">
-                <summary>Tùy chọn quản trị / Nhập chứng thực cục bộ (IT)</summary>
+                <summary>Tùy chọn nâng cao / nhập chứng thực IT</summary>
                 <div class="form-grid" style="margin-top:10px;margin-bottom:10px;">
                   <div class="field">
                     <label for="onbModalApp">Tên ứng dụng AI</label>
@@ -609,6 +608,7 @@
                   </div>
                 </div>
                 <button id="onbOpenNativeCredBtn" type="button" class="btn btn-secondary btn-sm">Nhập chứng thực cục bộ / tệp IT (Cửa sổ Windows)</button>
+                <button id="modalRefreshConnBtn" type="button" class="btn btn-ghost btn-sm">Tải lại hồ sơ</button>
               </details>
               <div id="onbAuthFlowBox" class="hidden" style="margin-top:10px;"></div>
             </div>
@@ -616,13 +616,8 @@
             <!-- Admin Scope Configuration Panel (collapsed until needed, zero pre-filled approval strings) -->
             <div id="modalAdminScopePanel" class="onboarding-panel hidden">
               <div class="onboarding-panel-header">
-                <strong>Cấu hình quản trị &amp; Phạm vi AI (<span id="admScopeProfileLabel" class="mono">—</span>)</strong>
+                <strong>Nâng cao · <span id="admScopeProfileLabel" class="mono">—</span></strong>
                 <button id="modalCloseAdminCfgBtn" type="button" class="btn btn-ghost btn-sm">Đóng</button>
-              </div>
-              <div id="admPlaceholderWarn" class="banner banner-warn hidden" style="margin-bottom:10px;">
-                <div class="banner-lead">
-                  <div>Hồ sơ này đang chứa mã phê duyệt mặc định từ bản cũ nên AI thật đang bị khóa. Hãy nhập mã phê duyệt thực tế và tên miền HTTPS được phép.</div>
-                </div>
               </div>
               <div class="form-grid" style="margin-bottom:10px;">
                 <div class="field">
@@ -634,36 +629,12 @@
                   <input id="admModalEnv" type="text" class="input mono" placeholder="main" />
                 </div>
                 <div class="field">
-                  <label for="admMediaHosts">Tên miền HTTPS ảnh được phép</label>
-                  <input id="admMediaHosts" type="text" class="input mono" placeholder="vd: cdn.company.com, images.company.com" />
-                </div>
-                <div class="field">
-                  <label for="admOwner">Mã đơn vị vận hành</label>
-                  <input id="admOwner" type="text" class="input mono" placeholder="vd: company-ops" />
-                </div>
-                <div class="field">
-                  <label for="admWrittenApproval">Mã phê duyệt hạ tầng (bắt buộc nhập thật)</label>
-                  <input id="admWrittenApproval" type="text" class="input" placeholder="Nhập mã phê duyệt chính thức" />
-                </div>
-                <div class="field">
-                  <label for="admDataApproval">Mã phê duyệt dữ liệu (bắt buộc nhập thật)</label>
-                  <input id="admDataApproval" type="text" class="input" placeholder="Nhập mã phê duyệt dữ liệu" />
-                </div>
-                <div class="field">
-                  <label for="admExpiresAt">Hạn hiệu lực / retention (ISO-8601)</label>
-                  <input id="admExpiresAt" type="text" class="input mono" placeholder="2026-12-31T23:59:59+07:00" />
-                </div>
-                <div class="field">
                   <label for="admMaxSeconds">Giới hạn mỗi lượt (giây)</label>
-                  <input id="admMaxSeconds" type="number" min="30" max="1800" class="input mono" value="120" />
+                  <input id="admMaxSeconds" type="number" min="30" max="300" class="input mono" value="120" />
                 </div>
               </div>
-              <label style="display:flex;gap:8px;align-items:center;font-size:0.81rem;margin-bottom:10px;cursor:pointer;">
-                <input id="admProviderPermitted" type="checkbox" />
-                <span>Xác nhận quản trị viên đã phê duyệt phạm vi này cho AI thật</span>
-              </label>
               <div class="onboarding-action-bar" style="margin-top:0;">
-                <button id="admSaveScopeBtn" type="button" class="btn btn-primary btn-sm">Lưu phạm vi quản trị</button>
+                <button id="admSaveScopeBtn" type="button" class="btn btn-primary btn-sm">Lưu đích kết nối</button>
               </div>
             </div>
 
@@ -674,11 +645,7 @@
                 <button id="modalCancelDeleteBtn" type="button" class="btn btn-ghost btn-sm">Hủy</button>
               </div>
               <p id="modalDeleteSummary" style="margin:0 0 8px;font-size:0.82rem;color:var(--text-secondary);"></p>
-              <ul class="onboarding-notes-list">
-                <li><strong>Ngắt kết nối:</strong> chỉ đóng phiên hiện tại, giữ hồ sơ và lịch sử.</li>
-                <li><strong>Xóa hồ sơ cục bộ:</strong> xóa hồ sơ và tệp chứng thực trên máy này; <strong>giữ 100% lịch sử job</strong>.</li>
-                <li><strong>Modal Cloud:</strong> không tự thu hồi token và không tự xóa App/Volume/Secret trên Modal Dashboard.</li>
-              </ul>
+              <p class="card-subtitle">Lịch sử và tài nguyên Modal vẫn được giữ.</p>
               <div class="onboarding-confirm-row">
                 <input id="modalDeleteConfirmInput" type="text" class="input mono" placeholder="Nhập tên hồ sơ để xác nhận xóa" aria-label="Xác nhận tên hồ sơ cần xóa" />
                 <button id="modalDeleteConfirmBtn" type="button" class="btn btn-danger btn-sm" disabled>Xác nhận xóa</button>
@@ -687,6 +654,13 @@
 
             <!-- Workspace Inspection & First-Time AI Setup Panel -->
             <div id="modalInspectionBox" class="hidden" style="margin-top:12px;"></div>
+            <dialog id="modalScopeDialog" class="onboarding-panel">
+              <div id="modalScopeDialogBody"></div>
+              <div class="onboarding-action-bar">
+                <button id="modalScopeCancelBtn" type="button" class="btn btn-secondary">Hủy</button>
+                <button id="modalScopeConfirmBtn" type="button" class="btn btn-primary">Xác nhận</button>
+              </div>
+            </dialog>
 
             <div id="modalConnBindingBox" class="cloud-binding-box">
               <strong style="font-size:0.82rem;color:var(--text-secondary);">Trạng thái kết nối</strong>

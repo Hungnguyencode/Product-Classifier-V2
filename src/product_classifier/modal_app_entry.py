@@ -9,6 +9,7 @@ even when deployed from a frozen Windows PyInstaller executable (Python 3.12).
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from hmac import compare_digest
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from product_classifier.production_worker import PACKAGES
 def resolve_package_source_dir() -> Path:
     """Locate real ``product_classifier`` .py sources (source tree or frozen _MEIPASS)."""
     override = os.environ.get("PC_MODAL_SOURCE_DIR", "").strip()
-    if override:
+    if override and not getattr(sys, "frozen", False):
         candidate = Path(override)
         if (candidate / "modal_worker.py").is_file() and (candidate / "modal_app_entry.py").is_file():
             return candidate
@@ -92,6 +93,13 @@ image = (
 scope = modal.Secret.from_name(f"{NAME}-scope", environment_name=ENVIRONMENT)
 
 
+def _scope_is_current(config):
+    if not config.written_approval.startswith("audit-"):
+        return True  # Existing externally approved worker scopes retain their contract.
+    expiry = datetime.fromisoformat(os.environ["C05_MODAL_SCOPE_EXPIRES_AT"])
+    return expiry.tzinfo is not None and expiry > datetime.now(timezone.utc)
+
+
 @app.function(image=image, timeout=20, retries=0, max_containers=1, secrets=[scope])
 def check_connection_scope(expected_sha256):
     """Read-only CPU check; return no Secret contents and mount no customer data."""
@@ -100,6 +108,7 @@ def check_connection_scope(expected_sha256):
         return (
             cfg.provider == "modal"
             and cfg.is_authorized()
+            and _scope_is_current(cfg)
             and (cfg.modal_app, cfg.modal_environment) == (NAME, ENVIRONMENT)
             and type(expected_sha256) is str
             and len(expected_sha256) == 64
@@ -131,7 +140,7 @@ def run_gpu(key):
     cache.reload()
     try:
         config = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
-        if (config.modal_app, config.modal_environment) != (NAME, ENVIRONMENT):
+        if (config.modal_app, config.modal_environment) != (NAME, ENVIRONMENT) or not _scope_is_current(config):
             raise ValueError("Wrong deployment scope")
         return validate_json_values(
             execute(key, modal.current_function_call_id(), JOB_ROOT, jobs, CACHE, ledger, config)

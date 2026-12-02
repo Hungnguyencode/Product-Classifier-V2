@@ -478,12 +478,22 @@ class C05ProductionEngineAdapter:
     def inspect_profile(self, profile_id: str) -> dict[str, Any]:
         """Read-only workspace & infrastructure inspection for a saved profile (zero compute)."""
         from .modal_connection import ConnectionError
-        from .modal_onboarding import inspect_workspace
+        from .modal_onboarding import discover_target, inspect_workspace, save_profile_entry
 
         profile = self.profiles.profiles().get(profile_id)
         if profile is None:
             raise ConnectionError("UNKNOWN_PROFILE")
         credentials = self.profiles.credentials(profile)
+        if not self._connection and not self._setup_busy() and not self.find_active_or_unknown_job():
+            target = discover_target(profile, credentials)
+            if target != profile:
+                with _submission_lock(self.jobs_root):
+                    if (self._connection or self._setup_busy() or self.find_active_or_unknown_job()
+                            or self.profiles.profiles().get(profile_id) != profile):
+                        raise ConnectionError("PROFILE_IN_USE")
+                    profile = save_profile_entry(self.profiles.directory, profile_id=profile_id,
+                                                 workspace=target.workspace, scope=target.config,
+                                                 expires_at=target.expires_at.isoformat(), replace=True)
         result = inspect_workspace(profile, credentials)
         self._inspections[profile_id] = result
         return result
@@ -518,8 +528,11 @@ class C05ProductionEngineAdapter:
         from .modal_connection import ConnectionError
         from .modal_onboarding import build_profile_scope, save_profile_entry
 
+        if payload.keys() - {"profile_id", "modal_app", "modal_environment", "max_seconds"}:
+            raise ConnectionError("INVALID_PROFILE_CONFIG")
+
         with _submission_lock(self.jobs_root):
-            if self.find_active_or_unknown_job() is not None:
+            if self._setup_busy() or self.find_active_or_unknown_job() is not None:
                 raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
             if self._connection is not None and self._connection[0].id == profile_id:
                 raise ConnectionError("PROFILE_IN_USE")
@@ -527,30 +540,25 @@ class C05ProductionEngineAdapter:
             if existing is None:
                 raise ConnectionError("UNKNOWN_PROFILE")
             cfg = existing.config
-            permitted = bool(payload.get("provider_permitted", cfg.provider_permitted))
             try:
                 new_scope = build_profile_scope(
                     modal_app=payload.get("modal_app", cfg.modal_app),
                     modal_environment=payload.get("modal_environment", cfg.modal_environment),
-                    kaggle_owner=payload.get("kaggle_owner", cfg.kaggle_owner),
-                    written_approval=payload.get("written_approval", cfg.written_approval),
-                    data_approval=payload.get("data_approval", cfg.data_approval),
-                    media_hosts=payload.get("media_hosts", cfg.media_hosts),
                     max_seconds=payload.get("max_seconds", cfg.max_seconds),
-                    provider_permitted=permitted,
-                    require_approval=permitted,
                 )
             except ConnectionError:
                 raise
             except Exception as exc:
                 raise ConnectionError("INVALID_PROFILE_CONFIG") from exc
-            expires_at = str(payload.get("expires_at") or "").strip() or existing.expires_at.isoformat()
+            if (new_scope.modal_app, new_scope.modal_environment, new_scope.max_seconds) == (
+                    cfg.modal_app, cfg.modal_environment, cfg.max_seconds):
+                return self.connection_status()
             save_profile_entry(
                 self.profiles.directory,
                 profile_id=profile_id,
                 workspace=existing.workspace,
                 scope=new_scope,
-                expires_at=expires_at,
+                expires_at=existing.expires_at.isoformat(),
                 replace=True,
             )
             self._inspections.pop(profile_id, None)
@@ -563,7 +571,7 @@ class C05ProductionEngineAdapter:
         if confirm_profile_id != profile_id:
             raise ConnectionError("DELETE_CONFIRMATION_REQUIRED")
         with _submission_lock(self.jobs_root):
-            if self.find_active_or_unknown_job() is not None:
+            if self._setup_busy() or self.find_active_or_unknown_job() is not None:
                 raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
             previous = self._connection
             if previous is not None and previous[0].id == profile_id:
@@ -581,8 +589,13 @@ class C05ProductionEngineAdapter:
         action: str,
         confirm_workspace: str,
         acknowledge_cost_and_permissions: bool,
+        hosts: tuple[str, ...],
+        upload_sha256: str | None,
+        expected_app: str,
+        expected_environment: str,
     ) -> dict[str, Any]:
         from .modal_connection import ConnectionError
+        from .modal_onboarding import guided_setup
 
         with _submission_lock(self.jobs_root):
             if self.find_active_or_unknown_job() is not None:
@@ -590,14 +603,32 @@ class C05ProductionEngineAdapter:
             profile = self.profiles.profiles().get(profile_id)
             if profile is None:
                 raise ConnectionError("UNKNOWN_PROFILE")
+            if (profile.config.modal_app, profile.config.modal_environment) != (expected_app, expected_environment):
+                raise ConnectionError("PROFILE_CHANGED")
+            for backend in self._backends.values():
+                job = backend.status()
+                binding = job.get("modal_connection") or {}
+                if (job.get("state") in ("PARTIAL", "FAILED", "CANCELLED") and
+                        (job.get("state") == "PARTIAL" or job.get("resume_from")) and
+                        (binding.get("workspace"), binding.get("app"), binding.get("environment")) ==
+                        (profile.workspace, expected_app, expected_environment)):
+                    raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED")
             credentials = self.profiles.credentials(profile)
+            if self._connection and self._connection[0].id == profile_id:
+                raise ConnectionError("PROFILE_IN_USE")
             return self._get_setup_manager().start(
                 action=action,
                 profile=profile,
                 credentials=credentials,
                 confirm_workspace=confirm_workspace,
                 acknowledge_cost_and_permissions=acknowledge_cost_and_permissions,
+                guided_runner=lambda saved, pair: guided_setup(
+                    saved, pair, directory=self.profiles.directory, action=action,
+                    hosts=hosts, upload_sha256=upload_sha256),
             )
+
+    def _setup_busy(self):
+        return self._setup_manager is not None and self._setup_manager.busy()
 
     def get_workspace_setup(self, setup_id: str) -> dict[str, Any]:
         snap = self._get_setup_manager().status(setup_id)
@@ -611,6 +642,8 @@ class C05ProductionEngineAdapter:
         from .modal_connection import ConnectionError, close_client, connect
 
         with _submission_lock(self.jobs_root):
+            if self._setup_busy():
+                raise ConnectionError("SETUP_BUSY")
             previous = self._connection
             active = self.find_active_or_unknown_job()
             if operation == "check":
@@ -833,6 +866,8 @@ class C05ProductionEngineAdapter:
         selection: dict[str, Any] | None = None,
     ) -> str:
         with _submission_lock(self.jobs_root):
+            if self._setup_busy():
+                raise RuntimeError("Modal setup is still running")
             active = self.find_active_or_unknown_job()
             if active is not None:
                 active_id, active_state = active
@@ -902,6 +937,8 @@ class C05ProductionEngineAdapter:
 
     def resume(self, job_id: str, *, max_rows: int | None = None) -> str:
         with _submission_lock(self.jobs_root):
+            if self._setup_busy():
+                raise RuntimeError("Modal setup is still running")
             active = self.find_active_or_unknown_job()
             if active is not None:
                 active_id, active_state = active
