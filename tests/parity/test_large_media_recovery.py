@@ -134,6 +134,35 @@ def test_jpeg_draft_and_nonjpeg_cap(tmp_path, monkeypatch):
         media._decode_file(path, "image/png")
 
 
+def test_print_size_png_above_old_cap_decodes_like_v1(tmp_path):
+    # V1 Final Recovery decoded non-JPEG up to 120 million pixels; >30 MiB print PNGs are typically 27-45 million.
+    assert production_recovery.DECODE_PIXELS == 120_000_000
+    path = tmp_path / "print.png"
+    Image.new("RGB", (4500, 6000), "teal").save(path, "PNG", compress_level=1)  # 27 million > old 24 million cap
+    pages, truncated, count = RecoveryMedia((HOST,))._decode_file(path, "image/png")
+    assert pages[0][0].size == (1050, 1400) and pages[0][0].mode == "RGB" and not truncated and count == 1
+
+
+@pytest.mark.parametrize("mode", ["RGBA", "P"])
+def test_large_nonjpeg_is_reduced_before_rgb_conversion_with_v2_white_matte(tmp_path, mode):
+    media = RecoveryMedia((HOST,))
+    source = Image.new("RGBA", (2800, 1400), (0, 0, 0, 0))
+    source.paste((200, 30, 30, 255), (0, 0, 1400, 1400))
+    if mode == "P":
+        source = source.convert("P")
+        source.info["transparency"] = source.getpixel((2799, 0))
+    path = tmp_path / "alpha.png"
+    source.save(path, "PNG", **({"transparency": source.info["transparency"]} if mode == "P" else {}))
+    image = media._decode_file(path, "image/png")[0][0][0]
+    with Image.open(path) as full:
+        expected = media.media.image_to_rgb(full)  # Previous full-size order: matte first, then shrink.
+    assert image.size == expected.size == (1400, 700) and image.mode == "RGB"
+    assert image.getpixel((350, 350)) == (200, 30, 30) and image.getpixel((1050, 350)) == (255, 255, 255)
+    from PIL import ImageChops, ImageStat
+
+    assert max(ImageStat.Stat(ImageChops.difference(image, expected)).mean) < 1
+
+
 def test_pdf_renders_only_four_bounded_pages(tmp_path):
     import fitz
 

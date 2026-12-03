@@ -32,7 +32,10 @@ LARGE_BYTE_LIMIT = 140 * 1024 * 1024
 STREAM_CHUNK = 256 * 1024
 STREAM_SECONDS = 90
 SOURCE_PIXELS = 240_000_000
-DECODE_PIXELS = 24_000_000
+# V1 Final Recovery MAX_NONJPEG_PIXELS. Print-size PNGs above 30 MiB are usually 27-45 million pixels, so the
+# earlier 24 million cap rejected exactly the files V1 recovered. Peak memory stays bounded because the image is
+# reduced to the V2 side once, before any RGB/alpha copy, and only one large file is decoded at a time.
+DECODE_PIXELS = 120_000_000
 LARGE_PDF_PAGES = 4
 _LARGE_MEDIA_SLOT = threading.Lock()
 
@@ -233,11 +236,15 @@ class RecoveryMedia:
             with Image.open(path) as image:
                 if image.width * image.height > SOURCE_PIXELS:
                     raise DecodeLimit("IMAGE_SOURCE_PIXEL_LIMIT")
+                side = self.media.config.max_image_side
                 if image.format == "JPEG":
-                    side = self.media.config.max_image_side
                     image.draft("RGB", (side, side))
                 if image.width * image.height > DECODE_PIXELS:
                     raise DecodeLimit("IMAGE_DECODE_PIXEL_LIMIT")
+                if max(image.size) > side:
+                    if image.mode in ("1", "P"):  # Palette resize is nearest-only; keep V1 RGB(A) resampling.
+                        image = image.convert("RGBA" if "transparency" in image.info else "RGB")
+                    image.thumbnail((side, side), Image.Resampling.LANCZOS)
                 return [(self.media.image_to_rgb(image), 1)], False, 1
         except Image.DecompressionBombError:
             raise DecodeLimit("IMAGE_SOURCE_PIXEL_LIMIT") from None
