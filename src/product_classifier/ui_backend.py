@@ -428,6 +428,7 @@ class C05ProductionEngineAdapter:
         self.profiles = profiles
         self._connection = None
         self._connection_error = None
+        self._restoring = False
         self._inspections: dict[str, dict[str, Any]] = {}
         self._browser_auth = None
         self._setup_manager = None
@@ -484,6 +485,8 @@ class C05ProductionEngineAdapter:
                 "profile_id": session[0].id if session else None,
                 "binding": _public_binding(session[1].binding) if session else None, "error": error,
                 "reconcile_only": bool(session and getattr(session[1], "reconcile_only", False)),
+                "restoring": bool(self._restoring and not session),
+                "worker_update_available": bool(session and getattr(session[1], "legacy_worker", False)),
                 "native_credential_supported": self._native_credential_opener is not None}
 
     def inspect_profile(self, profile_id: str) -> dict[str, Any]:
@@ -511,8 +514,10 @@ class C05ProductionEngineAdapter:
             keys = ("app_id", "deployment_version")
             old, new = previous["deployment"], result["deployment"]
             if all(old.get(key) and old[key] == new.get(key) for key in keys):
-                result = dict(result, infrastructure_ready=False, worker_compatible=False,
-                              readiness_state="WORKER_VERSION_MISMATCH")
+                result = dict(result, infrastructure_ready=bool(previous.get("worker_update_available")
+                                                                and result.get("infrastructure_ready")),
+                              worker_compatible=False, readiness_state="WORKER_VERSION_MISMATCH",
+                              worker_update_available=bool(previous.get("worker_update_available")))
         self._inspections[profile_id] = result
         return result
 
@@ -633,7 +638,8 @@ class C05ProductionEngineAdapter:
                     raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED")
             credentials = self.profiles.credentials(profile)
             if self._connection and self._connection[0].id == profile_id:
-                if not getattr(self._connection[1], "reconcile_only", False):
+                if not (getattr(self._connection[1], "reconcile_only", False)
+                        or getattr(self._connection[1], "legacy_worker", False)):
                     raise ConnectionError("PROFILE_IN_USE")
                 # Observation-only session on an outdated worker; no attempt is active (checked above).
                 closing, self._connection = self._connection, None
@@ -765,20 +771,40 @@ class C05ProductionEngineAdapter:
                         raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
                 self._connection = (profile, transport, self._credential_digest(credentials))
             self._connection_error = None
-            self._remember_profile(profile.id)
+            self._remember_profile(profile.id, getattr(self._connection[1], "worker_sha256", None))
+            if getattr(self._connection[1], "legacy_worker", False) and active is None:
+                self._flag_worker_update(profile, credentials)
             if previous:
                 close_client(previous[1].client)
         return self.connection_status()
 
-    def _remember_profile(self, profile_id):
-        """Remember only the last connected profile id (not a credential) so a restart can reconnect it."""
+    def _remember_profile(self, profile_id, worker_sha256=None):
+        """Remember only the last connected profile id and a public fingerprint (no credential)."""
         try:
             path = Path(self.profiles.directory) / "last-profile.json"
             temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"profile_id": profile_id}), encoding="utf-8")
+            temporary.write_text(json.dumps({"profile_id": profile_id, "worker_sha256": worker_sha256}),
+                                 encoding="utf-8")
             temporary.replace(path)
         except OSError:
             pass
+
+    def _flag_worker_update(self, profile, credentials):
+        """Offer the optional worker update after a legacy-but-compatible connection, off the connect path."""
+        from .modal_onboarding import inspect_workspace
+
+        def work():
+            try:
+                inspection = inspect_workspace(profile, credentials)
+                session = self._connection
+                if session and session[0].id == profile.id and getattr(session[1], "legacy_worker", False):
+                    self._inspections[profile.id] = dict(
+                        inspection, worker_compatible=False, readiness_state="WORKER_VERSION_MISMATCH",
+                        worker_update_available=True)
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     def restore_connection(self):
         """Reconnect a valid saved profile after restart through the normal verified connection path."""
@@ -787,6 +813,16 @@ class C05ProductionEngineAdapter:
 
         if self.profiles is None or self._connection is not None or self._setup_busy():
             return None
+        self._restoring = True
+        try:
+            return self._restore_connection()
+        finally:
+            self._restoring = False
+
+    def _restore_connection(self):
+        from .modal_connection import WORKER_HINTS, ConnectionError, is_profile_approved_for_ai
+        from .modal_onboarding import has_credentials_file
+
         try:
             loaded = self.profiles.profiles()
         except ConnectionError:
@@ -804,7 +840,11 @@ class C05ProductionEngineAdapter:
             order += [pid for pid, p in valid.items() if (binding.get("workspace"), binding.get("app"),
                       binding.get("environment")) == (p.workspace, p.config.modal_app, p.config.modal_environment)]
         try:
-            order.append(json.loads((Path(self.profiles.directory) / "last-profile.json").read_bytes())["profile_id"])
+            last = json.loads((Path(self.profiles.directory) / "last-profile.json").read_bytes())
+            order.append(last["profile_id"])
+            if last["profile_id"] in valid and isinstance(last.get("worker_sha256"), str):
+                p = valid[last["profile_id"]]
+                WORKER_HINTS[(p.workspace, p.config.modal_app, p.config.modal_environment)] = last["worker_sha256"]
         except (OSError, ValueError, KeyError, TypeError):
             pass
         if len(valid) == 1:

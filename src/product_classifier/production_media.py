@@ -40,6 +40,33 @@ def _normalize_verified_url(url, parts):
     return url
 
 
+def rewrite_url(url, hosts):
+    """Same-host, same-approval rewrites of a source URL that the strict HTTPS transport cannot use as written.
+
+    * http:// -> https:// for a host that is already approved (V1 accepted http; the host scope is unchanged).
+    * Dropbox shared links without a dl flag -> dl=1, so the file is returned instead of the preview page.
+    Returns None when no rewrite applies. The result is still validated by approved_target() on every fetch.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        if (not host or host not in hosts or parts.port not in (None, 80, 443) or parts.username is not None
+                or parts.password is not None or parts.fragment or "\\" in url
+                or any(ord(char) <= 32 or ord(char) == 127 for char in url)):
+            return None
+        rewritten = parts
+        if parts.scheme == "http":
+            rewritten = parts._replace(scheme="https", netloc=host)
+        elif parts.scheme != "https":
+            return None
+        if host == "www.dropbox.com" and not re.search(r"(^|&)(dl|raw)=", rewritten.query):
+            rewritten = rewritten._replace(query=(rewritten.query + "&" if rewritten.query else "") + "dl=1")
+        result = urlunsplit(rewritten)
+        return result if result != url else None
+    except ValueError:
+        return None
+
+
 class MediaAccessError(ValueError):
     """A URL or resolved address failed the approved transport boundary."""
 
@@ -130,7 +157,7 @@ class ApprovedMedia:
                     continue
                 if response.status != 200:
                     reason = {401: "access_denied", 403: "access_denied", 404: "not_found",
-                              410: "not_found", 429: "rate_limited"}.get(response.status, "server_unavailable" if response.status in (500, 502, 503, 504) else "http_error")
+                              410: "not_found", 429: "rate_limited"}.get(response.status, "server_unavailable" if response.status >= 500 or response.status in (408, 425) else "http_error")
                     raise MediaResponseError(reason, "Media server returned a non-success status")
                 data = response.read(self.byte_limit + 1)
                 if not data:

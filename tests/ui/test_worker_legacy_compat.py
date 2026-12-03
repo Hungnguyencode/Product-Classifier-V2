@@ -40,3 +40,92 @@ def test_reconcile_only_transport_refuses_new_attempts():
     transport.reconcile_only = True
     with pytest.raises(RemoteError):
         transport.submit_attempt({}, b"", b"")
+
+
+# --- Automatic Recovery media methods ---------------------------------------------------------------------
+from types import SimpleNamespace
+
+from product_classifier.production_media import MediaAccessError, MediaResponseError, rewrite_url
+from product_classifier.production_recovery import RecoveryMedia
+from product_classifier.remote_artifacts import sha256
+
+HOSTS = {"fineartamerica.com", "www.dropbox.com"}
+
+
+def test_rewrite_only_within_approved_hosts_and_never_changes_host():
+    assert rewrite_url("http://fineartamerica.com/a.jpg?x=1", HOSTS) == "https://fineartamerica.com/a.jpg?x=1"
+    assert rewrite_url("https://www.dropbox.com/scl/fi/a/b.png?rlkey=k", HOSTS).endswith("rlkey=k&dl=1")
+    assert rewrite_url("https://www.dropbox.com/s/a/b.png?dl=0", HOSTS) is None  # Handled by the transport.
+    assert rewrite_url("http://other.example/a.jpg", HOSTS) is None
+    assert rewrite_url("http://fineartamerica.com:8080/a.jpg", HOSTS) is None
+    assert rewrite_url("http://u@fineartamerica.com/a.jpg", HOSTS) is None
+
+
+def _recovery(fetch, *, sources=None, seconds=1800, clock=None):
+    slept = []
+    media = RecoveryMedia(HOSTS, retry_sources=sources, sleep=slept.append, jitter=lambda: 0, seconds=seconds,
+                          **({"clock": clock} if clock else {}))
+    media.transport = SimpleNamespace(hosts=frozenset(HOSTS), fetch=fetch)
+    return media, slept
+
+
+def test_recovery_retries_transient_failures_with_growing_backoff_then_succeeds():
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if len(calls) < 3:
+            raise MediaResponseError("rate_limited", "429")
+        return b"ok", "image/png"
+
+    url = "http://fineartamerica.com/a.png"
+    media, slept = _recovery(fetch, sources=[[sha256(url.encode())]])
+    media._local.approved = {sha256(url.encode())}
+    assert media._fetch(url) == (b"ok", "image/png")
+    assert calls == ["https://fineartamerica.com/a.png"] * 3 and slept == [2, 8]
+
+
+def test_recovery_does_not_retry_permanent_or_unselected_sources():
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        raise MediaResponseError("access_denied", "403")
+
+    url = "https://www.dropbox.com/s/a/b.png?dl=1"
+    media, slept = _recovery(fetch, sources=[[sha256(url.encode())]])
+    media._local.approved = {sha256(url.encode())}
+    with pytest.raises(MediaResponseError):
+        media._fetch(url)
+    assert len(calls) == 1 and not slept
+    with pytest.raises(MediaAccessError):
+        media._fetch("https://www.dropbox.com/s/other.png?dl=1")
+
+
+def test_recovery_stops_at_its_time_budget():
+    now = [0.0]
+
+    def fetch(url):
+        now[0] += 1000
+        raise TimeoutError()
+
+    url = "https://fineartamerica.com/a.png"
+    media, _ = _recovery(fetch, sources=[[sha256(url.encode())]], seconds=1500, clock=lambda: now[0])
+    media._local.approved = {sha256(url.encode())}
+    with pytest.raises(MediaAccessError, match="budget"):
+        media._fetch(url)
+
+
+def test_first_pass_marks_rewritable_sources_as_eligible_without_changing_the_first_pass():
+    def fetch(url):
+        raise MediaAccessError("Media URL is outside the approved HTTPS hosts")
+
+    media, _ = _recovery(fetch)
+    loaded = media.load_row(7, {"designs": "http://fineartamerica.com/a.png", "thumbnail": ""})
+    assert not loaded["artworks"] and media.eligible == {7: [sha256(b"http://fineartamerica.com/a.png")]}
+
+
+def test_worker_fingerprint_change_must_be_released_deliberately():
+    """Changing any worker-side file changes this value. When it does, deliberately publish the worker: append the
+    previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
+    assert worker_compatibility_sha256() == "33cf96083cad5e220cb37146f3d5390792cd4ca631936b19f8462c3a9a6ebd24"

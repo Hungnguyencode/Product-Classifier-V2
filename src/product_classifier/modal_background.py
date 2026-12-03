@@ -6,6 +6,7 @@ import re
 import sqlite3
 import tempfile
 import time
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
@@ -292,20 +293,23 @@ class Run:
             if (indices != sorted(set(indices)) or any(not 0 <= i < len(originals)
                     or not needs_media_recovery(originals[i]) for i in indices)):
                 raise ValueError("Invalid frozen Recovery selection")
-            retry_rows = [self.rows[i] for i in indices]
-            retry_job = dict(job, row_count=len(indices), max_rows=None,
-                             input_sha256=sha256(json_bytes([job["input_sha256"], indices])))
+            # Highest-yield providers first, so a bounded Recovery budget is spent where most failures are.
+            weight = Counter(self.rows[i].get("provider", "") for i in indices)
+            order = sorted(indices, key=lambda i: (-weight[self.rows[i].get("provider", "")], i))
+            retry_rows = [self.rows[i] for i in order]
+            retry_job = dict(job, row_count=len(order), max_rows=None,
+                             input_sha256=sha256(json_bytes([job["input_sha256"], order])))
             if not (first := self.base / "initial.zip").exists():
                 publish(first, job, checkpoint=initial.read_bytes(), records=originals, outcome=outcome,
                         engine_job_id=initial_id, runtime=state["runtime"])
                 self.jobs.commit()
             if not self.should_stop():
                 self.retry_media = RecoveryMedia(self.hosts,
-                    retry_sources=[self.state["recovery_sources"][str(i)] for i in indices])
+                    retry_sources=[self.state["recovery_sources"][str(i)] for i in order])
                 retry = self.process("retry", retry_job, retry_rows)
                 if state["retry"]["outcome"] == "COMPLETED":
                     final = self.work / "merged.sqlite3"
-                    merge_recovered(initial, retry, indices, final)
+                    merge_recovered(initial, retry, order, final)
             pending = final == initial
         public_outcome = "PARTIAL" if pending else outcome
         engine_id, records = inspect_checkpoint(final, job, self.rows, outcome)

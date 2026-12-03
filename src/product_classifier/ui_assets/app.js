@@ -504,6 +504,7 @@
   }
 
   async function loadModalConnection() {
+    const before = `${state.modalConnection.state}|${state.modalConnection.profile_id || ""}`;
     try {
       const resp = await fetch("/api/modal/connection");
       const data = await resp.json();
@@ -526,6 +527,8 @@
           profile_id: data.profile_id || null,
           binding: data.binding || null,
           reconcile_only: Boolean(data.reconcile_only),
+          restoring: Boolean(data.restoring),
+          worker_update_available: Boolean(data.worker_update_available),
           error: data.error || null,
           busy: false,
           lastMessage: state.modalConnection.lastMessage || "",
@@ -552,6 +555,12 @@
     if (state.view === "processing") renderProcessing();
     if (state.view === "history") renderHistory();
     if (state.view === "dashboard") renderDashboard();
+    // /api/config and the job list depend on the connection: refresh them when it changes on its own
+    // (automatic reconnect after a restart), so no manual reload is needed.
+    if (before !== `${state.modalConnection.state}|${state.modalConnection.profile_id || ""}`) {
+      loadAdminConfig();
+      refreshJobs();
+    }
   }
 
   async function performModalConnectionAction(action, body) {
@@ -2640,15 +2649,16 @@
       if (insp) {
         const job = onb.setupJob?.profile_id === insp.profile_id ? onb.setupJob : null;
         const locked = hasActiveOrUnknownEngineJob() || onb.setupSubmitting || ["STARTING", "RUNNING"].includes(job?.state);
+        const updateAvail = Boolean(insp.worker_update_available);
         const connected = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id && !mc.reconcile_only;
         const outdated = insp.readiness_state === "WORKER_VERSION_MISMATCH";
         const ready = insp.infrastructure_ready && insp.worker_compatible !== false;
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)
-          : connected ? "Đã kết nối · Sẵn sàng phân loại AI"
+          : connected ? (updateAvail ? "Đã kết nối · Có bản cập nhật AI (không bắt buộc)" : "Đã kết nối · Sẵn sàng phân loại AI")
             : outdated ? "Worker Modal cần cập nhật"
               : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
               : "Chưa có hạ tầng AI · Nhấn Thiết lập AI";
-        const button = !locked && !connected && insp.workspace_matches && (!ready || !insp.approval_ready || state.importDraft.validated)
+        const button = !locked && (!connected || updateAvail) && insp.workspace_matches && (!ready || !insp.approval_ready || state.importDraft.validated)
           ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="${outdated ? "update_ai" : "setup_ai"}">${outdated ? "Cập nhật AI" : "Thiết lập AI"}</button>` : "";
         inspBox.innerHTML = `<div class="onboarding-panel">
           <div class="onboarding-panel-header"><strong>${escapeHtml(insp.actual_workspace || insp.expected_workspace)}</strong><span>${escapeHtml(title)}</span></div>
@@ -3111,11 +3121,17 @@
 
   // Keep Modal jobs and the saved-profile auto-reconnect in sync without a manual reload.
   const bootedAt = Date.now();
+  let updateFlagChecks = 0;
   setInterval(() => {
     if (document.hidden) return;
     const mc = state.modalConnection;
     if (mc.supported && mc.state !== "CONNECTED" && !mc.busy && !state.modalOnboarding.inspecting &&
-        Date.now() - bootedAt < 120000) loadModalConnection();
+        (mc.restoring || Date.now() - bootedAt < 120000)) loadModalConnection();
+    if (mc.supported && mc.state === "CONNECTED" && mc.worker_update_available && !mc.busy && updateFlagChecks < 8 &&
+        !(mc.profiles || []).some((p) => p.profile_id === mc.profile_id && p.last_inspection?.worker_update_available)) {
+      updateFlagChecks += 1;  // The optional-update flag is computed in the background after connecting.
+      loadModalConnection();
+    }
     if (hasActiveOrUnknownEngineJob()) {
       refreshJobs();
       const viewed = state.viewedJob;
@@ -3124,5 +3140,5 @@
         startPollingViewedJob();
       }
     }
-  }, 4000);
+  }, 2000);
 })();

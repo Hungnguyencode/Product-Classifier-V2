@@ -187,6 +187,9 @@ def lookup_deployment(client, app, environment):
     return synchronize_api(lookup)(client, app, environment)
 
 
+WORKER_HINTS = {}  # (workspace, app, environment) -> last confirmed released worker fingerprint
+
+
 def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256=None):
     """Verify server scope hash and (when supplied) remote worker compatibility fingerprint.
 
@@ -237,6 +240,13 @@ def connect(
     use_real_sdk = sdk is None
     if expected_worker_sha256 is ...:
         expected_worker_sha256 = worker_compatibility_candidates() if use_real_sdk else None
+    current_worker_sha256 = (expected_worker_sha256[0]
+                             if isinstance(expected_worker_sha256, (tuple, list)) else None)
+    if current_worker_sha256 is not None:
+        # Probe the fingerprint confirmed last time first: each probe is a cold single-use CPU container.
+        hinted = WORKER_HINTS.get((profile.workspace, profile.config.modal_app, profile.config.modal_environment))
+        if hinted in expected_worker_sha256:
+            expected_worker_sha256 = (hinted, *(c for c in expected_worker_sha256 if c != hinted))
     if reconcile_only:
         expected_worker_sha256 = None
     if sdk is None:
@@ -279,25 +289,29 @@ def connect(
 
         pinned_worker = [None]  # Later checks must see the same released worker that was first confirmed.
 
-        def check():
+        def check(initial=False):
             if not is_profile_approved_for_ai(profile):
                 raise ConnectionError("APPROVAL_REQUIRED")
             if profile.expires_at <= datetime.now(timezone.utc):
                 raise ConnectionError("APPROVAL_EXPIRED")
             try:
-                if workspace_lookup(client) != workspace:
-                    raise ConnectionError("WORKSPACE_MISMATCH")
-                if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
-                    raise ConnectionError("DEPLOYMENT_CHANGED")
-                try:
-                    current_resources = transport.resources()
-                except RemoteError as exc:
-                    if "deployment or storage changed" in str(exc).lower():
-                        raise ConnectionError("DEPLOYMENT_CHANGED") from None
-                    raise
-                current = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION, environment_name=cfg.modal_environment,
-                                                 client=client)
-                current.hydrate()
+                if initial:
+                    # Workspace, deployment, storage and scope function were verified moments ago on this client.
+                    current = probe
+                else:
+                    if workspace_lookup(client) != workspace:
+                        raise ConnectionError("WORKSPACE_MISMATCH")
+                    if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
+                        raise ConnectionError("DEPLOYMENT_CHANGED")
+                    try:
+                        current_resources = transport.resources()
+                    except RemoteError as exc:
+                        if "deployment or storage changed" in str(exc).lower():
+                            raise ConnectionError("DEPLOYMENT_CHANGED") from None
+                        raise
+                    current = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION,
+                                                     environment_name=cfg.modal_environment, client=client)
+                    current.hydrate()
                 if current.object_id != transport.binding["scope_function_id"]:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
                 matched = verify_scope_and_worker(current, transport.binding["scope_sha256"],
@@ -311,9 +325,12 @@ def connect(
                 raise ConnectionError("CONNECTION_CHECK_FAILED") from None
 
         transport.check = check
-        check()
-        released = expected_worker_sha256 if isinstance(expected_worker_sha256, (tuple, list)) else ()
-        transport.legacy_worker = bool(pinned_worker[0] and released and pinned_worker[0] != released[0])
+        check(initial=getattr(sdk, "__name__", None) == "modal")
+        transport.legacy_worker = bool(pinned_worker[0] and current_worker_sha256
+                                       and pinned_worker[0] != current_worker_sha256)
+        if pinned_worker[0]:
+            WORKER_HINTS[(profile.workspace, cfg.modal_app, cfg.modal_environment)] = pinned_worker[0]
+        transport.worker_sha256 = pinned_worker[0]
         if getattr(sdk, "__name__", None) == "modal" and (expected_worker_sha256 is not None or reconcile_only):
             from .modal_backend import BACKGROUND_FUNCTION
 
