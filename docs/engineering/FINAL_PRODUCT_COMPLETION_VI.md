@@ -36,3 +36,13 @@ Duyệt một lần cho **workspace `van21727/main`, app `pc-c05-r03-v1`**, tu�
 `python -X utf8 -m pytest -q tests -ra --tb=short` đạt 346, không lỗi hay bỏ qua. `node --test tests/ui/*.cjs` đạt 13, không lỗi hay bỏ qua. Notebook C06 giữ nguyên bytes, kiểm tái tạo đạt sau khi đưa chức năng checkpoint ra ngoài engine đã đóng băng.
 
 Nhóm test mới kiểm mất phản hồi, gửi trùng, container replacement, pause giữa các giai đoạn, giới hạn quyền, bảo toàn dòng và đối soát resume. Trên cùng bốn dòng tổng hợp offline có 4/4 record khớp, hai lượt/mô hình được giả lập ở luồng cũ và một ở luồng mới, lần kiểm ghi 1,043 giây và 0,605 giây. Đây là so sánh điều phối offline. Test dẫn xuất độc lập thay một FAILED tổng hợp bằng kết quả giả lập, giữ SHA ZIP cũ và tạo năm tệp. Benchmark thật và chi phí cải thiện chưa đo.
+
+Ca khối lượng dùng 4.409 dòng tổng hợp, 32 chặng trong một call giả lập, một lần nạp runtime giả lập, 42,23 giây. Có 3.968 FIX và 441 FAILED tổng hợp, nhãn FAILED rỗng, đủ năm tệp và đủ 4.409 row index duy nhất. Đối chiếu Root CSV cục bộ xác nhận sáu trường ở toàn bộ 4.409 dòng khớp snapshot RC.14. Dữ liệu riêng giữ ở máy local.
+
+## Kiểm chứng gói Windows
+
+Bản phát hành nội bộ ở `runtime/r04-dist/0.4.0-rc.15`. Build source `bcbdefc90e12698fdb62bd88cfe965efe673dbff`, Windows x64 0.4.0.15, chưa ký số. Đã xác minh 1.124 tệp trong Portable, gồm 31 tệp nguồn/asset đối chiếu byte với Git. Gói phân phối không chứa dữ liệu thật, hồ sơ, credential, model hay checkpoint.
+
+Frozen self-check và browser đạt. Đã kiểm hai chế độ, dữ liệu/histories Demo, chọn worksheet/khoảng dòng, Dark/Light sau reload, năm bản xuất, không dùng credential môi trường và giữ trạng thái tạm dừng qua restart. Setup từ chối ghi vào thư mục không thuộc ứng dụng, từ chối khi ứng dụng đang chạy và giữ nguyên đăng ký RC.14 hiện có, shortcut và hồ sơ. Vòng cài, nâng cấp và gỡ đầy đủ cần tài khoản Windows thử riêng hoặc máy sạch.
+
+Bản đóng gói đầu được giữ riêng vì tài liệu được thêm trong lúc build khiến cờ provenance báo cây nguồn bẩn. Bản bàn giao duy nhất được build lại từ commit sạch. Khi kiểm browser, lần đầu harness đọc theme trước khi trang tải xong. Sau khi chờ theme khởi tạo, cùng executable vượt qua phép kiểm Light/Dark và reload.
