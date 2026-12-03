@@ -1,5 +1,7 @@
 # R06 · Tài liệu Bàn giao Sản phẩm — Product Classifier V2 (Desktop Windows)
 
+> **Cập nhật 04/12/2026:** bản ứng viên bàn giao hiện hành là `0.4.0-rc.23` (GPU T4). Xem [HANDOFF.md](../HANDOFF.md) và [Hướng dẫn sử dụng cho công ty](HUONG_DAN_SU_DUNG_CONG_TY_RC23_VI.md). Các mục về phiên bản `rc.2` và danh mục cổng dưới đây là lịch sử; mục 3–8, 10–11 vẫn là tham chiếu về đầu vào, nhãn, tệp xuất và cấu hình.
+
 - **Phiên bản ứng viên kỹ thuật:** `0.4.0-rc.2` (Windows x64, chưa ký số). `rc.1` được giữ làm bằng chứng và không dùng để cài mới. [Kiểm toán và hash R07](engineering/R07_FINAL_RELEASE_AUDIT.md)
 - **Engine AI mặc định:** V2 Baseline (`v2-po-direction-1`), 1 GPU (`CUDA:0`), duy trì 4 model đã chốt (`Qwen/Qwen3.5-4B` NF4, `RapidOCR`, `YuNet`, `CLIP openai/clip-vit-base-patch32`).
 - **Phạm vi sử dụng hiện tại:** **Pilot nội bộ có giám sát** sau khi hoàn tất các cổng nghiệm thu G5-B, G6 và G7. **Chưa phải bản phát hành production tự động hóa hoàn toàn.**
