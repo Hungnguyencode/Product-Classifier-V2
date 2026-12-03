@@ -128,7 +128,7 @@ def test_first_pass_marks_rewritable_sources_as_eligible_without_changing_the_fi
 def test_worker_fingerprint_change_must_be_released_deliberately():
     """Changing any worker-side file changes this value. When it does, deliberately publish the worker: append the
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
-    assert worker_compatibility_sha256() == "b7ed3f86a0035fab524c168b95d20d11856af1539c2afc334d9e8f1cdc532603"
+    assert worker_compatibility_sha256() == "a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
 
 
 def test_job_bundle_fingerprint_requires_updated_worker_for_new_jobs():
@@ -139,5 +139,6 @@ def test_job_bundle_fingerprint_requires_updated_worker_for_new_jobs():
     v7 = "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c"
     assert LEGACY_WORKER_BUNDLE_SHA256[v7] == "e7a4a04c8784d22a7222c43f8b3d74ce488d1e2999d9e972dfae5dcad045b80f"
     assert set(LEGACY_WORKER_BUNDLE_SHA256) == set(LEGACY_WORKER_SHA256)
-    assert worker_bundle_sha256() not in LEGACY_WORKER_BUNDLE_SHA256.values()
+    rc20 = "b7ed3f86a0035fab524c168b95d20d11856af1539c2afc334d9e8f1cdc532603"
+    assert LEGACY_WORKER_BUNDLE_SHA256[rc20] == worker_bundle_sha256()
     assert verify_scope_and_worker(Probe(v7), "s" * 64, worker_compatibility_candidates()) == v7

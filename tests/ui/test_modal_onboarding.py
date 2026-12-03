@@ -1382,12 +1382,17 @@ def test_update_worker_only_preserves_scope_storage_and_checks_remote_attempts(t
 
     def resource(name, **kwargs):
         assert kwargs == {"client": client, "environment_name": profile.config.modal_environment}
-        return SimpleNamespace(object_id=name, hydrate=lambda: None, items=entries.items, remote=probe)
+        def missing(_):
+            raise FileNotFoundError()
+        return SimpleNamespace(object_id=name, hydrate=lambda: None, items=entries.items, remote=probe,
+                               read_file=missing, get_current_stats=lambda: SimpleNamespace(
+                                   backlog=0, num_running_inputs=0, num_total_runners=0))
 
     def probe(*args):
         if dep_version == 4:
             raise TypeError("check_connection_scope() takes 1 positional argument but 2 were given")
-        return args == (mc.scope_sha(profile.config), mo.worker_compatibility_sha256())
+        expected = (mc.scope_sha(profile.config), mo.worker_compatibility_sha256())
+        return args in (expected, (*expected, mo.worker_bundle_sha256()))
 
     sdk = SimpleNamespace(Client=SimpleNamespace(from_credentials=lambda *args: client),
                           Function=SimpleNamespace(from_name=lambda app, name, **kw: resource(name, **kw)),
@@ -1401,7 +1406,10 @@ def test_update_worker_only_preserves_scope_storage_and_checks_remote_attempts(t
 
     def connect(saved, credentials, *, sdk, expected_worker_sha256):
         assert saved == profile and probe(mc.scope_sha(saved.config), expected_worker_sha256)
-        return SimpleNamespace(client=client, binding={"app_id": "ap-one", "deployment_version": dep_version})
+        return SimpleNamespace(client=client, worker_sha256=expected_worker_sha256,
+                               worker_bundle_sha256=mo.worker_bundle_sha256(),
+                               binding={"app_id": "ap-one", "deployment_version": dep_version,
+                                        "scope_function_id": "check_connection_scope"})
 
     monkeypatch.setattr(mo, "_check_sdk_runtime", lambda: sdk)
     monkeypatch.setattr(mo, "_role_and_identity", lambda *a: None)

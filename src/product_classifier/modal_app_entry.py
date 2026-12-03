@@ -20,7 +20,7 @@ from product_classifier.modal_background import CALL_SECONDS, JOB_SECONDS, execu
 from product_classifier.modal_connection import scope_sha
 from product_classifier.modal_response import validate_json_values
 from product_classifier.modal_worker import PREFLIGHT_KEYS, execute, run_preflight
-from product_classifier.production import ProductionConfig, worker_compatibility_sha256
+from product_classifier.production import ProductionConfig, worker_bundle_sha256, worker_compatibility_sha256
 from product_classifier.production_worker import PACKAGES
 
 
@@ -103,7 +103,7 @@ def _scope_is_current(config):
 
 @app.function(image=image, timeout=20, retries=0, max_containers=1, single_use_containers=True,
               secrets=[scope], include_source=False)
-def check_connection_scope(expected_sha256, expected_worker_sha256=None):
+def check_connection_scope(expected_sha256, expected_worker_sha256=None, expected_bundle_sha256=None):
     """Read-only CPU check; return no Secret contents and mount no customer data."""
     try:
         cfg = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
@@ -119,11 +119,13 @@ def check_connection_scope(expected_sha256, expected_worker_sha256=None):
         if not scope_ok:
             return False
         if expected_worker_sha256 is None:
-            return True
+            return expected_bundle_sha256 is None
         return (
             type(expected_worker_sha256) is str
             and len(expected_worker_sha256) == 64
             and compare_digest(worker_compatibility_sha256(), expected_worker_sha256)
+            and (expected_bundle_sha256 is None or type(expected_bundle_sha256) is str
+                 and compare_digest(worker_bundle_sha256(), expected_bundle_sha256))
         )
     except (KeyError, TypeError, ValueError):
         return False

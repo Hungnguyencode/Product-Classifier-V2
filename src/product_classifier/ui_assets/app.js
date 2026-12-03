@@ -503,11 +503,15 @@
     }
   }
 
+  let modalConnectionRequest = 0;
   async function loadModalConnection() {
-    const before = `${state.modalConnection.state}|${state.modalConnection.profile_id || ""}`;
+    const sequence = ++modalConnectionRequest;
+    const connectionKey = mc => [mc.state, mc.profile_id, mc.binding?.deployment_version, mc.can_start].join("|");
+    const before = connectionKey(state.modalConnection);
     try {
       const resp = await fetch("/api/modal/connection");
       const data = await resp.json();
+      if (sequence !== modalConnectionRequest) return;
       if (resp.status === 404) {
         state.modalConnection = {
           supported: false,
@@ -527,6 +531,8 @@
           profile_id: data.profile_id || null,
           binding: data.binding || null,
           reconcile_only: Boolean(data.reconcile_only),
+          can_start: data.can_start,
+          setup_busy: Boolean(data.setup_busy),
           restoring: Boolean(data.restoring),
           worker_update_available: Boolean(data.worker_update_available),
           error: data.error || null,
@@ -547,6 +553,7 @@
         };
       }
     } catch (_) {
+      if (sequence !== modalConnectionRequest) return;
       state.modalConnection.error = "CONNECTION_CHECK_FAILED";
     }
     renderGlobalConfigBadges();
@@ -557,7 +564,7 @@
     if (state.view === "dashboard") renderDashboard();
     // /api/config and the job list depend on the connection: refresh them when it changes on its own
     // (automatic reconnect after a restart), so no manual reload is needed.
-    if (before !== `${state.modalConnection.state}|${state.modalConnection.profile_id || ""}`) {
+    if (before !== connectionKey(state.modalConnection)) {
       loadAdminConfig();
       refreshJobs();
     }
@@ -599,6 +606,9 @@
           profiles: Array.isArray(data.profiles) ? data.profiles : state.modalConnection.profiles,
           profile_id: data.profile_id || null,
           binding: data.binding || null,
+          reconcile_only: Boolean(data.reconcile_only),
+          can_start: data.can_start,
+          setup_busy: Boolean(data.setup_busy),
           error: data.error || null,
           busy: false,
           lastMessage: ""
@@ -850,6 +860,7 @@
     state.modalOnboarding.inspecting = true;
     showModalError("");
     renderCloudConnection();
+    updateStartButtonsAvailability();
     try {
       const resp = await fetch("/api/modal/onboarding/inspect", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profile_id: id })
@@ -951,12 +962,14 @@
         })
       });
       const data = await resp.json();
-      if (!resp.ok) return showModalError(formatModalError(data.error));
+      if (!resp.ok) return showModalError([formatModalError(data.error), data.error_detail].filter(Boolean).join(" "));
       state.modalOnboarding.setupJob = data;
       const finish = async (job) => {
         if (job.state === "COMPLETED") {
           state.modalOnboarding.inspection = job.result?.inspection || null;
-          await loadModalConnection();
+        }
+        await loadModalConnection();
+        if (job.state === "COMPLETED" && action !== "update_ai") {
           if (selectedInspection()?.profile_id === job.profile_id) {
             await performModalConnectionAction("select", { profile_id: job.profile_id });
           }
@@ -970,6 +983,8 @@
           const status = await fetch(`/api/modal/onboarding/setup/status/${encodeURIComponent(data.setup_id)}`);
           if (!status.ok) return;
           const job = await status.json();
+          if (state.modalOnboarding.setupJob?.setup_id !== data.setup_id ||
+              ["COMPLETED", "FAILED"].includes(state.modalOnboarding.setupJob.state)) return;
           state.modalOnboarding.setupJob = job;
           if (["COMPLETED", "FAILED"].includes(job.state)) {
             stopSetupPolling();
@@ -981,6 +996,8 @@
     finally {
       state.modalOnboarding.setupSubmitting = false;
       renderCloudConnection();
+      renderGlobalConfigBadges();
+      updateStartButtonsAvailability();
     }
   }
 
@@ -1025,10 +1042,21 @@
   }
 
   // F04 & F08: Accurate provider/connection status + concise Demo banner
+  function canStartAI() {
+    const mc = state.modalConnection;
+    const setup = state.modalOnboarding;
+    if (mc.supported === true) {
+      return mc.state === "CONNECTED" && !mc.reconcile_only && !mc.setup_busy &&
+        !setup.setupSubmitting && !["STARTING", "RUNNING"].includes(setup.setupJob?.state) &&
+        (mc.can_start ?? Boolean(state.config?.engine_available));
+    }
+    return Boolean(state.config?.engine_available);
+  }
+
   function renderGlobalConfigBadges() {
     const cfg = state.config || {};
     const mc = state.modalConnection;
-    const engineAvailable = Boolean(cfg.engine_available);
+    const engineAvailable = canStartAI();
     const headerBadge = $("headerModeBadge");
     const noticeBanner = $("modeNoticeBanner");
     const noticeText = $("modeNoticeText");
@@ -1067,6 +1095,22 @@
         if (noticeBtn) noticeBtn.classList.remove("hidden");
         if (sideDot) sideDot.className = "status-dot error";
         if (sideText) sideText.textContent = "Modal · Lỗi kết nối";
+        return;
+      }
+      if (mc.state === "CONNECTED" && mc.binding) {
+        const updating = mc.setup_busy || state.modalOnboarding.setupSubmitting ||
+          ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
+        if (headerBadge) {
+          headerBadge.textContent = updating ? "Modal · Đang cập nhật" : "Modal · Đã kết nối";
+          headerBadge.className = "badge badge-warn";
+        }
+        if (noticeBanner) noticeBanner.className = "banner banner-warn";
+        if (noticeText) noticeText.textContent = updating
+          ? "Đang kiểm tra hoặc cập nhật worker Modal."
+          : "Kết nối Modal vẫn còn. Xem Cài đặt & Kết nối trước khi gửi phiên mới.";
+        if (noticeBtn) noticeBtn.classList.remove("hidden");
+        if (sideDot) sideDot.className = "status-dot";
+        if (sideText) sideText.textContent = `Modal · ${mc.binding.workspace}`;
         return;
       }
       // DISCONNECTED
@@ -1608,8 +1652,7 @@
 
   function updateStartButtonsAvailability() {
     const validated = state.importDraft.validated;
-    const cfg = state.config || {};
-    const engineAvail = Boolean(cfg.engine_available);
+    const engineAvail = canStartAI();
     const hasConflict = hasActiveOrUnknownEngineJob();
     const startDemo = $("startBtn");
     const startReal = $("startEngineBtn");
@@ -1626,7 +1669,7 @@
 
   async function handleStartEngineJob() {
     const val = state.importDraft.validated;
-    if (!val || state.submitting) return;
+    if (!val || state.submitting || !canStartAI()) return;
     const budget = $("advMaxRowsInput");
     if (budget && budget.reportValidity && !budget.reportValidity()) return;
     state.submitting = true;
@@ -2506,7 +2549,8 @@
       const viewed = profiles.find((p) => p.profile_id === preferredId);
       const viewedInsp = selectedInspection();
       reasonEl.textContent = !selectingOtherAccount
-        ? "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel."
+        ? (canStartAI() ? "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel."
+          : "Đã kết nối Modal. Chưa thể gửi phiên mới.")
         : (viewedInsp && viewedInsp.workspace_matches !== false && viewedInsp.infrastructure_ready === false
           ? `Đang xem ${preferredId} (${viewed ? viewed.expected_workspace : ""}). Tài khoản này chưa có hạ tầng AI nên chưa chuyển được; ứng dụng vẫn đang kết nối với ${mc.profile_id}. Nhấn Thiết lập AI để cài đặt cho tài khoản đang xem.`
           : `Đang xem ${preferredId}. Ứng dụng vẫn đang kết nối với ${mc.profile_id}; nhấn Chuyển sang tài khoản này để đổi kết nối.`);
@@ -2654,7 +2698,8 @@
         const outdated = insp.readiness_state === "WORKER_VERSION_MISMATCH";
         const ready = insp.infrastructure_ready && insp.worker_compatible !== false;
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)
-          : connected ? (updateAvail ? "Đã kết nối · Có bản cập nhật AI (không bắt buộc)" : "Đã kết nối · Sẵn sàng phân loại AI")
+          : connected ? (canStartAI() ? "Đã kết nối · Sẵn sàng phân loại AI"
+            : (outdated ? "Đã kết nối · Cần cập nhật AI để gửi phiên mới" : "Đã kết nối · Chưa thể gửi phiên mới"))
             : outdated ? "Worker Modal cần cập nhật"
               : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
               : "Chưa có hạ tầng AI · Nhấn Thiết lập AI";

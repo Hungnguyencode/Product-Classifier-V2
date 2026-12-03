@@ -29,7 +29,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Callable
 
-from .modal_backend import FUNCTION, SCOPE_FUNCTION, SDK_VERSION
+from .modal_backend import BACKGROUND_FUNCTION, FUNCTION, SCOPE_FUNCTION, SDK_VERSION, read_receipt
 from .modal_connection import (
     OFFICIAL_API,
     PROFILE_ID,
@@ -44,7 +44,7 @@ from .modal_connection import (
     scope_sha,
     verify_scope_and_worker,
 )
-from .production import ProductionConfig, worker_compatibility_sha256
+from .production import ProductionConfig, worker_bundle_sha256, worker_compatibility_sha256
 from .production_media import approved_target
 
 
@@ -830,7 +830,7 @@ def _call_ended(client, call_id):
                 re.escape(BACKGROUND_INTERRUPTED) + r" \([A-Za-z_][A-Za-z0-9_]{0,63}\)", str(exc))))
 
 
-def _assert_update_idle(client, ledger, app_id, environment):
+def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, functions=()):
     from modal._utils.async_utils import synchronize_api
     from modal_proto import api_pb2
 
@@ -845,30 +845,61 @@ def _assert_update_idle(client, ledger, app_id, environment):
         raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
     if len(apps) != 1 or apps[0].state != api_pb2.APP_STATE_DEPLOYED:
         raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard")
-    if apps[0].n_running_tasks:
-        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+    try:
+        stats = [function.get_current_stats() for function in functions]
+    except Exception:
+        raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
+    # AppList counts containers, including the cold CPU scope probe that we just ran.
+    # Ignore idle containers only when accounted for by these exact deployment functions.
+    if (any(s.backlog or s.num_running_inputs for s in stats)
+            or apps[0].n_running_tasks > sum(s.num_total_runners for s in stats)):
+        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                              detail="Modal reports queued work, running inputs or an unaccounted container.")
     keys = {key.split(":", 1)[1] for key in entries}
     latest = {}
-    for key in keys:
+    for key in sorted(keys):
         receipt = entries.get(f"run:{key}")
         claim = entries.get(f"submit:{key}")
+        blocked = ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                                  detail=f"Attempt {key} has no verified terminal receipt."
+                                  if re.fullmatch(r"[0-9a-f]{16}/a[1-9][0-9]{0,3}", key) else None)
+        if not re.fullmatch(r"[0-9a-f]{16}/a[1-9][0-9]{0,3}", key):
+            raise blocked
+        if jobs is not None and (not isinstance(receipt, dict) or receipt.get("state") == "RUNNING"):
+            try:
+                stored = read_receipt(jobs, f"/{key}/receipt.json")
+                if stored:
+                    started = receipt or read_receipt(jobs, f"/{key}/started.json")
+                    if (not started or not all(started.get(field) and started[field] == stored.get(field)
+                                               for field in ("key", "input_sha256", "call_id", "function_id"))
+                            or stored.get("state") not in ("OUTPUT_READY", "FAILED")
+                            or (stored["state"] == "OUTPUT_READY" and not re.fullmatch(
+                                r"[0-9a-f]{64}", str(stored.get("artifact_sha256"))))):
+                        raise blocked
+                    receipt = stored
+            except ConnectionError:
+                raise
+            except Exception:
+                raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
         if (not isinstance(receipt, dict) or receipt.get("key") != key or
                 not claim or receipt.get("input_sha256") != claim):
-            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+            raise blocked
         if receipt.get("state") not in ("OUTPUT_READY", "FAILED"):
             # A worker that died or exhausted the provider's retries leaves RUNNING behind. Only a call the
             # provider reports as ended may be treated as finished; anything else still blocks the update.
             if receipt.get("state") != "RUNNING" or not _call_ended(client, receipt.get("call_id")):
-                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+                raise blocked
             continue
         job_id, separator, attempt = key.rpartition("/a")
         if separator and attempt.isdigit() and int(attempt) > latest.get(job_id, (0, None))[0]:
             latest[job_id] = (int(attempt), receipt.get("outcome"))
-    if any(outcome == "PARTIAL" for _, outcome in latest.values()):
-        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+    for job_id, (attempt, outcome) in latest.items():
+        if outcome == "PARTIAL":
+            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                                  detail=f"Attempt {job_id}/a{attempt} has a resumable checkpoint.")
 
 
-def update_existing_worker(profile, credentials, *, expected_deployment):
+def update_existing_worker(profile, credentials, *, expected_deployment, on_verified=None):
     """Upgrade code only, using the pre-existing scope and storage without bootstrapping GPU."""
     from .modal_connection import connect
 
@@ -877,6 +908,7 @@ def update_existing_worker(profile, credentials, *, expected_deployment):
     cfg = profile.config
     app, env = cfg.modal_app, cfg.modal_environment
     expected_worker = worker_compatibility_sha256()
+    expected_bundle = worker_bundle_sha256()
     client = sdk.Client.from_credentials(*credentials)
     try:
         _role_and_identity(client, profile.workspace)
@@ -895,7 +927,15 @@ def update_existing_worker(profile, credentials, *, expected_deployment):
         except ConnectionError as exc:
             if exc.code != "WORKER_VERSION_MISMATCH":
                 raise
-        _assert_update_idle(client, ledger, identity[0], env)
+        functions = [probe, sdk.Function.from_name(app, FUNCTION, environment_name=env, client=client)]
+        verified_background = sdk.Function.from_name(app, BACKGROUND_FUNCTION, environment_name=env, client=client)
+        try:
+            verified_background.hydrate()
+        except sdk.exception.NotFoundError:
+            pass  # Deployments predating background execution have no such function.
+        else:
+            functions.append(verified_background)
+        _assert_update_idle(client, ledger, identity[0], env, jobs=jobs, functions=functions)
         if lookup_deployment(client, app, env) != identity:
             raise ConnectionError("DEPLOYMENT_CHANGED")
         _require_workspace_setup_approval(profile)
@@ -910,13 +950,24 @@ def update_existing_worker(profile, credentials, *, expected_deployment):
             after.hydrate()
             if before.object_id != after.object_id:
                 raise ConnectionError("DEPLOYMENT_CHANGED")
+        new_probe = sdk.Function.from_name(app, SCOPE_FUNCTION, environment_name=env, client=client)
+        verify_scope_and_worker(new_probe, scope_sha(cfg), expected_worker, expected_bundle_sha256=expected_bundle)
         transport = connect(profile, credentials, sdk=sdk, expected_worker_sha256=expected_worker)
         try:
-            if (transport.binding["app_id"], transport.binding["deployment_version"]) != current:
+            if ((transport.binding["app_id"], transport.binding["deployment_version"]) != current
+                    or transport.binding["scope_function_id"] != new_probe.object_id):
                 raise ConnectionError("DEPLOYMENT_CHANGED")
+            if transport.worker_sha256 != expected_worker or transport.worker_bundle_sha256 != expected_bundle:
+                raise ConnectionError("WORKER_BUNDLE_MISMATCH", stage="scope_probe")
+            inspection = inspect_workspace(profile, credentials, sdk=sdk)
+            if on_verified is not None:
+                on_verified(transport, inspection)
+                transport = None  # The adapter owns the newly verified client now.
         finally:
-            close_client(transport.client)
-        return {"inspection": inspect_workspace(profile, credentials, sdk=sdk), "deployment_version": current[1]}
+            if transport is not None:
+                close_client(transport.client)
+        return {"inspection": inspection, "deployment_version": current[1],
+                "compatibility_sha256": expected_worker, "bundle_sha256": expected_bundle}
     finally:
         close_client(client)
 
@@ -1552,7 +1603,7 @@ class WorkspaceSetupManager:
             except Exception as exc:
                 exc_type = _safe_exc_name(exc)
                 detail = _sanitize_modal_error_detail(exc)
-                stage = "deploy_app" if action in ("deploy_app_and_scope", "setup_ai") else "preflight"
+                stage = "deploy_app" if action in ("deploy_app_and_scope", "setup_ai", "update_ai") else "preflight"
                 logger.error("Modal setup manager failed at stage=%s error_type=%s workspace=%s detail=%s", stage, exc_type, profile.workspace, detail or "-")
                 with self._lock:
                     job["state"] = "FAILED"

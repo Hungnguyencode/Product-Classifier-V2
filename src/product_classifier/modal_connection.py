@@ -192,7 +192,8 @@ def lookup_deployment(client, app, environment):
 WORKER_HINTS = {}  # (workspace, app, environment) -> last confirmed released worker fingerprint
 
 
-def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256=None):
+def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256=None, *,
+                            expected_bundle_sha256=None):
     """Verify server scope hash and (when supplied) remote worker compatibility fingerprint.
 
     ``expected_worker_sha256`` is one fingerprint or an ordered tuple of pinned, released fingerprints.
@@ -206,6 +207,9 @@ def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256
     try:
         for candidate in candidates:
             if probe.remote(expected_scope_sha256, candidate) is True:
+                if (expected_bundle_sha256 is not None
+                        and probe.remote(expected_scope_sha256, candidate, expected_bundle_sha256) is not True):
+                    raise ConnectionError("WORKER_BUNDLE_MISMATCH", stage="scope_probe")
                 return candidate
     except Exception as exc:
         # SDK 1.6.4 may wrap the remote Python TypeError. Match the observed
@@ -242,9 +246,10 @@ def connect(
     use_real_sdk = sdk is None
     if expected_worker_sha256 is ...:
         expected_worker_sha256 = worker_compatibility_candidates() if use_real_sdk else None
-    current_worker_sha256 = (expected_worker_sha256[0]
-                             if isinstance(expected_worker_sha256, (tuple, list)) else None)
-    if current_worker_sha256 is not None:
+    from .production import worker_compatibility_sha256
+
+    current_worker_sha256 = worker_compatibility_sha256() if expected_worker_sha256 is not None else None
+    if isinstance(expected_worker_sha256, (tuple, list)):
         # Probe the fingerprint confirmed last time first: each probe is a cold single-use CPU container.
         hinted = WORKER_HINTS.get((profile.workspace, profile.config.modal_app, profile.config.modal_environment))
         if hinted in expected_worker_sha256:

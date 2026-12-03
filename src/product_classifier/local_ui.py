@@ -1351,7 +1351,7 @@ def create_server(
                 available = app._classification_engine is not None
                 if modal is not None:
                     connection = modal.connection_status()
-                    available = connection["state"] == "CONNECTED"
+                    available = connection["can_start"]
                 summary = app.admin_config.public_summary(engine_available=available)
                 if modal is not None:
                     binding = connection["binding"] or {}
@@ -1658,7 +1658,8 @@ def create_server(
                 except ModalConnectionError as exc:
                     conflict_codes = ("JOB_ACTIVE_OR_UNKNOWN", "PROFILE_IN_USE", "SETUP_BUSY", "PROFILE_ALREADY_EXISTS")
                     status = HTTPStatus.CONFLICT if exc.code in conflict_codes else HTTPStatus.BAD_REQUEST
-                    self._send_json(status, {"error": exc.code})
+                    self._send_json(status, {"error": exc.code, **({"error_detail": exc.detail}
+                                    if exc.stage == "update_guard" and exc.detail else {})})
                 except RuntimeError:
                     self._send_json(HTTPStatus.CONFLICT, {"error": "CONNECTION_BUSY"})
                 except (ValueError, OSError):

@@ -1,0 +1,191 @@
+"""Exercise update through the local HTTP API and the real SDK-facing control flow."""
+
+import base64
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import modal
+import pytest
+from modal_proto import api_pb2
+
+from product_classifier import modal_connection as mc
+from product_classifier import modal_onboarding as mo
+from product_classifier.local_ui import LocalUIApp, create_server
+from product_classifier.production import (
+    LEGACY_WORKER_SHA256, ProductionBackend, worker_bundle_sha256, worker_compatibility_sha256,
+)
+from product_classifier.ui_backend import build_managed_modal_engine
+from tests.parity.test_production_backend import HOST, products
+from tests.ui.test_local_ui import _get_json, _post_json
+from tests.ui.test_modal_onboarding import _approved_scope
+
+
+@pytest.mark.parametrize(("scenario", "failure"), [
+    ("stale_running", None), ("volume_receipt", None), ("local_stale", None),
+    ("queue", "JOB_ACTIVE_OR_UNKNOWN"), ("partial", "JOB_ACTIVE_OR_UNKNOWN"),
+    ("unknown_call", "JOB_ACTIVE_OR_UNKNOWN"), ("conflicting_receipt", "JOB_ACTIVE_OR_UNKNOWN"),
+    ("deploy_error", "DEPLOY_FAILED"), ("wrong_bundle", "WORKER_BUNDLE_MISMATCH"),
+])
+def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path, monkeypatch, scenario, failure):
+    config_dir = tmp_path / "config"
+    cfg = _approved_scope()
+    profile = mo.save_profile_entry(config_dir, profile_id="company", workspace="company-ws",
+                                    scope=cfg, expires_at="2099-01-01T00:00:00+00:00")
+    mo.write_credentials_atomic(config_dir, profile.id, "ak-fixture", "PRIVATE-SECRET")
+    scope_hash = mc.scope_sha(cfg)
+    current_worker = worker_compatibility_sha256()
+    bundle = worker_bundle_sha256()
+    version = 7
+    old_worker = LEGACY_WORKER_SHA256[1]
+    idle_probe = 0
+    deploys, submissions, checked_bundles = [], [], []
+    key = "a" * 16 + "/a1"
+    started = dict(key=key, state="RUNNING", input_sha256="b" * 64, call_id="fc-old", function_id="fu-old")
+    entries = {f"submit:{key}": started["input_sha256"], f"run:{key}": started}
+    remote_files = {f"/{key}/started.json": started}
+    if scenario in ("volume_receipt", "partial", "conflicting_receipt"):
+        remote_files[f"/{key}/receipt.json"] = dict(
+            started, state="OUTPUT_READY", artifact_sha256="c" * 64,
+            outcome="PARTIAL" if scenario == "partial" else "COMPLETED",
+            call_id="fc-other" if scenario == "conflicting_receipt" else started["call_id"],
+        )
+
+    class Stub:
+        async def AppList(self, req, *, timeout, retry):
+            return api_pb2.AppListResponse(apps=[api_pb2.AppListResponse.AppListItem(
+                app_id="ap-company", state=api_pb2.APP_STATE_DEPLOYED, n_running_tasks=idle_probe)])
+
+    def make_client(token, secret):
+        assert (token, secret) == ("ak-fixture", "PRIVATE-SECRET")
+        client = SimpleNamespace(_stub=Stub(), closed=False)
+        client.close = lambda: setattr(client, "closed", True)
+        return client
+
+    class Handle:
+        def __init__(self, name, client):
+            self.name, self.client = name, client
+            self.object_id = name if name.startswith("pc-") else f"fu-{name}-{version}"
+
+        def hydrate(self):
+            assert not self.client.closed
+
+        def items(self):
+            return entries.items()
+
+        def read_file(self, path):
+            if path not in remote_files:
+                raise FileNotFoundError()
+            yield json.dumps(remote_files[path]).encode()
+
+        def get_current_stats(self):
+            return SimpleNamespace(backlog=int(self.name == "run_background" and scenario == "queue"),
+                                   num_running_inputs=0,
+                                   num_total_runners=idle_probe if self.name == "check_connection_scope" else 0)
+
+        def remote(self, scope, worker=None, expected_bundle=None):
+            nonlocal idle_probe
+            assert self.name == "check_connection_scope"
+            idle_probe = 1  # AppList still counts the idle probe after the response.
+            if expected_bundle is not None:
+                checked_bundles.append(expected_bundle)
+                if scenario == "wrong_bundle":
+                    return False
+            pin = old_worker if version == 7 else current_worker
+            return scope == scope_hash and worker in (None, pin) and expected_bundle in (None, bundle)
+
+    def resource(name, *function, client, environment_name):
+        assert environment_name == cfg.modal_environment
+        return Handle(function[0] if function else name, client)
+
+    sdk = SimpleNamespace(__name__="modal", exception=modal.exception,
+                          Client=SimpleNamespace(from_credentials=make_client),
+                          Function=SimpleNamespace(from_name=resource),
+                          Volume=SimpleNamespace(from_name=resource), Dict=SimpleNamespace(from_name=resource))
+    identity = lambda *args: ("ap-company", version)
+    real_connect = mc.connect
+
+    def connect(saved, credentials, **kwargs):
+        kwargs.setdefault("expected_worker_sha256", mc.worker_compatibility_candidates())
+        return real_connect(saved, credentials, sdk=sdk, workspace_lookup=lambda _: profile.workspace,
+                            deployment_lookup=identity, **{k: v for k, v in kwargs.items() if k != "sdk"})
+
+    def inspect(*args, **kwargs):
+        return {"profile_id": profile.id, "infrastructure_ready": True,
+                "deployment": {"app_id": "ap-company", "deployment_version": version}}
+
+    def deploy(*args):
+        nonlocal version
+        deploys.append(True)
+        if scenario == "deploy_error":
+            raise mc.ConnectionError("DEPLOY_FAILED", stage="deploy_app")
+        version = 8
+
+    monkeypatch.setattr(mc, "connect", connect)
+    monkeypatch.setattr(mo, "_check_sdk_runtime", lambda: sdk)
+    monkeypatch.setattr(mo, "lookup_deployment", identity)
+    monkeypatch.setattr(mo, "_role_and_identity", lambda *args: None)
+    monkeypatch.setattr(mo, "inspect_workspace", inspect)
+    monkeypatch.setattr(mo, "_deploy_packaged_app", deploy)
+    monkeypatch.setattr(mo, "_call_ended", lambda client, call: call == "fc-old" and scenario != "unknown_call")
+    engine = build_managed_modal_engine(tmp_path / "work", config_dir)
+    engine._connection = (profile, connect(profile, engine.profiles.credentials(profile)),
+                          engine._credential_digest(engine.profiles.credentials(profile)))
+    engine._inspections[profile.id] = dict(inspect(), readiness_state="WORKER_VERSION_MISMATCH",
+                                          worker_update_available=True)
+    old_client = engine._connection[1].client
+    if scenario == "local_stale":
+        backend = ProductionBackend(engine.jobs_root / "c05_fixture", cfg, transport=engine._connection[1])
+        job = backend.prepare_rows(products())
+        backend._save(dict(job, state="RUNNING", attempt=1, modal_call_id="fc-old"))
+    app = LocalUIApp(tmp_path / "work", classification_engine=engine)
+
+    def submit(self, job, data, checkpoint):
+        submissions.append(job["bundle_sha256"])
+        return {"modal_call_id": "fc-new", "modal_function_id": self.binding["background_function_id"]}
+
+    monkeypatch.setattr(mc.ModalTransport, "submit_attempt", submit)
+    monkeypatch.setattr(mc.ModalTransport, "poll_attempt",
+                        lambda self, job: {"state": "FAILED" if job.get("modal_call_id") == "fc-old" else "QUEUED"})
+    with create_server(app, port=0) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            assert _get_json(url + "/api/config")[1]["engine_available"] is False
+            status, setup = _post_json(url + "/api/modal/onboarding/setup/start", {
+                "profile_id": profile.id, "action": "update_ai", "confirm_workspace": profile.workspace,
+                "app": cfg.modal_app, "environment": cfg.modal_environment, "upload_job_id": None,
+                "hosts": [], "acknowledge_cost_and_permissions": True,
+            }, headers={"Origin": url})
+            assert status == 200, setup
+            end = time.monotonic() + 5
+            while setup["state"] not in ("COMPLETED", "FAILED") and time.monotonic() < end:
+                _, setup = _get_json(url + "/api/modal/onboarding/setup/status/" + setup["setup_id"])
+                time.sleep(0.02)
+            _, connection = _get_json(url + "/api/modal/connection")
+            assert "PRIVATE-SECRET" not in json.dumps([setup, connection])
+            if failure:
+                assert setup["state"] == "FAILED" and setup["error"] == failure
+                assert connection["state"] == ("INVALID" if scenario == "wrong_bundle" else "CONNECTED")
+                assert not old_client.closed
+                assert not connection["can_start"] and not submissions
+                assert len(deploys) == int(scenario in ("deploy_error", "wrong_bundle"))
+            else:
+                assert setup["state"] == "COMPLETED" and old_client.closed and len(deploys) == 1
+                assert connection["binding"]["deployment_version"] == 8 and connection["can_start"]
+                assert checked_bundles == [bundle]
+                if scenario == "local_stale":
+                    assert backend.status()["state"] == "FAILED"
+                assert _get_json(url + "/api/config")[1]["production_authorized"] is True
+                raw = f"provider;title;product_type;size;thumbnail;designs\nP;T;T;S;;https://{HOST}/a.png\n"
+                code, upload = _post_json(url + "/api/validate", {
+                    "filename": "fixture.csv", "content_b64": base64.b64encode(raw.encode()).decode(),
+                })
+                assert code == 200
+                code, _ = _post_json(url + "/api/engine/start", {"upload_job_id": upload["job_id"]})
+                assert code == 200 and submissions == [bundle]
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)

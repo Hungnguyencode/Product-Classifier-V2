@@ -388,7 +388,7 @@ test('RC.10: Đổi tài khoản switches directly without snap-back, renders sa
   await Promise.all([
     switchPromise,
     (async () => {
-      await flushNext('/api/modal/connection', { ...state.modalConnection, profile_id: 'acc-b', binding: { workspace: 'ws-b', environment: 'main', app: 'pc-b' } });
+      await flushNext('/api/modal/connection', { ...state.modalConnection, profile_id: 'acc-b', binding: { workspace: 'ws-b', environment: 'main', app: 'pc-b', deployment_version: 2 } });
       await flushNext('/api/config', { engine_available: true, provider: 'modal' });
       await Promise.all([
         flushNext('/api/engine/jobs', { jobs: [] }),
@@ -457,4 +457,36 @@ test('legacy worker offers one code-only update confirmation despite earlier inf
   requests[0].respond({error:'JOB_ACTIVE_OR_UNKNOWN'}, 409);
   await request;
   assert.equal(requests.length, 1);
+});
+
+test('worker update makes Start follow the verified backend connection without a second select', async () => {
+  const {state, requests, get, openScopeDialog, handleWorkspaceSetupStart, loadModalConnection} = createHarness();
+  const old = {profile_id: 'company', workspace_matches: true, actual_workspace: 'ws',
+    infrastructure_ready: false, readiness_state: 'WORKER_VERSION_MISMATCH',
+    deployment: {app: 'pc-co', app_id: 'ap-1', deployment_version: 7}, environment: {target: 'main'}};
+  const connection = {supported: true, state: 'CONNECTED', profile_id: 'company', can_start: false,
+    profiles: [{profile_id: 'company', last_inspection: old}],
+    binding: {workspace: 'ws', app: 'pc-co', environment: 'main', deployment_version: 7}};
+  state.modalConnection = connection;
+  state.config = {engine_available: true}; // A stale config response must not enable Start.
+  state.importDraft.validated = {job_id: 'draft'};
+  get('modalProfileSelect').value = 'company';
+  get('modalScopeDialog').showModal = () => {};
+  get('modalScopeDialog').close = () => {};
+  const loaded = loadModalConnection();
+  requests[0].respond(connection);
+  await loaded;
+  assert.equal(get('startEngineBtn').disabled, true);
+  openScopeDialog('update_ai');
+  const updating = handleWorkspaceSetupStart();
+  const fresh = {...old, readiness_state: 'INFRASTRUCTURE_PRESENT', infrastructure_ready: true};
+  requests[1].respond({state: 'COMPLETED', profile_id: 'company', result: {inspection: fresh}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests[2].url, '/api/modal/connection');
+  requests[2].respond({...connection, can_start: true, binding: {...connection.binding, deployment_version: 8},
+    profiles: [{profile_id: 'company', last_inspection: fresh}]});
+  await updating;
+  assert.equal(get('startEngineBtn').disabled, false);
+  assert.match(get('headerModeBadge').textContent, /AI thật/);
+  assert.equal(requests.some(r => r.url === '/api/modal/connection/select'), false);
 });

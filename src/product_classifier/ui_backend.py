@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -481,13 +482,23 @@ class C05ProductionEngineAdapter:
         if session and session[0].expires_at <= datetime.now(timezone.utc):
             error = "APPROVAL_EXPIRED"
         state = "INVALID" if session and error else "CONNECTED" if session else "DISCONNECTED"
+        setup_busy = self._setup_busy()
+        can_start = state == "CONNECTED" and not setup_busy and self._connection_can_submit(session[1])
         return {"state": state, "profiles": profiles,
                 "profile_id": session[0].id if session else None,
                 "binding": _public_binding(session[1].binding) if session else None, "error": error,
                 "reconcile_only": bool(session and getattr(session[1], "reconcile_only", False)),
+                "can_start": can_start, "setup_busy": setup_busy,
                 "restoring": bool(self._restoring and not session),
                 "worker_update_available": bool(session and getattr(session[1], "legacy_worker", False)),
                 "native_credential_supported": self._native_credential_opener is not None}
+
+    @staticmethod
+    def _connection_can_submit(transport):
+        from .production import worker_bundle_sha256
+
+        bundle = getattr(transport, "worker_bundle_sha256", None)
+        return not getattr(transport, "reconcile_only", False) and (bundle is None or bundle == worker_bundle_sha256())
 
     def inspect_profile(self, profile_id: str) -> dict[str, Any]:
         """Read-only workspace & infrastructure inspection for a saved profile (zero compute)."""
@@ -621,13 +632,14 @@ class C05ProductionEngineAdapter:
         from .modal_onboarding import guided_setup, update_existing_worker
 
         with _submission_lock(self.jobs_root):
-            if self.find_active_or_unknown_job() is not None:
-                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
+            if self._setup_busy():
+                raise ConnectionError("SETUP_BUSY")
             profile = self.profiles.profiles().get(profile_id)
             if profile is None:
                 raise ConnectionError("UNKNOWN_PROFILE")
             if (profile.config.modal_app, profile.config.modal_environment) != (expected_app, expected_environment):
                 raise ConnectionError("PROFILE_CHANGED")
+            self._reconcile_update_jobs(profile, action)
             for backend in self._backends.values():
                 job = backend.status()
                 binding = job.get("modal_connection") or {}
@@ -637,14 +649,11 @@ class C05ProductionEngineAdapter:
                         (profile.workspace, expected_app, expected_environment)):
                     raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED")
             credentials = self.profiles.credentials(profile)
-            if self._connection and self._connection[0].id == profile_id:
+            previous = self._connection
+            if previous and previous[0].id == profile_id:
                 if not (getattr(self._connection[1], "reconcile_only", False)
                         or getattr(self._connection[1], "legacy_worker", False)):
                     raise ConnectionError("PROFILE_IN_USE")
-                # Observation-only session on an outdated worker; no attempt is active (checked above).
-                closing, self._connection = self._connection, None
-                self._connection_error = None
-                close_client(closing[1].client)
             inspection = self._inspections.get(profile_id) or {}
             worker_mismatch = inspection.get("readiness_state") == "WORKER_VERSION_MISMATCH"
             if action == "update_ai":
@@ -653,7 +662,29 @@ class C05ProductionEngineAdapter:
                         type(deployment.get("deployment_version")) is not int):
                     raise ConnectionError("UPDATE_NOT_REQUIRED")
                 identity = deployment["app_id"], deployment["deployment_version"]
-                runner = lambda saved, pair: update_existing_worker(saved, pair, expected_deployment=identity)
+                def runner(saved, pair):
+                    def adopt_transport(transport, inspection):
+                        digest = self._credential_digest(pair)
+                        if (self.profiles.profiles().get(saved.id) != saved or
+                                self._credential_digest(self.profiles.credentials(saved)) != digest):
+                            raise ConnectionError("PROFILE_CHANGED")
+                        self._connection = (saved, transport, digest)
+                        self._connection_error = None
+                        self._inspections[saved.id] = inspection
+                        self._remember_profile(saved.id, transport.worker_sha256)
+                        if previous is not None:
+                            close_client(previous[1].client)
+                    try:
+                        return update_existing_worker(saved, pair, expected_deployment=identity,
+                                                      on_verified=adopt_transport)
+                    except Exception:
+                        # Keep the old client unless its deployment, profile or scope is no longer valid.
+                        if previous is not None:
+                            try:
+                                self._check_connection()
+                            except ConnectionError:
+                                pass  # An invalid prior binding stays unavailable for submission.
+                        raise
             elif worker_mismatch:
                 raise ConnectionError("WORKER_VERSION_MISMATCH")
             else:
@@ -668,6 +699,28 @@ class C05ProductionEngineAdapter:
                 acknowledge_cost_and_permissions=acknowledge_cost_and_permissions,
                 guided_runner=runner,
             )
+
+    def _reconcile_update_jobs(self, profile, action):
+        from .modal_connection import ConnectionError
+
+        active = self.find_active_or_unknown_job()
+        if active is not None and action == "update_ai" and self._connection and self._connection[0] == profile:
+            # Poll only existing jobs on this exact binding. Never Resume from the update path.
+            seen = set()
+            while active is not None and active[0] in self._backends and active[0] not in seen:
+                jid = active[0]
+                seen.add(jid)
+                try:
+                    self.require_remote_job(jid)
+                    self._check_connection(remote=False)
+                    self.status(jid)
+                except (RuntimeError, OSError, ValueError):
+                    break
+                active = self.find_active_or_unknown_job()
+        if active is not None:
+            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                                  detail=f"Local job {active[0]} remains {active[1]}."
+                                  if re.fullmatch(r"[0-9a-f]{16}", active[0]) else None)
 
     def _setup_busy(self):
         return self._setup_manager is not None and self._setup_manager.busy()
@@ -771,9 +824,10 @@ class C05ProductionEngineAdapter:
                         raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
                 self._connection = (profile, transport, self._credential_digest(credentials))
             self._connection_error = None
-            self._remember_profile(profile.id, getattr(self._connection[1], "worker_sha256", None))
-            if getattr(self._connection[1], "legacy_worker", False) and active is None:
-                self._flag_worker_update(profile, credentials)
+            if operation != "disconnect":
+                self._remember_profile(profile.id, getattr(self._connection[1], "worker_sha256", None))
+                if getattr(self._connection[1], "legacy_worker", False) and active is None:
+                    self._flag_worker_update(profile, credentials)
             if previous:
                 close_client(previous[1].client)
         return self.connection_status()
@@ -1067,6 +1121,8 @@ class C05ProductionEngineAdapter:
                     raise PermissionError("No authorized Modal connection")
                 self._check_connection(remote=False)
                 profile, transport, _ = self._connection
+                if not self._connection_can_submit(transport):
+                    raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
                 allow_fallback = profile.config.written_approval.startswith("audit-")
                 if allow_fallback:
                     from .modal_onboarding import AUTO_POLICY_HOST, media_host_summary
