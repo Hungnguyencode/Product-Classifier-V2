@@ -826,6 +826,7 @@ def _assert_update_idle(client, ledger, app_id, environment):
     if apps[0].n_running_tasks:
         raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
     keys = {key.split(":", 1)[1] for key in entries}
+    latest = {}
     for key in keys:
         receipt = entries.get(f"run:{key}")
         claim = entries.get(f"submit:{key}")
@@ -833,6 +834,11 @@ def _assert_update_idle(client, ledger, app_id, environment):
                 not claim or receipt.get("input_sha256") != claim or
                 receipt.get("state") not in ("OUTPUT_READY", "FAILED")):
             raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+        job_id, separator, attempt = key.rpartition("/a")
+        if separator and attempt.isdigit() and int(attempt) > latest.get(job_id, (0, None))[0]:
+            latest[job_id] = (int(attempt), receipt.get("outcome"))
+    if any(outcome == "PARTIAL" for _, outcome in latest.values()):
+        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
 
 
 def update_existing_worker(profile, credentials, *, expected_deployment):

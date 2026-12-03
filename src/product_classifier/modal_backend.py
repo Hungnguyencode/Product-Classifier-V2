@@ -3,6 +3,7 @@
 import io
 import json
 import re
+import time
 
 from .production_artifacts import ARTIFACT_LIMIT
 from .remote import RemoteError
@@ -14,6 +15,7 @@ STARTUP_LIMIT = 120
 PROCESSING_LIMIT = 300
 TARGET = "modal"
 FUNCTION = "run_gpu"
+BACKGROUND_FUNCTION = "run_background"
 CONTROL_LIMIT = 8192
 SCOPE_FUNCTION = "check_connection_scope"
 
@@ -52,6 +54,20 @@ class ModalTransport:
         self.client = client
         self.binding = binding
         self.check = check
+        self.authorization_expires_at = None
+
+    @property
+    def supports_background(self):
+        return bool(self.binding and self.binding.get("background_function_id"))
+
+    def background_function(self):
+        self.require_client()
+        function = self.sdk.Function.from_name(self.deployment["app"], BACKGROUND_FUNCTION,
+                                               environment_name=self.deployment["environment"], client=self.client)
+        function.hydrate()
+        if function.object_id != self.binding["background_function_id"]:
+            raise RemoteError("Modal background deployment changed")
+        return function
 
     @property
     def sdk(self):
@@ -92,6 +108,9 @@ class ModalTransport:
         try:
             key = attempt_key(job)
             function, volume, ledger = self.resources()
+            background = job.get("modal_background") == 1
+            if background:
+                function = self.background_function()
             function.hydrate()
             function_id = function.object_id
             if job.get("modal_function_id") not in (None, function_id):
@@ -101,11 +120,16 @@ class ModalTransport:
             if not ledger.put(f"submit:{key}", job["input_sha256"], skip_if_exists=True):
                 raise ValueError("Attempt was already submitted")
             with volume.batch_upload(force=False) as batch:
-                for name, content in (("attempt.json", json_bytes(job)), ("input.json", data),
-                                      ("resume.sqlite3", checkpoint)):
-                    batch.put_file(io.BytesIO(content), f"/{key}/{name}")
+                batch.put_file(io.BytesIO(json_bytes(job)), f"/{key}/attempt.json")
+                if not background:
+                    batch.put_file(io.BytesIO(data), f"/{key}/input.json")
+                    batch.put_file(io.BytesIO(checkpoint), f"/{key}/resume.sqlite3")
+                elif job["attempt"] == 1:
+                    batch.put_file(io.BytesIO(data), f"/{job['job_id']}/background/input.json")
+            submitted_at = time.time()
             call = function.spawn(key)
-            return {"modal_function_id": function_id, "modal_call_id": call.object_id}
+            return {"modal_function_id": function_id, "modal_call_id": call.object_id,
+                    **({"modal_spawn_started_at": submitted_at, "modal_ack_at": time.time()} if background else {})}
         except Exception:
             # A response can be lost after spawn. Never retry submit at this boundary.
             raise RemoteError("Modal submission could not be confirmed. Monitor this existing attempt.") from None
@@ -133,6 +157,17 @@ class ModalTransport:
                     return dict(current, state=state, modal_artifact_sha256=receipt["artifact_sha256"])
                 if state == "FAILED":
                     return dict(current, state=state)
+                if job.get("modal_background") == 1:
+                    progress = ledger.get(f"bg-progress:{key}")
+                    if (isinstance(progress, dict) and progress.get("input_sha256") == job["input_sha256"]
+                            and progress.get("attempt") == job["attempt"]
+                            and type(progress.get("processed")) is int
+                            and 0 <= progress["processed"] <= job["row_count"]
+                            and isinstance(progress.get("counts"), dict)
+                            and set(progress["counts"]) == {"PER", "FIX", "failed"}
+                            and all(type(value) is int and value >= 0 for value in progress["counts"].values())
+                            and sum(progress["counts"].values()) == progress["processed"]):
+                        current["background_progress"] = progress
             if call_id:
                 try:
                     kwargs = {"client": self.client} if self.client is not None else {}
@@ -141,6 +176,10 @@ class ModalTransport:
                     return dict(current, state="FAILED")
                 except (TimeoutError, self.sdk.exception.TimeoutError):
                     return dict(current, state="RUNNING" if receipt or job["state"] == "RUNNING" else "QUEUED")
+                except Exception as exc:
+                    if job.get("modal_background") == 1 and isinstance(exc, getattr(self.sdk.exception, "RemoteError", ())):
+                        return dict(current, state="FAILED")
+                    raise
             # A completed SDK call without a verified publication receipt is ambiguous.
             return dict(current, state="UNKNOWN")
         except Exception:
@@ -155,3 +194,8 @@ class ModalTransport:
             payload.write_bytes(data)
         except Exception:
             raise RemoteError("Modal artifact unavailable or hash mismatch. Monitor again to retry download.") from None
+
+    def pause(self, job):
+        key = attempt_key(job)
+        _, _, ledger = self.resources()
+        ledger.put(f"bg-pause:{key}", job["input_sha256"])

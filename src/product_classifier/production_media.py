@@ -130,7 +130,7 @@ class ApprovedMedia:
                     continue
                 if response.status != 200:
                     reason = {401: "access_denied", 403: "access_denied", 404: "not_found",
-                              410: "not_found", 429: "rate_limited"}.get(response.status, "http_error")
+                              410: "not_found", 429: "rate_limited"}.get(response.status, "server_unavailable" if response.status in (500, 502, 503, 504) else "http_error")
                     raise MediaResponseError(reason, "Media server returned a non-success status")
                 data = response.read(self.byte_limit + 1)
                 if not data:

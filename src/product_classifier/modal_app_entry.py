@@ -16,6 +16,7 @@ from pathlib import Path
 import modal
 
 from product_classifier.modal_backend import EXECUTION_LIMIT, STARTUP_LIMIT
+from product_classifier.modal_background import CALL_SECONDS, JOB_SECONDS, execute_background
 from product_classifier.modal_connection import scope_sha
 from product_classifier.modal_response import validate_json_values
 from product_classifier.modal_worker import PREFLIGHT_KEYS, execute, run_preflight
@@ -100,7 +101,8 @@ def _scope_is_current(config):
     return expiry.tzinfo is not None and expiry > datetime.now(timezone.utc)
 
 
-@app.function(image=image, timeout=20, retries=0, max_containers=1, secrets=[scope], include_source=False)
+@app.function(image=image, timeout=20, retries=0, max_containers=1, single_use_containers=True,
+              secrets=[scope], include_source=False)
 def check_connection_scope(expected_sha256, expected_worker_sha256=None):
     """Read-only CPU check; return no Secret contents and mount no customer data."""
     try:
@@ -160,3 +162,27 @@ def run_gpu(key):
         return {"status": "FAILED", "error_type": type(exc).__name__}
     finally:
         cache.commit()
+
+
+@app.function(
+    image=image, gpu="T4", cpu=2.0, memory=8192, min_containers=0, max_containers=1,
+    buffer_containers=0, scaledown_window=10, retries=modal.Retries(max_retries=3, max_delay=30),
+    timeout=CALL_SECONDS, startup_timeout=STARTUP_LIMIT, include_source=False,
+    volumes={JOB_ROOT.as_posix(): jobs, CACHE.as_posix(): cache}, secrets=[scope],
+)
+def run_background(key):
+    os.umask(0o077)
+    config = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
+    expected = scope_sha(config)
+
+    def verify_current(expected_scope):
+        return expected_scope == expected and check_connection_scope.remote(expected_scope, worker_compatibility_sha256())
+
+    try:
+        return validate_json_values(execute_background(
+            key, modal.current_function_call_id(), JOB_ROOT, jobs, CACHE, cache, ledger, config, verify_current,
+            max_seconds=int(os.environ.get("C05_MODAL_BACKGROUND_MAX_SECONDS", JOB_SECONDS)),
+        ))
+    except Exception as exc:
+        # The provider can replace the container and retry. Keep arbitrary exception details off the wire.
+        raise RuntimeError(f"Background worker interrupted ({type(exc).__name__})") from None

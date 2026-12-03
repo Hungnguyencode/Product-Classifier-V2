@@ -341,6 +341,9 @@ def _format_c05_status(
 
     result = snap.get("result")
     has_result = isinstance(result, dict)
+    progress = snap.get("background_progress") if not has_result else result
+    if not isinstance(progress, dict):
+        progress = {}
     artifact_elapsed = result.get("elapsed_seconds") if has_result else None
     attempt_elapsed = None
     if type(artifact_elapsed) in (int, float) and math.isfinite(artifact_elapsed) and artifact_elapsed >= 0:
@@ -357,8 +360,8 @@ def _format_c05_status(
             except (OSError, ValueError, KeyError, zipfile.BadZipFile):
                 pass  # Without a verified parent, only the published cumulative duration is known.
     counts = (
-        result.get("counts")
-        if has_result and isinstance(result.get("counts"), dict)
+        progress.get("counts")
+        if isinstance(progress.get("counts"), dict)
         else {"PER": None, "FIX": None, "failed": None}
     )
 
@@ -385,9 +388,14 @@ def _format_c05_status(
         "attempt": snap.get("attempt", 0),
         "remote_ref": snap.get("remote_ref") or snap.get("modal_call_id"),
         "row_count": snap.get("row_count"),
-        "processed": result.get("processed") if has_result else None,
-        "pending": result.get("pending") if has_result else None,
+        "processed": progress.get("processed"),
+        "pending": (snap["row_count"] - progress["processed"]
+                    if type(snap.get("row_count")) is int and type(progress.get("processed")) is int else None),
         "counts": counts,
+        "remote_background": snap.get("modal_background") == 1,
+        "recovery_active": progress.get("phase") == "retry" or progress.get("recovery_pending") is True,
+        "recovered": progress.get("recovered"),
+        "stop_reason": progress.get("stop_reason"),
         "devices": snap.get("qwen_devices") or devices,
         "setup_seconds": result.get("setup_seconds") if has_result else None,
         "artifact_elapsed_seconds": artifact_elapsed,
@@ -926,6 +934,10 @@ class C05ProductionEngineAdapter:
             "archive_sha256": archive_sha,
         }
 
+    def supports_background_jobs(self):
+        connection = getattr(self, "_connection", None)
+        return bool(connection and getattr(connection[1], "supports_background", False))
+
     def start(
         self,
         rows: list[dict[str, str]],
@@ -933,6 +945,7 @@ class C05ProductionEngineAdapter:
         max_rows: int | None = None,
         filename: str = "",
         selection: dict[str, Any] | None = None,
+        auto_resume: bool = True,
     ) -> str:
         with _submission_lock(self.jobs_root):
             if self._setup_busy():
@@ -971,7 +984,10 @@ class C05ProductionEngineAdapter:
                 self.save_ui_metadata(job_id, filename=filename)
 
             try:
-                backend.submit(max_rows=max_rows)
+                if getattr(backend.transport, "supports_background", False):
+                    backend.submit(max_rows=max_rows, auto_resume=auto_resume)
+                else:
+                    backend.submit(max_rows=max_rows)
                 self._connection_error = None
             except RuntimeError as exc:
                 if self.profiles is not None and hasattr(exc, "code"):
@@ -1016,7 +1032,10 @@ class C05ProductionEngineAdapter:
     def results(self, job_id: str) -> list[dict[str, Any]]:
         return self._get_backend(job_id).results()
 
-    def resume(self, job_id: str, *, max_rows: int | None = None) -> str:
+    def pause(self, job_id: str) -> None:
+        self.require_remote_job(job_id).pause()
+
+    def resume(self, job_id: str, *, max_rows: int | None = None, auto_resume=None) -> str:
         with _submission_lock(self.jobs_root):
             if self._setup_busy():
                 raise RuntimeError("Modal setup is still running")
@@ -1032,7 +1051,10 @@ class C05ProductionEngineAdapter:
             if self.profiles is not None:
                 self._check_connection(remote=False)
             try:
-                backend.resume(max_rows=max_rows)
+                if backend.status().get("modal_background") == 1:
+                    backend.resume(max_rows=max_rows, auto_resume=auto_resume)
+                else:
+                    backend.resume(max_rows=max_rows)
                 self._connection_error = None
             except RuntimeError as exc:
                 if self.profiles is not None and hasattr(exc, "code"):

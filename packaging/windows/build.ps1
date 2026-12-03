@@ -38,7 +38,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=($tuple), prodvers=($tuple), mask=0x3f,
 "@
 [System.IO.File]::WriteAllText($resource, $versionContent, $utf8NoBom)
 
-$workerFiles = & $Python -c "import sys; sys.path.insert(0,r'$root/src'); from product_classifier.production import WORKER_MODULES; extra = ('__init__','modal_app_entry','modal_backend','modal_connection','modal_response','modal_worker','production','production_artifacts','production_media','production_worker','linux_worker','remote','remote_artifacts','io','input_selection','evidence'); mods = sorted(set(WORKER_MODULES) | set(extra)); print(' '.join(x+'.py' for x in mods))"
+$workerFiles = & $Python -c "import sys; sys.path.insert(0,r'$root/src'); from product_classifier.production import WORKER_MODULES; extra = ('__init__','modal_app_entry','modal_backend','modal_background','modal_connection','modal_response','modal_worker','production','production_artifacts','production_media','production_recovery','production_worker','linux_worker','remote','remote_artifacts','io','input_selection','evidence'); mods = sorted(set(WORKER_MODULES) | set(extra)); print(' '.join(x+'.py' for x in mods))"
 if ($LASTEXITCODE -or !$workerFiles) { throw 'Could not enumerate pinned worker sources' }
 $dataArgs = @(
     '--add-data', "$root/src/product_classifier/ui_assets:product_classifier/ui_assets"

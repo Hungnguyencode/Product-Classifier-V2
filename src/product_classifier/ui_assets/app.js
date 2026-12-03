@@ -1829,17 +1829,23 @@
     } else if (state.submitting && st === "INTERRUPTED") {
       statusText.textContent = "Đang gửi yêu cầu tiếp tục. Tiến độ hiện tại lấy từ checkpoint đã xác minh.";
     } else if (st === "INTERRUPTED") {
-      statusText.textContent = `Phiên tạm dừng ở ${job.processed}/${job.row_count} sản phẩm. Bạn có thể tải bản xuất một phần hoặc nhấn Tiếp tục phiên.`;
+      statusText.textContent = job.stop_reason === "COMPUTE_LIMIT"
+        ? "Đã lưu tiến độ khi chạm giới hạn xử lý."
+        : `Phiên tạm dừng ở ${job.processed}/${job.row_count} sản phẩm. Bạn có thể tải bản xuất một phần hoặc nhấn Tiếp tục phiên.`;
     } else if (job.recovering) {
       statusText.textContent = "Đang tự khôi phục kết nối";
     } else if (job.pause_requested && job.coordinator_active) {
       statusText.textContent = "Đang đợi lượt hiện tại hoàn tất để tạm dừng.";
+    } else if (job.recovery_active) {
+      statusText.textContent = "Modal đang thử khôi phục các sản phẩm gặp lỗi tải tạm thời.";
     } else if (st === "UNKNOWN") {
       statusText.textContent = "Trạng thái từ xa chưa xác định (UNKNOWN). Không gửi lại phiên mới; hãy nhấn Theo dõi lại.";
     } else if (st === "FAILED") {
       statusText.textContent = job.user_message_vi || job.error_message || "Phiên gặp lỗi kỹ thuật.";
     } else {
-      statusText.textContent = `Đang theo dõi phiên (${formatStateVi(job.state, job.remote_state)}).`;
+      statusText.textContent = job.remote_background && job.remote_state === "RUNNING"
+        ? "Modal đang phân loại. Bạn có thể thoát ứng dụng và mở lại để tải kết quả."
+        : `Đang theo dõi phiên (${formatStateVi(job.state, job.remote_state)}).`;
     }
 
     const canMonitor = !isDemo && !job.coordinator_active && ["STARTING", "RUNNING", "UNKNOWN"].includes(st);

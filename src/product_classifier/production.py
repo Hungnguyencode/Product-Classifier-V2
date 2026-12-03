@@ -89,10 +89,11 @@ def _worker_files():
 
 
 def worker_compatibility_sha256():
-    """Fingerprint covering packaged C05 worker modules, production_worker, and linux_worker."""
+    """Fingerprint the worker and the deployed background protocol."""
     files = dict(_worker_files())
     source = Path(__file__).parent
-    files["product_classifier/linux_worker.py"] = (source / "linux_worker.py").read_text(encoding="utf-8")
+    for name in ("linux_worker", "modal_app_entry", "modal_background", "production_recovery"):
+        files[f"product_classifier/{name}.py"] = (source / f"{name}.py").read_text(encoding="utf-8")
     return sha256(json_bytes(files))
 
 
@@ -203,15 +204,22 @@ class ProductionBackend(KaggleBackend):
             self.transport.check()
         job.update(attempt=job["attempt"] + 1, state="SUBMITTING", result=None,
                    modal_call_id=None, modal_artifact_sha256=None)
+        job.pop("background_progress", None)
         self._save(job)
         receipt = self.transport.submit_attempt(dict(job, max_rows=max_rows, max_seconds=max_seconds, **resume),
                                                 data, checkpoint)
         job.update(state="QUEUED", **receipt)
         return self._save(job)
 
-    def submit(self, *, max_rows=None):
+    def submit(self, *, max_rows=None, auto_resume=True):
         with self._writer():
-            self._authorize()
+            job = self._authorize()
+            if job["state"] == "PREPARED" and getattr(self.transport, "supports_background", False):
+                if type(auto_resume) is not bool:
+                    raise ValueError("Invalid background execution mode")
+                job.update(modal_background=1, modal_auto_resume=auto_resume,
+                           modal_authorization_expires_at=self.transport.authorization_expires_at)
+                self._save(job)
             return super().submit(approval=self.admin.written_approval, provider_permitted=self.admin.provider_permitted,
                                   max_rows=max_rows, max_seconds=self.admin.max_seconds)
 
@@ -258,9 +266,19 @@ class ProductionBackend(KaggleBackend):
                 with ZipFile(self._parent_archive(parent)) as archive:
                     prior_rows = json.loads(archive.read("rows.json"))
                 current = {row["row_index"]: row for row in rows}
-                if any(current.get(row["row_index"]) != row for row in prior_rows):
+                changed = [row for row in prior_rows if current.get(row["row_index"]) != row]
+                if changed and job.get("modal_background") == 1:
+                    from .production_recovery import needs_media_recovery
+
+                    allowed = set(summary.get("recovery_indices", ()))
+                    changed = [row for row in changed if (
+                        not needs_media_recovery(row)
+                        or row["row_index"] not in allowed
+                        or current.get(row["row_index"], {}).get("status") != "completed")]
+                if changed:
                     raise ValueError("Resumed checkpoint changed already committed rows")
-                if summary["runtime"] != parent["runtime"]:
+                if summary["runtime"] != parent["runtime"] and not (
+                        job.get("modal_background") == 1 and parent["runtime"] == {"initialized": False}):
                     raise ValueError("Resumed artifact used a different runtime")
             return summary, checkpoint, rows
         except (OSError, BadZipFile, sqlite3.Error, ValueError, KeyError, AttributeError, TypeError):
@@ -275,7 +293,7 @@ class ProductionBackend(KaggleBackend):
             raise RemoteError("No verified results for the current attempt")
         return self.root / f"result-a{job['attempt']}.zip"
 
-    def resume(self, *, max_rows=None):
+    def resume(self, *, max_rows=None, auto_resume=None):
         with self._writer():
             job = self._authorize()
             if job["state"] == "PARTIAL":
@@ -301,8 +319,19 @@ class ProductionBackend(KaggleBackend):
             else:
                 raise RemoteError("Resume requires a verified partial checkpoint")
             job["resume_from"] = parent
+            if job.get("modal_background") == 1 and auto_resume is not None:
+                if type(auto_resume) is not bool:
+                    raise ValueError("Invalid background execution mode")
+                job["modal_auto_resume"] = auto_resume
             return self._start(job, self.admin.written_approval, self.admin.provider_permitted,
                                max_rows, self.admin.max_seconds, seed, resume_runtime=parent["runtime"])
+
+    def pause(self):
+        with self._writer():
+            job = self._authorize()
+            if job.get("modal_background") != 1 or job["state"] not in ("SUBMITTING", "QUEUED", "RUNNING"):
+                return
+            self.transport.pause(job)
 
     def results(self):
         job = self.status()

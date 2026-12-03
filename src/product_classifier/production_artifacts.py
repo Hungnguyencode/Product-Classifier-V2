@@ -122,7 +122,12 @@ def read_artifact(path, job, rows):
         with tempfile.TemporaryDirectory(dir=path.parent) as folder:
             db_path = Path(folder) / SQLITE
             db_path.write_bytes(checkpoint)
-            engine_id, expected = inspect_checkpoint(db_path, job, rows, outcome)
+            recovery_pending = summary.get("recovery_pending", False)
+            if type(recovery_pending) is not bool or (recovery_pending and (
+                    outcome != "PARTIAL" or job.get("modal_background") != 1)):
+                raise ValueError("Invalid recovery checkpoint state")
+            engine_id, expected = inspect_checkpoint(db_path, job, rows,
+                                                     "COMPLETED" if recovery_pending else outcome)
         if (archive.read("rows.json") != json_bytes(expected)
                 or json_bytes(summary["counts"]) != json_bytes(counts(expected))
                 or type(summary["processed"]) is not int or summary["processed"] != len(expected)

@@ -295,6 +295,19 @@ def connect(
 
         transport.check = check
         check()
+        if getattr(sdk, "__name__", None) == "modal" and expected_worker_sha256 is not None:
+            from .modal_backend import BACKGROUND_FUNCTION
+
+            worker = sdk.Function.from_name(cfg.modal_app, BACKGROUND_FUNCTION,
+                                            environment_name=cfg.modal_environment, client=client)
+            try:
+                worker.hydrate()
+            except Exception:
+                raise ConnectionError("WORKER_VERSION_MISMATCH") from None
+            transport.binding["background_function_id"] = worker.object_id
+            if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
+                raise ConnectionError("DEPLOYMENT_CHANGED")
+            transport.authorization_expires_at = profile.expires_at.timestamp()
         return transport
     except BaseException:
         if client is not None:

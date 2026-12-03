@@ -53,12 +53,13 @@ def run_self_check():
 
     from product_classifier.local_ui import INDEX_HTML
     from product_classifier.modal_backend import SDK_VERSION
-    from product_classifier.production import WORKER_MODULES, _worker_files
+    from product_classifier.production import WORKER_MODULES, _worker_files, worker_compatibility_sha256
 
     assert '<html lang="vi">' in INDEX_HTML and 'id="view-dashboard"' in INDEX_HTML
     worker_bundle = _worker_files()
     expected = {f"product_classifier/{name}.py" for name in WORKER_MODULES} | {"c05_worker.py"}
     assert set(worker_bundle) == expected and all(worker_bundle.values())
+    assert len(worker_compatibility_sha256()) == 64
     assert version("modal") == SDK_VERSION and hasattr(modal, "Function")
     import aiohttp.web  # Required by modal.token_flow._TokenFlow for official browser auth.
     from modal._image import LATEST_IMAGE_BUILDER_VERSION, LOCAL_REQUIREMENTS_DIR, _base_image_config

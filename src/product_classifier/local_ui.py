@@ -70,6 +70,7 @@ SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 ALLOWED_UPLOAD_EXTS = frozenset({".csv", ".xlsx"})
 MAX_AUTO_RESUME_ATTEMPTS = 250  # Legacy C03/Kaggle cap.
 MODAL_ATTEMPT_LIMIT = 9999  # Modal attempt-key range.
+BACKGROUND_RECHECK_DELAYS = (60,) * 15
 MODAL_RECOVERY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30)
 
 EXPORT_KEY_TO_FILENAME = {
@@ -364,6 +365,10 @@ class EngineManagedJob:
             "can_resume_verified_parent": self.status_snapshot.get("can_resume_verified_parent", False),
             "pause_requested": self.pause_requested,
             "recovering": self.recovering,
+            "remote_background": self.status_snapshot.get("remote_background", False),
+            "recovery_active": self.status_snapshot.get("recovery_active", False),
+            "recovered": self.status_snapshot.get("recovered"),
+            "stop_reason": self.status_snapshot.get("stop_reason"),
             "attempt": self.status_snapshot.get("attempt"),
             "remote_ref": self.status_snapshot.get("remote_ref"),
             "processed": self.status_snapshot.get("processed"),
@@ -745,14 +750,18 @@ class LocalUIApp:
                 "Use Demo Mode or configure an approved C04/C05 classification backend."
             )
         upload = self.get_demo_job(upload_job_id)
+        should_auto_resume = self._resolve_auto_resume(auto_resume)
 
         # Pass filename if adapter supports persisting UI metadata alongside C05 job_dir
-        if upload.loaded.selection is not None:
-            if not isinstance(self._classification_engine, C05ProductionEngineAdapter):
-                raise ValueError("The configured backend does not support selected input.")
+        if isinstance(self._classification_engine, C05ProductionEngineAdapter):
+            options = ({"auto_resume": should_auto_resume}
+                       if self._classification_engine.supports_background_jobs() else {})
             engine_job_id = self._classification_engine.start(
-                upload.loaded.rows, max_rows=max_rows, filename=upload.filename, selection=upload.loaded.selection
+                upload.loaded.rows, max_rows=max_rows, filename=upload.filename, selection=upload.loaded.selection,
+                **options,
             )
+        elif upload.loaded.selection is not None:
+            raise ValueError("The configured backend does not support selected input.")
         else:
             try:
                 engine_job_id = self._classification_engine.start(
@@ -787,7 +796,6 @@ class LocalUIApp:
         with self._lock:
             self._engine_jobs[managed_id] = managed
 
-        should_auto_resume = self._resolve_auto_resume(auto_resume)
         self._set_engine_policy(managed, should_auto_resume, max_rows)
         threading.Thread(
             target=self._run_engine_lifecycle,
@@ -876,7 +884,11 @@ class LocalUIApp:
             managed.error_message = None
 
         try:
-            self._classification_engine.resume(managed.engine_job_id, max_rows=max_rows)
+            if previous.get("remote_background"):
+                self._classification_engine.resume(managed.engine_job_id, max_rows=max_rows,
+                                                   auto_resume=should_auto_resume)
+            else:
+                self._classification_engine.resume(managed.engine_job_id, max_rows=max_rows)
         except Exception:
             snap = None
             if hasattr(self._classification_engine, "local_status"):
@@ -922,6 +934,8 @@ class LocalUIApp:
         if not self._is_managed_modal():
             raise ValueError("Safe pause is supported for managed Modal jobs only.")
         job = self.get_engine_job(job_id)
+        if job.status_snapshot.get("remote_background"):
+            self._classification_engine.pause(job.engine_job_id)
         self._set_engine_policy(job, job.auto_resume is not False, job.max_rows, paused=True)
         return job
 
@@ -967,12 +981,15 @@ class LocalUIApp:
                 state = snap.get("state")
 
                 if state == "UNKNOWN":
+                    delays = MODAL_RECOVERY_DELAYS
+                    if managed.status_snapshot.get("remote_background"):
+                        delays += BACKGROUND_RECHECK_DELAYS
                     with self._lock:
                         managed.observe(snap)
-                        managed.recovering = modal and failures < len(MODAL_RECOVERY_DELAYS)
+                        managed.recovering = modal and failures < len(delays)
                     if not managed.recovering:
                         break
-                    time.sleep(MODAL_RECOVERY_DELAYS[failures])
+                    time.sleep(delays[failures])
                     failures += 1
                     continue
 
@@ -988,13 +1005,15 @@ class LocalUIApp:
 
                 if state == "INTERRUPTED":
                     cur_proc = snap.get("processed")
+                    remote_background = snap.get("remote_background")
                     made_progress = (not modal or type(cur_proc) is int and cur_proc > 0) and (
                         prev_partial_processed is None or type(cur_proc) is not int
                         or cur_proc > prev_partial_processed)
                     within_limit = (snap.get("attempt", 0) < MODAL_ATTEMPT_LIMIT if modal
                                     else resumes_done < MAX_AUTO_RESUME_ATTEMPTS)
                     with self._lock:
-                        advance = auto_resume and not managed.pause_requested and made_progress and within_limit
+                        advance = (not remote_background and auto_resume and not managed.pause_requested
+                                   and made_progress and within_limit)
                         if advance:
                             managed.status_snapshot = dict(snap, state="STARTING", remote_state="SUBMITTING")
                     if advance:
@@ -1699,6 +1718,8 @@ def create_server(
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown job"})
                 except (ValueError, OSError):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Could not persist safe pause"})
+                except (PermissionError, RuntimeError):
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Remote pause was not confirmed"})
                 return
 
             if path.startswith("/api/engine/monitor/"):
