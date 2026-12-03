@@ -18,6 +18,7 @@ FUNCTION = "run_gpu"
 BACKGROUND_FUNCTION = "run_background"
 CONTROL_LIMIT = 8192
 SCOPE_FUNCTION = "check_connection_scope"
+BACKGROUND_INTERRUPTED = "Background worker interrupted"
 
 
 def attempt_key(job):
@@ -55,6 +56,7 @@ class ModalTransport:
         self.binding = binding
         self.check = check
         self.authorization_expires_at = None
+        self._bound_resources = None
 
     @property
     def supports_background(self):
@@ -80,7 +82,9 @@ class ModalTransport:
             self._sdk = modal
         return self._sdk
 
-    def resources(self):
+    def resources(self, *, cached=False):
+        if cached and self._bound_resources is not None:
+            return self._bound_resources
         app, env = self.deployment["app"], self.deployment["environment"]
         sdk = self.sdk
         self.require_client()
@@ -98,6 +102,7 @@ class ModalTransport:
                 handle.hydrate()
                 if handle.object_id != self.binding[field]:
                     raise RemoteError("Modal deployment or storage changed")
+            self._bound_resources = resources
         return resources
 
     def require_client(self):
@@ -137,7 +142,7 @@ class ModalTransport:
     def poll_attempt(self, job):
         try:
             key = attempt_key(job)
-            _, volume, ledger = self.resources()
+            _, volume, ledger = self.resources(cached=True) if job.get("modal_background") == 1 else self.resources()
             receipt = ledger.get(f"run:{key}")
             if not receipt or receipt.get("state") == "RUNNING":
                 # Volume receipts outlive Dict entries and cover a lost spawn response.
@@ -177,7 +182,10 @@ class ModalTransport:
                 except (TimeoutError, self.sdk.exception.TimeoutError):
                     return dict(current, state="RUNNING" if receipt or job["state"] == "RUNNING" else "QUEUED")
                 except Exception as exc:
-                    if job.get("modal_background") == 1 and isinstance(exc, getattr(self.sdk.exception, "RemoteError", ())):
+                    if job.get("modal_background") == 1 and (
+                            isinstance(exc, getattr(self.sdk.exception, "RemoteError", ()))
+                            or type(exc) is RuntimeError and re.fullmatch(
+                                re.escape(BACKGROUND_INTERRUPTED) + r" \([A-Za-z_][A-Za-z0-9_]{0,63}\)", str(exc))):
                         return dict(current, state="FAILED")
                     raise
             # A completed SDK call without a verified publication receipt is ambiguous.
@@ -187,7 +195,7 @@ class ModalTransport:
 
     def fetch_artifact(self, job, payload):
         try:
-            _, volume, _ = self.resources()
+            _, volume, _ = self.resources(cached=True) if job.get("modal_background") == 1 else self.resources()
             data = read_volume(volume, f"/{attempt_key(job)}/result.zip", ARTIFACT_LIMIT)
             if sha256(data) != job["modal_artifact_sha256"]:
                 raise ValueError("Artifact hash mismatch")

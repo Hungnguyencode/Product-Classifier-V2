@@ -15,7 +15,7 @@ from pathlib import Path
 
 import modal
 
-from product_classifier.modal_backend import EXECUTION_LIMIT, STARTUP_LIMIT
+from product_classifier.modal_backend import BACKGROUND_INTERRUPTED, EXECUTION_LIMIT, STARTUP_LIMIT
 from product_classifier.modal_background import CALL_SECONDS, JOB_SECONDS, execute_background
 from product_classifier.modal_connection import scope_sha
 from product_classifier.modal_response import validate_json_values
@@ -185,4 +185,4 @@ def run_background(key):
         ))
     except Exception as exc:
         # The provider can replace the container and retry. Keep arbitrary exception details off the wire.
-        raise RuntimeError(f"Background worker interrupted ({type(exc).__name__})") from None
+        raise RuntimeError(f"{BACKGROUND_INTERRUPTED} ({type(exc).__name__})") from None

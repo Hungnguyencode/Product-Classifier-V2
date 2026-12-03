@@ -1843,9 +1843,13 @@
     } else if (st === "FAILED") {
       statusText.textContent = job.user_message_vi || job.error_message || "Phiên gặp lỗi kỹ thuật.";
     } else {
-      statusText.textContent = job.remote_background && job.remote_state === "RUNNING"
-        ? "Modal đang phân loại. Bạn có thể thoát ứng dụng và mở lại để tải kết quả."
-        : `Đang theo dõi phiên (${formatStateVi(job.state, job.remote_state)}).`;
+      if (job.remote_background && job.remote_state === "RUNNING") {
+        statusText.textContent = "Modal đang phân loại. Bạn có thể thoát ứng dụng và mở lại để tải kết quả.";
+      } else if (job.remote_background && job.remote_state === "QUEUED" && job.remote_ref) {
+        statusText.textContent = "Modal đã nhận phiên và đang xếp hàng. Bạn có thể thoát ứng dụng.";
+      } else {
+        statusText.textContent = `Đang theo dõi phiên (${formatStateVi(job.state, job.remote_state)}).`;
+      }
     }
 
     const canMonitor = !isDemo && !job.coordinator_active && ["STARTING", "RUNNING", "UNKNOWN"].includes(st);

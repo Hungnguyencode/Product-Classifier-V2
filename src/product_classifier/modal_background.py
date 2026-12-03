@@ -23,6 +23,8 @@ from .runtime_v2 import load_runtime
 JOB_SECONDS = 8 * 3600
 CALL_SECONDS = JOB_SECONDS + 300
 CHECKPOINT_SECONDS = 60
+WINDOW_SECONDS = 120
+WINDOW_ROWS = 256
 AUTH_CHECK_SECONDS = 120
 MAX_EXECUTIONS = 4
 EXPORT_NAMES = ("Personalized.csv", "Fixed.csv", "Failed.csv", "Combined.csv", "Combined.xlsx")
@@ -137,12 +139,13 @@ class Run:
         self.state[phase] = {"slot": slot, "sha256": sha256(payload), "processed": len(records),
                              "outcome": outcome, "counts": counts(records)}
         if phase == "normal":
-            self.state["eligible"] = sorted((set(self.state["eligible"]) | set(self.media.eligible))
+            available = self.media.eligible.copy()
+            self.state["eligible"] = sorted((set(self.state["eligible"]) | set(available))
                                             & {r["row_index"] for r in records if needs_media_recovery(r)})
             sources = self.state.setdefault("recovery_sources", {})
             for index in self.state["eligible"]:
-                if index in self.media.eligible:
-                    sources[str(index)] = self.media.eligible[index]
+                if index in available:
+                    sources[str(index)] = available[index]
         self.save()
         self.last_commit = time.monotonic()
         self.ledger.put(f"bg-progress:{self.key}", {
@@ -200,6 +203,8 @@ class Run:
         return self.stop_reason is not None
 
     def load_models(self, config):
+        if self.should_stop():
+            raise RuntimeError("Background execution was paused before model setup")
         if self.runtime is None:
             started = time.perf_counter()
             deps = prepare_runtime(self.work, self.job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
@@ -214,29 +219,52 @@ class Run:
 
     def process(self, phase, job, rows):
         pointer = self.state.get(phase, {})
-        max_rows = job["max_rows"]
-        if max_rows is not None and phase == "normal":
-            max_rows -= pointer.get("processed", 0) - self.state.get("base_count", 0)
-        stopped = self.should_stop()
-        if pointer and (pointer["outcome"] == "COMPLETED" or max_rows == 0 or stopped):
+        if pointer and (pointer["outcome"] == "COMPLETED" or self.should_stop()):
             return self.restore(phase, job, rows)[1]
         media = self.retry_media if phase == "retry" else self.media
         engine = ClassificationEngine(self.work / phase, load_row=media.load_row,
                                       config=engine_config(job, self.work / "models"),
-                                      runtime_factory=self.load_models, stop=self.should_stop,
-                                      on_commit=lambda path, _: self.checkpoint(path, phase, job, rows))
+                                      runtime_factory=self.load_models)
         restored = self.restore(phase, job, rows, engine)
-        engine_id = (engine.resume(restored[0], max_rows=max_rows) if restored
-                     else engine.start(rows, max_rows=max_rows))
-        while (status := engine.status(engine_id))["state"] in ACTIVE:
-            time.sleep(0.1)
-        if status["state"] not in ("COMPLETED", "INTERRUPTED"):
-            if self.state["executions"] >= MAX_EXECUTIONS and self.state.get(phase):
+        engine_id = restored[0] if restored else None
+        while True:
+            pointer = self.state.get(phase, {})
+            before = pointer.get("processed", 0)
+            remaining = len(rows) - before
+            if job["max_rows"] is not None and phase == "normal":
+                remaining = min(remaining, job["max_rows"] - before + self.state.get("base_count", 0))
+            stopped = self.should_stop()
+            if pointer and (remaining <= 0 or stopped):
+                break
+            now = time.time()
+            wall_remaining = self.state["max_seconds"] - self.state["spent"] - (now - self.state["started"])
+            scope_remaining = self.job["modal_authorization_expires_at"] - now
+            manual_remaining = (self.job["max_seconds"] - (now - self.state["started"])
+                                if not self.job["modal_auto_resume"] else WINDOW_SECONDS)
+            budget = {"max_rows": min(WINDOW_ROWS, remaining),
+                      "max_seconds": max(1, int(min(WINDOW_SECONDS, wall_remaining, scope_remaining,
+                                                    manual_remaining)))}
+            engine_id = engine.resume(engine_id, **budget) if engine_id else engine.start(rows, **budget)
+            source = engine.root / engine_id / "job.sqlite3"
+            checkpoint_error = None
+            while (status := engine.status(engine_id))["state"] in ACTIVE:
+                if checkpoint_error is None and status["processed"] > self.state.get(phase, {}).get("processed", 0):
+                    try:
+                        self.checkpoint(source, phase, job, rows)
+                    except Exception as exc:
+                        checkpoint_error = exc
+                time.sleep(0.1)
+            if checkpoint_error is not None:
+                raise checkpoint_error
+            if status["state"] not in ("COMPLETED", "INTERRUPTED") and not (self.stop_reason and before == 0):
+                if self.state["executions"] < MAX_EXECUTIONS or not self.state.get(phase):
+                    raise RuntimeError("Worker stopped without a verified checkpoint")
                 self.stop_reason = "ENGINE_INTERRUPTED"
-                return self.restore(phase, job, rows)[1]
-            raise RuntimeError("Worker stopped without a verified checkpoint")
-        source = engine.root / engine_id / "job.sqlite3"
-        self.checkpoint(source, phase, job, rows, force=True)
+                break
+            self.checkpoint(source, phase, job, rows, force=True)
+            if status["processed"] == before and not self.should_stop():
+                self.stop_reason = "NO_PROGRESS"
+                break
         return self.restore(phase, job, rows)[1]
 
     def run(self):

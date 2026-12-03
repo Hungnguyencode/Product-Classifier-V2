@@ -142,8 +142,8 @@ def test_container_replacement_resumes_only_from_durable_rows(background, monkey
             raise OSError("simulated container replacement after commit")
 
     monkeypatch.setattr(modal_background.Run, "checkpoint", stop_after_commit)
-    monkeypatch.setattr(modal_background, "CHECKPOINT_SECONDS", 0)
-    with pytest.raises(RuntimeError, match="without a verified checkpoint"):
+    monkeypatch.setattr(modal_background, "WINDOW_ROWS", 1)
+    with pytest.raises(OSError, match="simulated container replacement"):
         b.execute(call)
     assert b.backend.poll()["background_progress"]["processed"] == 1
     b.execute(call)
@@ -222,3 +222,18 @@ def test_same_fixture_preserves_v2_results_with_one_call_instead_of_two(backgrou
     assert end["state"] == "COMPLETED" and len(b.sdk.calls) == 3 and len(b.sdk.engine.model_configs) == 3
     print(f"Offline control, 4 synthetic rows, 4 exact matches: "
           f"legacy 2 calls {old_elapsed:.3f}s; background 1 call {new_elapsed:.3f}s")
+
+
+def test_known_worker_exception_is_terminal_but_transport_errors_remain_unknown(background):
+    b = background
+    b.backend.prepare_rows(b.rows)
+    job = b.backend.submit()
+    call = b.sdk.calls[job["modal_call_id"]]
+    b.sdk.poll_error = True
+    assert b.backend.poll()["state"] == "UNKNOWN"
+
+    def exhausted(**_):
+        raise RuntimeError("Background worker interrupted (ValueError)")
+
+    call.get = exhausted
+    assert b.backend.poll()["state"] == "FAILED"

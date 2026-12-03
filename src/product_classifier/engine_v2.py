@@ -97,7 +97,7 @@ def _load_media(load_row, index, row):
     return fetched, time.perf_counter() - tick
 
 
-def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=None, profile=None, stop=None):
+def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=None, profile=None):
     """Keep at most max_in_flight rows across CPU, ready and GPU stages."""
     pending = iter(indices)
     exhausted = False
@@ -125,8 +125,7 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=Non
         max_workers=len(runtime.workers),
     ) as gpu:
         while not exhausted or futures or ready:
-            if not draining and ((deadline is not None and time.monotonic() >= deadline)
-                                 or (stop is not None and stop())):
+            if not draining and deadline is not None and time.monotonic() >= deadline:
                 draining = exhausted = True
                 ready.clear()
                 for future, (_, worker, _) in list(futures.items()):
@@ -153,8 +152,6 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=Non
             if not futures:
                 continue
             timeout = None if draining or deadline is None else max(0.0, deadline - time.monotonic())
-            if not draining and stop is not None:
-                timeout = 1.0 if timeout is None else min(1.0, timeout)
             done, _ = wait(futures, timeout=timeout, return_when=FIRST_COMPLETED)
             for future in done:
                 index, worker, media_time = futures.pop(future)
@@ -169,14 +166,12 @@ def _dispatch(rows, indices, load_row, runtime, classifier, config, deadline=Non
 
 
 class ClassificationEngine:
-    def __init__(self, work_dir, *, load_row, config=EngineConfig(), runtime_factory=load_runtime, profile=None, stop=None, on_commit=None):
+    def __init__(self, work_dir, *, load_row, config=EngineConfig(), runtime_factory=load_runtime, profile=None):
         self.root = Path(work_dir)
         self.load_row = load_row
         self.config = config
         self.runtime_factory = runtime_factory
         self.profile = profile
-        self.stop = stop
-        self.on_commit = on_commit
         self.candidate = CANDIDATES[config.candidate] if config.candidate else None
         settings = asdict(config)
         del settings["runtime"]["model_dir"]  # Only pin identities affect semantics.
@@ -273,10 +268,6 @@ class ClassificationEngine:
                     meta["state"] = "COMPLETED"
                     self._publish(db, meta, previous, start)
                     return
-                if self.stop is not None and self.stop():
-                    meta["state"] = "INTERRUPTED"
-                    self._publish(db, meta, previous, start)
-                    return
                 with trace_span(self.profile, "runtime_init"):
                     runtime = self.runtime_factory(self.config.runtime)
                 if not 1 <= len(runtime.workers) == len(runtime.devices) <= 2:
@@ -297,7 +288,7 @@ class ClassificationEngine:
                 self._publish(db, meta, previous, start)
                 deadline = None if max_seconds is None else time.monotonic() + max_seconds
                 for result, metrics in _dispatch(rows, pending[:max_rows], self.load_row, runtime, classifier,
-                                                 self.config, deadline, self.profile, self.stop):
+                                                 self.config, deadline, self.profile):
                     with trace_span(self.profile, "checkpoint", row_index=result["row_index"]), db:
                         db.execute("INSERT INTO results VALUES (?, ?, ?, ?, ?, ?)", (
                             result["row_index"], result["classification"], _encode(result),
@@ -305,8 +296,6 @@ class ClassificationEngine:
                         ))
                         self._update_elapsed(meta, previous, start)
                         _save_metadata(db, meta)
-                    if self.on_commit is not None:
-                        self.on_commit(folder / "job.sqlite3", result)
                 processed = db.execute("SELECT COUNT(*) FROM results").fetchone()[0]
                 meta["state"] = "COMPLETED" if processed == len(rows) else "INTERRUPTED"
             except Exception as exc:
