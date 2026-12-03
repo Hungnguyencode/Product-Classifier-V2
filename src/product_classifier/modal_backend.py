@@ -56,6 +56,7 @@ class ModalTransport:
         self.binding = binding
         self.check = check
         self.authorization_expires_at = None
+        self.reconcile_only = False
         self._bound_resources = None
 
     @property
@@ -110,6 +111,8 @@ class ModalTransport:
             raise RemoteError("An explicitly verified Modal connection is required")
 
     def submit_attempt(self, job, data, checkpoint):
+        if self.reconcile_only:
+            raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
         try:
             key = attempt_key(job)
             function, volume, ledger = self.resources()

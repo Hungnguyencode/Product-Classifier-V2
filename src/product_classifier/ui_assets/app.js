@@ -525,6 +525,7 @@
           profiles: Array.isArray(data.profiles) ? data.profiles : [],
           profile_id: data.profile_id || null,
           binding: data.binding || null,
+          reconcile_only: Boolean(data.reconcile_only),
           error: data.error || null,
           busy: false,
           lastMessage: state.modalConnection.lastMessage || "",
@@ -2625,7 +2626,7 @@
       if (insp) {
         const job = onb.setupJob?.profile_id === insp.profile_id ? onb.setupJob : null;
         const locked = hasActiveOrUnknownEngineJob() || onb.setupSubmitting || ["STARTING", "RUNNING"].includes(job?.state);
-        const connected = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id;
+        const connected = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id && !mc.reconcile_only;
         const outdated = insp.readiness_state === "WORKER_VERSION_MISMATCH";
         const ready = insp.infrastructure_ready && insp.worker_compatible !== false;
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)

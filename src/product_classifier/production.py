@@ -97,6 +97,17 @@ def worker_compatibility_sha256():
     return sha256(json_bytes(files))
 
 
+# Fingerprints of previously released workers that speak the current client protocol. The deployed worker
+# still verifies its own source against the value the client pins, so this only widens the pinned set.
+# 2e89ace6...: RC.15 package (commits 995dd1e/bcbdefc), deployed as Modal deployment v6.
+LEGACY_WORKER_SHA256 = ("2e89ace69f2b12fc33683d783e20196d52221cb2d38e56fe3e817c19e2daab1e",)
+
+
+def worker_compatibility_candidates():
+    """Current fingerprint first, then the explicitly pinned released fingerprints."""
+    return (worker_compatibility_sha256(), *LEGACY_WORKER_SHA256)
+
+
 class ProductionBackend(KaggleBackend):
     def __init__(self, job_dir, admin, *, cli=kaggle_cli, transport=None):
         super().__init__(job_dir, cli=cli)
@@ -193,6 +204,8 @@ class ProductionBackend(KaggleBackend):
     def _start(self, job, approval, provider_permitted, max_rows, max_seconds, checkpoint=b"", **resume):
         if self.transport is None:
             return super()._start(job, approval, provider_permitted, max_rows, max_seconds, checkpoint, **resume)
+        if getattr(self.transport, "reconcile_only", False):
+            raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
         if max_rows is not None and (type(max_rows) is not int or not 1 <= max_rows <= job["row_count"]):
             raise ValueError("Invalid attempt row budget")
         if sha256((self.root / "bundle.json").read_bytes()) != job["bundle_sha256"]:

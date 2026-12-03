@@ -8,7 +8,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from .modal_backend import ModalTransport, SDK_VERSION, SCOPE_FUNCTION
-from .production import ProductionConfig, worker_compatibility_sha256
+from .production import ProductionConfig, worker_compatibility_candidates
 from .remote import RemoteError
 from .remote_artifacts import json_bytes, sha256
 
@@ -188,13 +188,20 @@ def lookup_deployment(client, app, environment):
 
 
 def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256=None):
-    """Verify server scope hash and (when supplied) remote worker compatibility fingerprint."""
+    """Verify server scope hash and (when supplied) remote worker compatibility fingerprint.
+
+    ``expected_worker_sha256`` is one fingerprint or an ordered tuple of pinned, released fingerprints.
+    Returns the fingerprint that the deployed worker confirmed (None when no worker check was requested).
+    """
     if expected_worker_sha256 is None:
         if probe.remote(expected_scope_sha256) is not True:
             raise ConnectionError("SCOPE_MISMATCH")
-        return
+        return None
+    candidates = (expected_worker_sha256,) if isinstance(expected_worker_sha256, str) else tuple(expected_worker_sha256)
     try:
-        matched = probe.remote(expected_scope_sha256, expected_worker_sha256)
+        for candidate in candidates:
+            if probe.remote(expected_scope_sha256, candidate) is True:
+                return candidate
     except Exception as exc:
         # SDK 1.6.4 may wrap the remote Python TypeError. Match the observed
         # signature exactly so an unrelated runtime exception cannot offer redeploy.
@@ -203,8 +210,6 @@ def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256
             raise ConnectionError("WORKER_VERSION_MISMATCH", stage="scope_probe",
                                   error_type="TypeError", detail=legacy) from None
         raise
-    if matched is True:
-        return
     if probe.remote(expected_scope_sha256) is True:
         raise ConnectionError("WORKER_VERSION_MISMATCH")
     raise ConnectionError("SCOPE_MISMATCH")
@@ -218,14 +223,22 @@ def connect(
     workspace_lookup=lookup_workspace,
     deployment_lookup=lookup_deployment,
     expected_worker_sha256=...,
+    reconcile_only=False,
 ):
+    """Open a verified connection.
+
+    ``reconcile_only`` is used only to observe and download attempts that already exist on a worker that is not
+    current. The scope, workspace and deployment checks are unchanged, but the transport refuses new attempts.
+    """
     if not is_profile_approved_for_ai(profile):
         raise ConnectionError("APPROVAL_REQUIRED")
     if profile.expires_at <= datetime.now(timezone.utc):
         raise ConnectionError("APPROVAL_EXPIRED")
     use_real_sdk = sdk is None
     if expected_worker_sha256 is ...:
-        expected_worker_sha256 = worker_compatibility_sha256() if use_real_sdk else None
+        expected_worker_sha256 = worker_compatibility_candidates() if use_real_sdk else None
+    if reconcile_only:
+        expected_worker_sha256 = None
     if sdk is None:
         import modal as sdk
         from modal.config import config as sdk_config
@@ -264,6 +277,8 @@ def connect(
         except Exception:
             raise ConnectionError("DEPLOYMENT_UNAVAILABLE") from None
 
+        pinned_worker = [None]  # Later checks must see the same released worker that was first confirmed.
+
         def check():
             if not is_profile_approved_for_ai(profile):
                 raise ConnectionError("APPROVAL_REQUIRED")
@@ -285,7 +300,9 @@ def connect(
                 current.hydrate()
                 if current.object_id != transport.binding["scope_function_id"]:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
-                verify_scope_and_worker(current, transport.binding["scope_sha256"], expected_worker_sha256)
+                matched = verify_scope_and_worker(current, transport.binding["scope_sha256"],
+                                                  pinned_worker[0] or expected_worker_sha256)
+                pinned_worker[0] = matched or pinned_worker[0]
                 if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
             except ConnectionError:
@@ -295,7 +312,7 @@ def connect(
 
         transport.check = check
         check()
-        if getattr(sdk, "__name__", None) == "modal" and expected_worker_sha256 is not None:
+        if getattr(sdk, "__name__", None) == "modal" and (expected_worker_sha256 is not None or reconcile_only):
             from .modal_backend import BACKGROUND_FUNCTION
 
             worker = sdk.Function.from_name(cfg.modal_app, BACKGROUND_FUNCTION,
@@ -303,11 +320,15 @@ def connect(
             try:
                 worker.hydrate()
             except Exception:
-                raise ConnectionError("WORKER_VERSION_MISMATCH") from None
-            transport.binding["background_function_id"] = worker.object_id
+                if not reconcile_only:
+                    raise ConnectionError("WORKER_VERSION_MISMATCH") from None
+                worker = None
+            if worker is not None:
+                transport.binding["background_function_id"] = worker.object_id
             if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
                 raise ConnectionError("DEPLOYMENT_CHANGED")
             transport.authorization_expires_at = profile.expires_at.timestamp()
+        transport.reconcile_only = bool(reconcile_only)
         return transport
     except BaseException:
         if client is not None:

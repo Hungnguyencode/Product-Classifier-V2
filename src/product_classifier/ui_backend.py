@@ -483,6 +483,7 @@ class C05ProductionEngineAdapter:
         return {"state": state, "profiles": profiles,
                 "profile_id": session[0].id if session else None,
                 "binding": _public_binding(session[1].binding) if session else None, "error": error,
+                "reconcile_only": bool(session and getattr(session[1], "reconcile_only", False)),
                 "native_credential_supported": self._native_credential_opener is not None}
 
     def inspect_profile(self, profile_id: str) -> dict[str, Any]:
@@ -611,7 +612,7 @@ class C05ProductionEngineAdapter:
         expected_app: str,
         expected_environment: str,
     ) -> dict[str, Any]:
-        from .modal_connection import ConnectionError
+        from .modal_connection import ConnectionError, close_client
         from .modal_onboarding import guided_setup, update_existing_worker
 
         with _submission_lock(self.jobs_root):
@@ -632,7 +633,12 @@ class C05ProductionEngineAdapter:
                     raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED")
             credentials = self.profiles.credentials(profile)
             if self._connection and self._connection[0].id == profile_id:
-                raise ConnectionError("PROFILE_IN_USE")
+                if not getattr(self._connection[1], "reconcile_only", False):
+                    raise ConnectionError("PROFILE_IN_USE")
+                # Observation-only session on an outdated worker; no attempt is active (checked above).
+                closing, self._connection = self._connection, None
+                self._connection_error = None
+                close_client(closing[1].client)
             inspection = self._inspections.get(profile_id) or {}
             worker_mismatch = inspection.get("readiness_state") == "WORKER_VERSION_MISMATCH"
             if action == "update_ai":
@@ -718,9 +724,16 @@ class C05ProductionEngineAdapter:
                                 inspection, infrastructure_ready=False, worker_compatible=False,
                                 readiness_state="WORKER_VERSION_MISMATCH",
                             )
+                            if active is None:
+                                raise
+                            # An attempt already exists on this deployment. Observe and download it with the same
+                            # scope/workspace/deployment checks; the transport refuses any new attempt.
+                            transport = connect(profile, credentials, reconcile_only=True)
+                        elif (is_external_approved or active is not None
+                              or exc.code not in ("SCOPE_MISMATCH", "DEPLOYMENT_UNAVAILABLE")):
                             raise
-                        if is_external_approved or active is not None or exc.code not in ("SCOPE_MISMATCH", "DEPLOYMENT_UNAVAILABLE"):
-                            raise
+                        else:
+                            pass
                 if transport is None:
                     if active is not None:
                         transport = connect(profile, credentials)
