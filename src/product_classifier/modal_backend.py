@@ -204,6 +204,9 @@ class ModalTransport:
             raise RemoteError("Modal artifact unavailable or hash mismatch. Monitor again to retry download.") from None
 
     def pause(self, job):
-        key = attempt_key(job)
-        _, _, ledger = self.resources()
-        ledger.put(f"bg-pause:{key}", job["input_sha256"])
+        try:
+            key = attempt_key(job)
+            _, _, ledger = self.resources()
+            ledger.put(f"bg-pause:{key}", job["input_sha256"])
+        except Exception:
+            raise RemoteError("Modal pause could not be confirmed") from None

@@ -121,6 +121,9 @@ class Run:
                     for name in ("checkpoint_sha256", "engine_job_id", "runtime"))
                     or summary["checkpoint_sha256"] != state["normal"]["sha256"]):
                 raise ValueError("Background parent identity does not match")
+            if parent["runtime"] == {"initialized": False} and (
+                    summary["processed"] != 0 or state.get("runtime") is not None):
+                raise ValueError("An uninitialized runtime requires an empty checkpoint")
             state.update(attempt=job["attempt"], executions=0, started=time.time(),
                          base_count=state["normal"]["processed"])
         state["executions"] += 1
@@ -207,7 +210,11 @@ class Run:
             raise RuntimeError("Background execution was paused before model setup")
         if self.runtime is None:
             started = time.perf_counter()
-            deps = prepare_runtime(self.work, self.job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
+            job = self.job
+            if job.get("resume_runtime") == {"initialized": False}:
+                # The parent sentinel remains part of the verified checkpoint identity.
+                job = dict(job, resume_runtime=self.state.get("runtime"))
+            deps = prepare_runtime(self.work, job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
             runtime = dict(deps, torch=str(deps["torch"]))
             if self.state.get("runtime") not in (None, runtime):
                 raise ValueError("Background worker runtime has changed")

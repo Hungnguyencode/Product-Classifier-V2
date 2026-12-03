@@ -327,11 +327,14 @@ class ProductionBackend(KaggleBackend):
                                max_rows, self.admin.max_seconds, seed, resume_runtime=parent["runtime"])
 
     def pause(self):
-        with self._writer():
-            job = self._authorize()
-            if job.get("modal_background") != 1 or job["state"] not in ("SUBMITTING", "QUEUED", "RUNNING"):
-                return
-            self.transport.pause(job)
+        job = self._authorize()
+        if job.get("modal_background") != 1 or job["state"] not in ("SUBMITTING", "QUEUED", "RUNNING"):
+            raise RemoteError("Remote attempt is no longer active")
+        # This idempotent command writes a provider key for this exact attempt,
+        # so an in-flight result poll needs no shared local writer lease.
+        self.transport.pause(job)
+        if self.status()["attempt"] != job["attempt"]:
+            raise RemoteError("Remote attempt changed while requesting pause")
 
     def results(self):
         job = self.status()

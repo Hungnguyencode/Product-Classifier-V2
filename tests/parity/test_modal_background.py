@@ -164,6 +164,32 @@ def test_authorization_ending_before_setup_preserves_empty_checkpoint(background
     assert not b.sdk.engine.model_configs and not b.downloads
 
 
+def test_pause_during_poll_and_resume_before_first_model_setup(background, monkeypatch):
+    b = background
+    b.backend.prepare_rows(b.rows)
+    job = b.backend.submit()
+    with b.backend._writer():  # A status poll holds the writer lease during provider RPCs.
+        b.backend.pause()
+    b.execute(b.sdk.calls[job["modal_call_id"]])
+    b.backend.poll()
+    paused = b.backend.fetch_results()
+    assert paused["result"]["processed"] == 0
+    assert paused["result"]["stop_reason"] == "SAFE_PAUSE"
+    assert paused["result"]["runtime"] == {"initialized": False}
+
+    def prepare_runtime(_, attempt, **kwargs):
+        # The pinned worker validates resume_runtime before model setup.
+        assert attempt.get("resume_runtime") is None
+        return {"python": "fixture", "torch": "pin"}
+
+    monkeypatch.setattr(modal_background, "prepare_runtime", prepare_runtime)
+    second = b.backend.resume()
+    b.execute(b.sdk.calls[second["modal_call_id"]])
+    b.backend.poll()
+    assert b.backend.fetch_results()["state"] == "COMPLETED"
+    assert len(b.backend.results()) == 6 and len(b.sdk.engine.model_configs) == 1
+
+
 def test_pause_after_initial_classification_can_resume_recovery(background, monkeypatch):
     b = background
     b.backend.prepare_rows(b.rows)
