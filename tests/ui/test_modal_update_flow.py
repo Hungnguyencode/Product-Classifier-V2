@@ -26,7 +26,7 @@ from tests.ui.test_modal_onboarding import _approved_scope
     ("stale_running", None), ("volume_receipt", None), ("local_stale", None),
     ("queue", "JOB_ACTIVE_OR_UNKNOWN"), ("partial", "JOB_ACTIVE_OR_UNKNOWN"),
     ("unknown_call", "JOB_ACTIVE_OR_UNKNOWN"), ("conflicting_receipt", "JOB_ACTIVE_OR_UNKNOWN"),
-    ("deploy_error", "DEPLOY_FAILED"), ("wrong_bundle", "WORKER_BUNDLE_MISMATCH"),
+    ("stuck_container", "JOB_ACTIVE_OR_UNKNOWN"), ("deploy_error", "DEPLOY_FAILED"), ("wrong_bundle", "WORKER_BUNDLE_MISMATCH"),
 ])
 def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path, monkeypatch, scenario, failure):
     config_dir = tmp_path / "config"
@@ -40,6 +40,9 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
     version = 7
     old_worker = LEGACY_WORKER_SHA256[1]
     idle_probe = 0
+    polls = 0
+    monkeypatch.setattr(mo, "UPDATE_CONTAINER_DRAIN_SECONDS", 0.2)
+    monkeypatch.setattr(mo, "UPDATE_CONTAINER_POLL_SECONDS", 0.01)
     deploys, submissions, checked_bundles = [], [], []
     key = "a" * 16 + "/a1"
     started = dict(key=key, state="RUNNING", input_sha256="b" * 64, call_id="fc-old", function_id="fu-old")
@@ -54,6 +57,10 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
 
     class Stub:
         async def AppList(self, req, *, timeout, retry):
+            nonlocal idle_probe, polls
+            polls += 1
+            if scenario != "stuck_container" and polls > 2:
+                idle_probe = 0  # The single-use probe container finishes shutting down.
             return api_pb2.AppListResponse(apps=[api_pb2.AppListResponse.AppListItem(
                 app_id="ap-company", state=api_pb2.APP_STATE_DEPLOYED, n_running_tasks=idle_probe)])
 
@@ -82,12 +89,12 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
         def get_current_stats(self):
             return SimpleNamespace(backlog=int(self.name == "run_background" and scenario == "queue"),
                                    num_running_inputs=0,
-                                   num_total_runners=idle_probe if self.name == "check_connection_scope" else 0)
+                                   num_total_runners=0)  # Provider runner count omits the terminating probe.
 
         def remote(self, scope, worker=None, expected_bundle=None):
             nonlocal idle_probe
             assert self.name == "check_connection_scope"
-            idle_probe = 1  # AppList still counts the idle probe after the response.
+            idle_probe = 1  # AppList still counts the probe container after the response.
             if expected_bundle is not None:
                 checked_bundles.append(expected_bundle)
                 if scenario == "wrong_bundle":

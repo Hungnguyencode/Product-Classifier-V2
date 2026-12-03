@@ -830,6 +830,10 @@ def _call_ended(client, call_id):
                 re.escape(BACKGROUND_INTERRUPTED) + r" \([A-Za-z_][A-Za-z0-9_]{0,63}\)", str(exc))))
 
 
+UPDATE_CONTAINER_DRAIN_SECONDS = 60.0
+UPDATE_CONTAINER_POLL_SECONDS = 3.0
+
+
 def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, functions=()):
     from modal._utils.async_utils import synchronize_api
     from modal_proto import api_pb2
@@ -837,24 +841,34 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
     async def list_apps(bound):
         return await bound._stub.AppList(api_pb2.AppListRequest(environment_name=environment), retry=None, timeout=10)
 
+    def snapshot():
+        found = [app for app in synchronize_api(list_apps)(client).apps if app.app_id == app_id]
+        if len(found) != 1 or found[0].state != api_pb2.APP_STATE_DEPLOYED:
+            raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard")
+        return found[0].n_running_tasks, [function.get_current_stats() for function in functions]
+
     try:
-        apps = [app for app in synchronize_api(list_apps)(client).apps if app.app_id == app_id]
         entries = {key: value for key, value in ledger.items() if isinstance(key, str) and
                    key.startswith(("submit:", "run:"))}
+        # Our own single-use CPU scope probe stays in AppList while it shuts down, and the provider's runner
+        # count does not include it. Queued work or running inputs block at once; a bare container count is
+        # given a bounded time to drain, and still blocks the update if it never does.
+        deadline = time.monotonic() + UPDATE_CONTAINER_DRAIN_SECONDS
+        while True:
+            tasks, stats = snapshot()
+            if any(s.backlog or s.num_running_inputs for s in stats):
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                                      detail="Modal reports queued work or running inputs.")
+            if not tasks:
+                break
+            if time.monotonic() >= deadline:
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                                      detail=f"Modal still reports {tasks} running container(s) with no queued work.")
+            time.sleep(UPDATE_CONTAINER_POLL_SECONDS)
+    except ConnectionError:
+        raise
     except Exception:
         raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
-    if len(apps) != 1 or apps[0].state != api_pb2.APP_STATE_DEPLOYED:
-        raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard")
-    try:
-        stats = [function.get_current_stats() for function in functions]
-    except Exception:
-        raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
-    # AppList counts containers, including the cold CPU scope probe that we just ran.
-    # Ignore idle containers only when accounted for by these exact deployment functions.
-    if (any(s.backlog or s.num_running_inputs for s in stats)
-            or apps[0].n_running_tasks > sum(s.num_total_runners for s in stats)):
-        raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
-                              detail="Modal reports queued work, running inputs or an unaccounted container.")
     keys = {key.split(":", 1)[1] for key in entries}
     latest = {}
     for key in sorted(keys):
