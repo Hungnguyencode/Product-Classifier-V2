@@ -128,13 +128,16 @@ def test_first_pass_marks_rewritable_sources_as_eligible_without_changing_the_fi
 def test_worker_fingerprint_change_must_be_released_deliberately():
     """Changing any worker-side file changes this value. When it does, deliberately publish the worker: append the
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
-    assert worker_compatibility_sha256() == "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c"
+    assert worker_compatibility_sha256() == "b7ed3f86a0035fab524c168b95d20d11856af1539c2afc334d9e8f1cdc532603"
 
 
-def test_job_bundle_fingerprint_matches_deployed_v6_worker():
-    """validate_attempt() inside the worker only accepts jobs prepared from its own pinned files, so editing a
-    WORKER_MODULES file or production_worker makes every job fail on the deployed worker. Put new worker logic in
-    files that are only part of the compatibility fingerprint (e.g. production_recovery), or publish deliberately."""
+def test_job_bundle_fingerprint_requires_updated_worker_for_new_jobs():
+    """A streaming transport changes both hashes. Older workers remain identifiable for history."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    assert worker_bundle_sha256() == LEGACY_WORKER_BUNDLE_SHA256[LEGACY_WORKER_SHA256[0]]
+    assert worker_bundle_sha256() == "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
+    v7 = "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c"
+    assert LEGACY_WORKER_BUNDLE_SHA256[v7] == "e7a4a04c8784d22a7222c43f8b3d74ce488d1e2999d9e972dfae5dcad045b80f"
+    assert set(LEGACY_WORKER_BUNDLE_SHA256) == set(LEGACY_WORKER_SHA256)
+    assert worker_bundle_sha256() not in LEGACY_WORKER_BUNDLE_SHA256.values()
+    assert verify_scope_and_worker(Probe(v7), "s" * 64, worker_compatibility_candidates()) == v7

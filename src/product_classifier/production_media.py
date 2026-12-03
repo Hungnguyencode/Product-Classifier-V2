@@ -4,6 +4,7 @@ import http.client
 import ipaddress
 import re
 import socket
+from contextlib import contextmanager
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 
@@ -96,6 +97,17 @@ class ApprovedMedia:
         self.byte_limit = byte_limit
 
     def fetch(self, url):
+        with self.open_response(url) as response:
+            data = response.read(self.byte_limit + 1)
+            if not data:
+                raise MediaResponseError("empty", "Media response is empty")
+            if len(data) > self.byte_limit:
+                raise MediaResponseError("too_large", "Media byte limit exceeded")
+            return data, response.getheader("Content-Type", "")
+
+    @contextmanager
+    def open_response(self, url):
+        """Keep one guarded HTTPS response open for either bounded reader."""
         previous_host = None
         for hop in range(4):
             if hop == 0:
@@ -132,12 +144,8 @@ class ApprovedMedia:
                     reason = {401: "access_denied", 403: "access_denied", 404: "not_found",
                               410: "not_found", 429: "rate_limited"}.get(response.status, "server_unavailable" if response.status in (500, 502, 503, 504) else "http_error")
                     raise MediaResponseError(reason, "Media server returned a non-success status")
-                data = response.read(self.byte_limit + 1)
-                if not data:
-                    raise MediaResponseError("empty", "Media response is empty")
-                if len(data) > self.byte_limit:
-                    raise MediaResponseError("too_large", "Media byte limit exceeded")
-                return data, response.getheader("Content-Type", "")
+                yield response
+                return
             finally:
                 connection.close()
         raise MediaResponseError("invalid_redirect", "Media redirect limit exceeded")

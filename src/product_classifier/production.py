@@ -99,14 +99,19 @@ def worker_compatibility_sha256():
 
 # Fingerprints of previously released workers that speak the current client protocol. The deployed worker
 # still verifies its own source against the value the client pins, so this only widens the pinned set.
-# 2e89ace6...: RC.15 package (commits 995dd1e/bcbdefc), deployed as Modal deployment v6.
-LEGACY_WORKER_SHA256 = ("2e89ace69f2b12fc33683d783e20196d52221cb2d38e56fe3e817c19e2daab1e",)
+# RC.15/v6 and RC.19/v7 share one frozen C05 bundle.
+LEGACY_WORKER_SHA256 = (
+    "2e89ace69f2b12fc33683d783e20196d52221cb2d38e56fe3e817c19e2daab1e",
+    "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c",
+)
 
 
 # The job bundle fingerprint (_worker_files) is checked again inside the deployed worker, which only accepts
 # jobs prepared from its own files. Fingerprint -> bundle fingerprint of each released worker.
 LEGACY_WORKER_BUNDLE_SHA256 = {
     "2e89ace69f2b12fc33683d783e20196d52221cb2d38e56fe3e817c19e2daab1e":
+        "e7a4a04c8784d22a7222c43f8b3d74ce488d1e2999d9e972dfae5dcad045b80f",
+    "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c":
         "e7a4a04c8784d22a7222c43f8b3d74ce488d1e2999d9e972dfae5dcad045b80f",
 }
 

@@ -60,12 +60,18 @@ def merge_recovered(initial, recovered, mapping, output):
     """Replace only verified original technical failures with successful V2 retries."""
     _backup(initial, output)
     with closing(sqlite3.connect(output)) as out, closing(sqlite3.connect(recovered)) as retry, out:
+        original_count = _metadata(out)["row_count"]
+        if (len(mapping) != _metadata(retry)["row_count"] or len(set(mapping)) != len(mapping)
+                or any(type(i) is not int or not 0 <= i < original_count for i in mapping)):
+            raise ValueError("Invalid Recovery source mapping")
         for index, label, data, media, helper, infer in retry.execute("SELECT * FROM results"):
             if not 0 <= index < len(mapping):
                 raise ValueError("Recovery row is outside the frozen selection")
-            if label is None:
-                continue
             original = mapping[index]
+            if label is None:
+                if "NO_VALID_INFERENCE" in json.loads(data)["errors"]:
+                    print(f"RECOVERY_INFERENCE row_index={original} code=NO_VALID_INFERENCE", flush=True)
+                continue
             payload = json.loads(data)
             payload["row_index"] = original
             previous = out.execute("SELECT payload FROM results WHERE row_index=?", (original,)).fetchone()
@@ -147,9 +153,13 @@ class Run:
             self.state["eligible"] = sorted((set(self.state["eligible"]) | set(available))
                                             & {r["row_index"] for r in records if needs_media_recovery(r)})
             sources = self.state.setdefault("recovery_sources", {})
+            large = self.state.setdefault("large_recovery_sources", {})
+            oversized = self.media.oversized.copy()
             for index in self.state["eligible"]:
                 if index in available:
                     sources[str(index)] = available[index]
+                if index in oversized:
+                    large[str(index)] = oversized[index]
         self.save()
         self.last_commit = time.monotonic()
         self.ledger.put(f"bg-progress:{self.key}", {
@@ -293,9 +303,10 @@ class Run:
             if (indices != sorted(set(indices)) or any(not 0 <= i < len(originals)
                     or not needs_media_recovery(originals[i]) for i in indices)):
                 raise ValueError("Invalid frozen Recovery selection")
-            # Highest-yield providers first, so a bounded Recovery budget is spent where most failures are.
+            # Target known oversized sources before less specific transport retries.
             weight = Counter(self.rows[i].get("provider", "") for i in indices)
-            order = sorted(indices, key=lambda i: (-weight[self.rows[i].get("provider", "")], i))
+            large = state.get("large_recovery_sources", {})
+            order = sorted(indices, key=lambda i: (not large.get(str(i)), -weight[self.rows[i].get("provider", "")], i))
             retry_rows = [self.rows[i] for i in order]
             retry_job = dict(job, row_count=len(order), max_rows=None,
                              input_sha256=sha256(json_bytes([job["input_sha256"], order])))
@@ -305,7 +316,9 @@ class Run:
                 self.jobs.commit()
             if not self.should_stop():
                 self.retry_media = RecoveryMedia(self.hosts,
-                    retry_sources=[self.state["recovery_sources"][str(i)] for i in order])
+                    retry_sources=[self.state["recovery_sources"][str(i)] for i in order],
+                    large_sources=[large.get(str(i), ()) for i in order],
+                    source_indices=order)
                 retry = self.process("retry", retry_job, retry_rows)
                 if state["retry"]["outcome"] == "COMPLETED":
                     final = self.work / "merged.sqlite3"
