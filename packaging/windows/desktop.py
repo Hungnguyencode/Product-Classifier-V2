@@ -289,6 +289,7 @@ def desktop(root, data_dir, open_browser):
         root.protocol("WM_DELETE_WINDOW", close)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
+        threading.Thread(target=app.restore_modal_session, daemon=True).start()
         try:
             port_path.write_text(str(port), encoding="ascii")
             logging.info("UI started on loopback port %d", port)

@@ -312,6 +312,8 @@ def connect(
 
         transport.check = check
         check()
+        released = expected_worker_sha256 if isinstance(expected_worker_sha256, (tuple, list)) else ()
+        transport.legacy_worker = bool(pinned_worker[0] and released and pinned_worker[0] != released[0])
         if getattr(sdk, "__name__", None) == "modal" and (expected_worker_sha256 is not None or reconcile_only):
             from .modal_backend import BACKGROUND_FUNCTION
 

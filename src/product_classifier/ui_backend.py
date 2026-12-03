@@ -765,9 +765,58 @@ class C05ProductionEngineAdapter:
                         raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
                 self._connection = (profile, transport, self._credential_digest(credentials))
             self._connection_error = None
+            self._remember_profile(profile.id)
             if previous:
                 close_client(previous[1].client)
         return self.connection_status()
+
+    def _remember_profile(self, profile_id):
+        """Remember only the last connected profile id (not a credential) so a restart can reconnect it."""
+        try:
+            path = Path(self.profiles.directory) / "last-profile.json"
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"profile_id": profile_id}), encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            pass
+
+    def restore_connection(self):
+        """Reconnect a valid saved profile after restart through the normal verified connection path."""
+        from .modal_connection import ConnectionError, is_profile_approved_for_ai
+        from .modal_onboarding import has_credentials_file
+
+        if self.profiles is None or self._connection is not None or self._setup_busy():
+            return None
+        try:
+            loaded = self.profiles.profiles()
+        except ConnectionError:
+            return None
+        now = datetime.now(timezone.utc)
+        valid = {pid: p for pid, p in loaded.items() if is_profile_approved_for_ai(p) and p.expires_at > now
+                 and has_credentials_file(self.profiles.directory, pid)}
+        order = []
+        active = self.find_active_or_unknown_job()
+        if active is not None and active[0] in self._backends:
+            try:
+                binding = self._backends[active[0]].status().get("modal_connection") or {}
+            except Exception:
+                binding = {}
+            order += [pid for pid, p in valid.items() if (binding.get("workspace"), binding.get("app"),
+                      binding.get("environment")) == (p.workspace, p.config.modal_app, p.config.modal_environment)]
+        try:
+            order.append(json.loads((Path(self.profiles.directory) / "last-profile.json").read_bytes())["profile_id"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if len(valid) == 1:
+            order += list(valid)
+        for pid in order:
+            if pid in valid:
+                try:
+                    self.change_connection("select", pid)
+                    return pid
+                except (ConnectionError, RuntimeError, PermissionError, OSError, ValueError) as exc:
+                    return getattr(exc, "code", None)
+        return None
 
     @staticmethod
     def _credential_digest(credentials):

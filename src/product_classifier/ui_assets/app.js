@@ -570,7 +570,11 @@
       });
       const data = await resp.json();
       if (!resp.ok) {
-        const msg = formatModalError(data.error);
+        let msg = formatModalError(data.error);
+        const wasConnected = state.modalConnection.state === "CONNECTED" && state.modalConnection.profile_id;
+        if (action === "select" && wasConnected && body?.profile_id && body.profile_id !== state.modalConnection.profile_id) {
+          msg = `Chưa chuyển sang ${body.profile_id}: ${msg} Ứng dụng vẫn đang kết nối với ${state.modalConnection.profile_id}.`;
+        }
         state.modalConnection.lastMessage = msg;
         if (errBox) {
           errBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
@@ -845,6 +849,11 @@
       if (!resp.ok) return showModalError(formatModalError(data.error));
       state.modalOnboarding.inspection = data;
       await loadModalConnection();
+      const mc = state.modalConnection;
+      if (mc.state === "CONNECTED" && mc.profile_id && mc.profile_id !== id && data.workspace_matches !== false
+          && data.infrastructure_ready === false && data.readiness_state !== "WORKER_VERSION_MISMATCH") {
+        showModalError(`Chưa chuyển sang ${id}: ${formatModalError("SETUP_REQUIRED")} Ứng dụng vẫn đang kết nối với ${mc.profile_id}.`);
+      }
     } catch (_) { showModalError("Không thể kiểm tra workspace."); }
     finally {
       state.modalOnboarding.inspecting = false;
@@ -2485,9 +2494,13 @@
     if (isConnected) {
       badge.className = "badge badge-per";
       badge.textContent = "Đã kết nối · Modal";
-      reasonEl.textContent = selectingOtherAccount
-        ? `Đang xem tài khoản ${preferredId}. Nhấn Chuyển sang tài khoản này để đổi kết nối.`
-        : "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel.";
+      const viewed = profiles.find((p) => p.profile_id === preferredId);
+      const viewedInsp = selectedInspection();
+      reasonEl.textContent = !selectingOtherAccount
+        ? "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel."
+        : (viewedInsp && viewedInsp.workspace_matches !== false && viewedInsp.infrastructure_ready === false
+          ? `Đang xem ${preferredId} (${viewed ? viewed.expected_workspace : ""}). Tài khoản này chưa có hạ tầng AI nên chưa chuyển được; ứng dụng vẫn đang kết nối với ${mc.profile_id}. Nhấn Thiết lập AI để cài đặt cho tài khoản đang xem.`
+          : `Đang xem ${preferredId}. Ứng dụng vẫn đang kết nối với ${mc.profile_id}; nhấn Chuyển sang tài khoản này để đổi kết nối.`);
       connectBtn.textContent = busy
         ? "Đang xử lý..."
         : (selectingOtherAccount ? "Chuyển sang tài khoản này" : "Đổi tài khoản");
@@ -2529,7 +2542,8 @@
     if (b) {
       bindingDl.innerHTML = `
         <dt>Nhà cung cấp</dt><dd><strong>Modal</strong></dd>
-        <dt>Hồ sơ đang chọn</dt><dd class="mono">${escapeHtml(mc.profile_id || "—")}</dd>
+        <dt>Tài khoản đang kết nối</dt><dd class="mono">${escapeHtml(mc.profile_id || "—")}</dd>
+        ${isConnected && preferredId && preferredId !== mc.profile_id ? `<dt>Tài khoản đang xem</dt><dd class="mono">${escapeHtml(preferredId)} · ${escapeHtml((profiles.find((p) => p.profile_id === preferredId) || {}).expected_workspace || "—")} (chưa kết nối)</dd>` : ""}
         <dt>Workspace xác minh</dt><dd><strong>${escapeHtml(b.workspace || "—")}</strong></dd>
         <dt>Môi trường</dt><dd class="mono">${escapeHtml(b.environment || "—")}</dd>
         <dt>Ứng dụng triển khai</dt><dd class="mono">${escapeHtml(b.app || "—")}${b.deployment_version != null ? ` (v${escapeHtml(b.deployment_version)})` : ""}</dd>
@@ -3094,4 +3108,21 @@
   loadAdminConfig();
   loadModalConnection();
   refreshJobs();
+
+  // Keep Modal jobs and the saved-profile auto-reconnect in sync without a manual reload.
+  const bootedAt = Date.now();
+  setInterval(() => {
+    if (document.hidden) return;
+    const mc = state.modalConnection;
+    if (mc.supported && mc.state !== "CONNECTED" && !mc.busy && !state.modalOnboarding.inspecting &&
+        Date.now() - bootedAt < 120000) loadModalConnection();
+    if (hasActiveOrUnknownEngineJob()) {
+      refreshJobs();
+      const viewed = state.viewedJob;
+      if (!state.pollTimer && viewed.mode === "v2_engine" && viewed.jobId &&
+          state.engineJobs.some((j) => j.job_id === viewed.jobId && ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state))) {
+        startPollingViewedJob();
+      }
+    }
+  }, 4000);
 })();

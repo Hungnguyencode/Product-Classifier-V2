@@ -48,6 +48,7 @@ from .io import (
 )
 from .input_selection import inspect_table, select_products, validate_selection
 from .modal_connection import ConnectionError as ModalConnectionError
+from .remote import RemoteError
 from .ui_backend import (
     AdminRemoteConfig,
     BackendFactoryFn,
@@ -935,17 +936,31 @@ class LocalUIApp:
             raise ValueError("Safe pause is supported for managed Modal jobs only.")
         job = self.get_engine_job(job_id)
         if job.status_snapshot.get("remote_background"):
-            self._classification_engine.pause(job.engine_job_id)
+            try:
+                self._classification_engine.pause(job.engine_job_id)
+            except RemoteError as exc:
+                if "no longer active" not in str(exc):
+                    raise
         self._set_engine_policy(job, job.auto_resume is not False, job.max_rows, paused=True)
         return job
 
-    def recover_modal_coordination(self):
+    def restore_modal_session(self):
+        """After a restart, reconnect the saved valid profile and resume reconciling existing attempts."""
+        if not self._is_managed_modal():
+            return
+        try:
+            self._classification_engine.restore_connection()
+            self.recover_modal_coordination()
+        except Exception:
+            pass  # The user can still connect manually; nothing is submitted or changed here.
+
+    def recover_modal_coordination(self, *, active_only=False):
         if not self._is_managed_modal():
             return
         for item in self.list_engine_jobs():
             job = self.get_engine_job(item["job_id"])
             if (item["state"] in ("STARTING", "RUNNING", "UNKNOWN")
-                    or item["state"] == "INTERRUPTED" and job.auto_resume and not job.pause_requested):
+                    or not active_only and item["state"] == "INTERRUPTED" and job.auto_resume and not job.pause_requested):
                 try:
                     self.monitor_engine_job(job.job_id)
                 except (PermissionError, RuntimeError):
@@ -1384,6 +1399,10 @@ def create_server(
                 return
 
             if path == "/api/engine/jobs":
+                try:
+                    app.recover_modal_coordination(active_only=True)  # Attach to attempts that ended while closed.
+                except Exception:
+                    pass
                 self._send_json(HTTPStatus.OK, {"jobs": app.list_engine_jobs()})
                 return
 
@@ -1855,6 +1874,7 @@ def main(argv: list[str] | None = None) -> None:
     server = create_server(app, host=args.host, port=args.port)
     mode_label = "C05 Production Ready + Demo" if c05_engine is not None else "Demo Mode (Admin C05 config required for real runs)"
     print(f"Product Classifier V2 Local UI [{mode_label}] running at http://{args.host}:{args.port}")
+    threading.Thread(target=app.restore_modal_session, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

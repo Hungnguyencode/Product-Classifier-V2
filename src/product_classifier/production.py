@@ -331,6 +331,11 @@ class ProductionBackend(KaggleBackend):
                     raise RemoteError("Last verified checkpoint is unavailable") from None
             else:
                 raise RemoteError("Resume requires a verified partial checkpoint")
+            if (job.get("modal_background") == 1 and parent["runtime"] == {"initialized": False}
+                    and getattr(self.transport, "legacy_worker", False)):
+                # The deployed worker predates the empty-checkpoint Resume fix, so it would reject this parent.
+                raise RemoteError("Phiên đã dừng trước khi model được nạp nên chưa có kết quả nào. "
+                                  "Worker hiện tại chưa tiếp tục được từ trạng thái này; hãy chạy lại phiên mới.")
             job["resume_from"] = parent
             if job.get("modal_background") == 1 and auto_resume is not None:
                 if type(auto_resume) is not bool:

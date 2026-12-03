@@ -57,6 +57,7 @@ class ModalTransport:
         self.check = check
         self.authorization_expires_at = None
         self.reconcile_only = False
+        self.legacy_worker = False
         self._bound_resources = None
 
     @property
