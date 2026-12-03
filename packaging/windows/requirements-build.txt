@@ -4,9 +4,12 @@ aiosignal==1.4.0
 altgraph==0.17.5
 anyio==4.16.0
 attrs==26.1.0
+bottle==0.13.5
 cbor2==6.3.0
 certifi==2026.11.20
+cffi==2.1.1
 click==8.5.1
+clr_loader==0.3.1
 et_xmlfile==2.0.0
 frozenlist==1.8.0
 grpclib==0.4.9
@@ -24,9 +27,13 @@ pefile==2023.2.7
 pillow==12.0.0
 propcache==0.5.4
 protobuf==7.36.2
+proxy_tools==0.1.0
+pycparser==3.12
 Pygments==2.21.0
 pyinstaller==6.16.0
 pyinstaller-hooks-contrib==2026.10
+pythonnet==3.2.1
+pywebview==6.2.1
 pywin32-ctypes==0.2.3
 rich==15.0.0
 setuptools==84.2.1

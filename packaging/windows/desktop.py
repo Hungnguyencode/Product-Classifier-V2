@@ -1,14 +1,23 @@
-"""Windows desktop host for the existing localhost UI."""
+"""Windows desktop host for the existing localhost UI.
+
+RC.25 Desktop Edition: the unchanged HTML/CSS/JS UI and loopback backend are shown in one native
+Edge WebView2 window (pywebview). Without WebView2 the pre-RC.25 launcher + default browser is used.
+"""
 
 import argparse
 import ctypes
+import gc
+import json
 import logging
 import os
+import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from ctypes import wintypes
+from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -31,6 +40,20 @@ from product_classifier.ui_backend import AdminRemoteConfig, build_managed_modal
 MUTEX = r"Local\ProductClassifierV2-Desktop-cfa521"
 PORTS = range(8595, 8616)
 TITLE = "Product Classifier V2"
+BUSY_STATES = ("STARTING", "RUNNING", "UNKNOWN")
+LOAD_TIMEOUT_SECONDS = 45
+PROFILE_WAIT_SECONDS = 15
+WEBVIEW2_CLIENTS = (
+    "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",  # Evergreen runtime
+    "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}",  # Beta
+    "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}",  # Dev
+    "{65C35B14-6C1D-4122-AC46-7148CC9D6497}",  # Canary
+)
+MB_OK, MB_YESNO = 0x0, 0x4
+MB_ICONERROR, MB_ICONWARNING, MB_ICONINFORMATION = 0x10, 0x30, 0x40
+MB_DEFBUTTON2, MB_TASKMODAL, MB_SETFOREGROUND = 0x100, 0x2000, 0x10000
+IDYES = 6
+SW_SHOW, SW_RESTORE = 5, 9
 
 
 def bind_local(app, preferred):
@@ -77,6 +100,16 @@ def run_self_check():
     assert modal_app_entry.image is not None
     assert Path(certifi.where()).is_file()
     assert openpyxl.__version__
+    # RC.25 Desktop Edition: pywebview + pythonnet + bundled WebView2 SDK assemblies (runtime itself is OS-provided).
+    import clr_loader
+    import webview
+
+    webview_lib = Path(webview.__file__).parent / "lib"
+    for name in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll",
+                 "WebBrowserInterop.x64.dll", "runtimes/win-x64/native/WebView2Loader.dll"):
+        assert (webview_lib / name).is_file(), name
+    assert (Path(webview.__file__).parent / "js").is_dir()
+    assert version("pywebview") == "6.2.1" and clr_loader
     if getattr(sys, "frozen", False):
         assert (Path(sys._MEIPASS) / "app.ico").is_file()
     return 0
@@ -98,7 +131,12 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
     root._cred_dialog = win
     win.title("Chứng thực tài khoản Modal cục bộ (Bảo mật)")
     win.resizable(False, False)
-    win.transient(root)
+    if root.winfo_viewable():
+        win.transient(root)
+    else:
+        # Desktop Edition: the Tk root is a hidden dialog host; a transient of a withdrawn
+        # master stays withdrawn, so keep the dialog visible above the WebView2 window instead.
+        win.attributes("-topmost", True)
     win.lift()
     win.focus_force()
 
@@ -240,26 +278,426 @@ def open_native_credential_dialog(root, config_dir: Path, engine, defaults: dict
         threading.Thread(target=_worker, daemon=True).start()
 
     save_btn.configure(command=on_save)
+    if not root.winfo_viewable():
+        # Desktop Edition: no visible Tk master to sit on, so centre the dialog on the screen.
+        win.update_idletasks()
+        x = max(0, (win.winfo_screenwidth() - win.winfo_reqwidth()) // 2)
+        y = max(0, (win.winfo_screenheight() - win.winfo_reqheight()) // 3)
+        win.geometry(f"+{x}+{y}")
 
 
-def desktop(root, data_dir, open_browser):
+@dataclass
+class Backend:
+    """The single local backend (engine + LocalUIApp + loopback HTTP server) shared by both front ends."""
+
+    data_dir: Path
+    config_dir: Path
+    engine: object
+    app: LocalUIApp
+    server: object = None
+    thread: threading.Thread | None = None
+    url: str = ""
+
+
+def build_backend(data_dir: Path) -> Backend:
     config_dir = data_dir / "config"
     config_dir.mkdir(parents=True, exist_ok=True)
     work = data_dir / "jobs"
     engine = build_managed_modal_engine(work, config_dir)
+    app = LocalUIApp(work, admin_config=AdminRemoteConfig(provider="modal", auto_resume=False),
+                     classification_engine=engine)
+    return Backend(data_dir=data_dir, config_dir=config_dir, engine=engine, app=app)
+
+
+def start_backend(backend: Backend) -> Backend:
+    """Bind the loopback UI (sticky port), serve it, and reconnect a saved Modal session in the background."""
+    port_path = backend.data_dir / "port.txt"
+    try:
+        preferred = int(port_path.read_text(encoding="ascii").strip())
+    except (ValueError, OSError):
+        preferred = PORTS.start
+    server = bind_local(backend.app, preferred)
+    port = server.server_address[1]
+    backend.server = server
+    backend.url = f"http://127.0.0.1:{port}"
+    backend.thread = threading.Thread(target=server.serve_forever, daemon=True, name="pcv2-http")
+    backend.thread.start()
+    threading.Thread(target=backend.app.restore_modal_session, daemon=True, name="pcv2-restore").start()
+    try:
+        port_path.write_text(str(port), encoding="ascii")
+    except OSError:
+        pass  # A sticky port only keeps the WebView origin (theme storage) stable; not required.
+    logging.info("UI started on loopback port %d", port)
+    return backend
+
+
+def stop_backend(backend: Backend) -> None:
+    server, backend.server = backend.server, None
+    if server is None:
+        return
+    server.shutdown()
+    server.server_close()
+    if backend.thread is not None:
+        backend.thread.join(timeout=5)
+    logging.info("UI stopped; remote attempts, if any, were not cancelled")
+
+
+def demo_running(app) -> bool:
+    return any(job["state"] == "RUNNING" for job in app.list_demo_jobs())
+
+
+def busy_cloud_jobs(app) -> int:
+    """Count Cloud (Modal) sessions that may still be running remotely; closing the app never cancels them."""
+    try:
+        jobs = app.list_engine_jobs()
+    except Exception:
+        return 0
+    return sum(1 for job in jobs if job.get("state") in BUSY_STATES)
+
+
+def message_box(text: str, flags: int, owner=None) -> int:
+    """Native Win32 message box: safe on any thread (pumps its own loop), no Tk or WinForms required."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+    user32.MessageBoxW.restype = ctypes.c_int
+    if owner is None:
+        flags |= MB_TASKMODAL
+    return user32.MessageBoxW(owner, text, TITLE, flags | MB_SETFOREGROUND)
+
+
+def focus_existing_window() -> bool:
+    """Bring the running instance's main window (Desktop window or fallback launcher) to the foreground."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowW.restype = wintypes.HWND
+    hwnd = user32.FindWindowW(None, TITLE)
+    if not hwnd:
+        return False
+    user32.ShowWindow(hwnd, SW_RESTORE if user32.IsIconic(hwnd) else SW_SHOW)
+    user32.SetForegroundWindow(hwnd)
+    return True
+
+
+def webview2_runtime_version() -> str | None:
+    """Installed Microsoft Edge WebView2 Runtime version (stable/beta/dev/canary), or None."""
+    import winreg
+
+    for client in WEBVIEW2_CLIENTS:
+        for hive, base in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients"),
+                           (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\EdgeUpdate\Clients"),
+                           (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\EdgeUpdate\Clients")):
+            try:
+                with winreg.OpenKey(hive, rf"{base}\{client}") as key:
+                    version = str(winreg.QueryValueEx(key, "pv")[0])
+            except OSError:
+                continue
+            if version and version != "0.0.0.0":
+                return version
+    return None
+
+
+def wait_for_webview_profile(storage: Path, timeout: float = PROFILE_WAIT_SECONDS) -> bool:
+    """Wait until WebView2 processes of a just-closed instance release the profile lock (fast close/reopen).
+
+    Chromium holds ``EBWebView/lockfile`` open exclusively while its browser process lives; starting a new
+    WebView2 on the same profile before that fails with 0x800700AA. Returns False if still locked.
+    """
+    lock = storage / "EBWebView" / "lockfile"
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with open(lock, "ab"):
+                return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if time.monotonic() > deadline:
+                logging.warning("WebView2 profile still locked after %.0f s", timeout)
+                return False
+            time.sleep(0.25)
+
+
+class WebViewUnavailable(RuntimeError):
+    """The Desktop window cannot be shown here; the caller falls back to the browser launcher."""
+
+
+class DialogHost:
+    """Hidden Tk root on its own thread, hosting the native Modal credential dialog next to WebView2."""
+
+    def __init__(self, icon: Path | None = None):
+        self._icon = icon
+        self._queue: queue.Queue = queue.Queue()
+        self._ready = threading.Event()
+        self.root = None
+        self._thread = threading.Thread(target=self._run, daemon=True, name="pcv2-dialogs")
+
+    def start(self) -> "DialogHost":
+        self._thread.start()
+        self._ready.wait(10)
+        return self
+
+    def _run(self) -> None:
+        try:
+            root = tk.Tk()
+            root.withdraw()
+            root.title("Product Classifier V2 dialogs")  # Distinct from TITLE: single-instance focus finds the main window.
+            if self._icon is not None and self._icon.is_file():
+                root.iconbitmap(default=str(self._icon))
+            self.root = root
+        except Exception as exc:
+            logging.error("Native dialog host unavailable (%s)", type(exc).__name__)
+            return
+        finally:
+            self._ready.set()
+
+        def pump():
+            while True:
+                try:
+                    task = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if task is None:
+                    root.quit()
+                    return
+                try:
+                    task(root)
+                except Exception as exc:  # Never log dialog contents (may hold tokens).
+                    logging.error("Native dialog failed (%s)", type(exc).__name__)
+            root.after(100, pump)
+
+        root.after(100, pump)
+        try:
+            root.mainloop()
+        finally:
+            # Tcl objects must die on the thread that created them, or the interpreter aborts the process
+            # ("Tcl_AsyncDelete: async handler deleted by the wrong thread"): drop every reference here.
+            self.root = None
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            del root, pump
+            gc.collect()
+
+    def submit(self, task) -> bool:
+        if self.root is None or not self._thread.is_alive():
+            return False
+        self._queue.put(task)
+        return True
+
+    def stop(self) -> None:
+        if self._thread.is_alive():
+            self._queue.put(None)
+            self._thread.join(timeout=5)
+
+
+SMOKE_JS = r"""
+(async () => {
+  const out = {title: document.title, href: location.href,
+               has_dashboard: !!document.getElementById("view-dashboard"),
+               has_file_input: !!document.getElementById("fileInput"),
+               styles_loaded: Array.from(document.styleSheets).some(s => { try { return s.cssRules.length > 50; } catch (_) { return false; } })};
+  try { localStorage.setItem("pcv2_smoke", "1"); out.local_storage = localStorage.getItem("pcv2_smoke") === "1"; localStorage.removeItem("pcv2_smoke"); }
+  catch (_) { out.local_storage = false; }
+  const csv = "﻿provider;title;product_type;size;thumbnail;designs\n" +
+              "Synthetic;Smoke Row A;Poster;A4;;https://images.example.invalid/a.png\n" +
+              "Synthetic;Smoke Row B;Mug;11oz;;https://images.example.invalid/b.png\n";
+  const b64 = btoa(unescape(encodeURIComponent(csv)));
+  const post = (path, body) => fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const up = await (await post("/api/validate", {filename: "desktop_smoke.csv", content_b64: b64})).json();
+  out.upload_rows = up.row_count; out.upload_job = !!up.job_id;
+  if (up.job_id) {
+    await post("/api/start-demo", {job_id: up.job_id});
+    let job = null;
+    for (let i = 0; i < 100; i++) {
+      const jobs = (await (await fetch("/api/demo/jobs")).json()).jobs || [];
+      job = jobs.find(j => j.job_id === up.job_id);
+      if (job && job.state === "COMPLETED" && job.export_ready) break;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    out.demo_state = job && job.state;
+    const keys = Object.keys((job && job.export_files) || {});
+    out.export_keys = keys;
+    if (keys.length) {
+      const resp = await fetch(`/api/export/demo/${encodeURIComponent(up.job_id)}/${encodeURIComponent(keys[0])}`);
+      out.download_status = resp.status;
+      out.download_disposition = resp.headers.get("Content-Disposition");
+      out.download_bytes = (await resp.arrayBuffer()).byteLength;
+    }
+  }
+  return out;
+})()
+"""
+
+
+def run_webview(backend: Backend, *, smoke_path: Path | None = None) -> None:
+    """Show the existing HTML/CSS/JS UI in one native Edge WebView2 window until the user closes it.
+
+    Raises WebViewUnavailable (before or instead of a usable window) so the caller can fall back to the
+    browser launcher on the same backend. Never cancels remote work on close.
+    """
+    runtime_version = webview2_runtime_version()
+    if runtime_version is None:
+        raise WebViewUnavailable("Microsoft Edge WebView2 Runtime not installed")
+    try:
+        import webview
+        from webview.guilib import initialize
+        from webview.menu import Menu, MenuAction, MenuSeparator
+
+        if initialize("edgechromium").renderer != "edgechromium":
+            raise WebViewUnavailable("WebView2 renderer not selected")
+    except WebViewUnavailable:
+        raise
+    except Exception as exc:  # pythonnet/.NET Framework missing or broken.
+        raise WebViewUnavailable(f"pywebview unavailable ({type(exc).__name__})") from exc
+    logging.info("Desktop window: Edge WebView2 Runtime %s", runtime_version)
+
+    webview.settings["ALLOW_DOWNLOADS"] = True  # Native "Save as" dialog for every export download.
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True  # Modal sign-in pages open in the default browser.
+    icon = Path(sys._MEIPASS) / "app.ico" if getattr(sys, "frozen", False) else None
+    dialogs = DialogHost(icon).start()
+    if dialogs.root is not None:
+        backend.engine.set_native_credential_opener(lambda meta: dialogs.submit(
+            lambda root, m=dict(meta): open_native_credential_dialog(root, backend.config_dir, backend.engine, m)))
+    else:
+        backend.engine.set_native_credential_opener(None)
+
+    loaded = threading.Event()
+    outcome = {"fallback": None}
+    window_ref = {}
+
+    def owner_hwnd():
+        try:
+            return wintypes.HWND(int(window_ref["window"].native.Handle.ToInt64()))
+        except Exception:
+            return None
+
+    def open_credentials():
+        if not dialogs.submit(lambda root: open_native_credential_dialog(root, backend.config_dir, backend.engine)):
+            message_box("Không mở được hộp thoại chứng thực cục bộ. Xem desktop.log.", MB_OK | MB_ICONERROR,
+                        owner_hwnd())
+
+    def open_data_folder():
+        os.startfile(str(backend.data_dir))
+
+    def open_in_browser():
+        webbrowser.open(backend.url)
+
+    def reload_ui():
+        window_ref["window"].load_url(backend.url)
+
+    def exit_app():
+        window_ref["window"].destroy()  # Goes through the same close guard as the title-bar X.
+
+    menu = [Menu("Ứng dụng", [
+        MenuAction("Chứng thực Modal (cục bộ)...", open_credentials),
+        MenuAction("Mở thư mục dữ liệu", open_data_folder),
+        MenuSeparator(),
+        MenuAction("Tải lại giao diện", reload_ui),
+        MenuAction("Mở giao diện trong trình duyệt", open_in_browser),
+        MenuSeparator(),
+        MenuAction("Thoát ứng dụng", exit_app),
+    ])]
+
+    def on_closing():
+        if outcome["fallback"] or smoke_path is not None:
+            return True
+        owner = owner_hwnd()
+        if demo_running(backend.app):
+            message_box("Phiên Demo đang chạy. Chờ phiên Demo hoàn tất rồi thoát ứng dụng.",
+                        MB_OK | MB_ICONINFORMATION, owner)
+            return False
+        busy = busy_cloud_jobs(backend.app)
+        if busy:
+            answer = message_box(
+                f"Có {busy} phiên Cloud đang chạy hoặc chưa xác định trạng thái trên Modal.\n\n"
+                "Thoát ứng dụng KHÔNG hủy phiên: Modal tiếp tục xử lý (và tiếp tục tính phí) đến khi xong "
+                "hoặc được Tạm dừng. Mở lại ứng dụng để tự kết nối lại, theo dõi và tải kết quả.\n\n"
+                "Vẫn thoát ứng dụng?",
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, owner)
+            if answer != IDYES:
+                return False
+        return True
+
+    def on_loaded():
+        loaded.set()
+
+    init_failed = threading.Event()
+
+    class _InitFailure(logging.Handler):
+        # pywebview only logs a failed CoreWebView2 initialisation and leaves a blank window: fall back at once.
+        def emit(self, record):
+            if "WebView2 initialization failed" in record.getMessage():
+                init_failed.set()
+
+    failure_hook = _InitFailure(level=logging.ERROR)
+    logging.getLogger("pywebview").addHandler(failure_hook)
+
+    def watchdog():
+        deadline = time.monotonic() + LOAD_TIMEOUT_SECONDS
+        while not loaded.wait(0.25):
+            if init_failed.is_set() or time.monotonic() > deadline:
+                outcome["fallback"] = ("WebView2 initialization failed" if init_failed.is_set()
+                                       else "WebView2 did not load the UI in time")
+                logging.warning("Desktop window unusable: %s", outcome["fallback"])
+                window_ref["window"].destroy()
+                return
+
+    def smoke():
+        if not loaded.wait(LOAD_TIMEOUT_SECONDS):
+            return  # Watchdog records the failure.
+        report = {"renderer": "edgechromium", "webview2_runtime": runtime_version}
+        try:
+            time.sleep(1.0)  # Let app.js finish its first render.
+            done, result = threading.Event(), {}
+            window_ref["window"].evaluate_js(SMOKE_JS, lambda value: (result.update(value or {}), done.set()))
+            report["completed"] = done.wait(60)
+            report.update(result)
+            report["window_title"] = window_ref["window"].title
+        except Exception as exc:
+            report["error"] = type(exc).__name__
+        smoke_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        window_ref["window"].destroy()
+
+    window = webview.create_window(
+        TITLE, backend.url, width=1366, height=860, min_size=(1024, 640), resizable=True,
+        text_select=True, zoomable=True, background_color="#0B1117", menu=menu,
+    )
+    window_ref["window"] = window
+    window.events.closing += on_closing
+    window.events.loaded += on_loaded
+    window.events.shown += lambda: threading.Thread(target=watchdog, daemon=True, name="pcv2-watchdog").start()
+    if smoke_path is not None:
+        window.events.shown += lambda: threading.Thread(target=smoke, daemon=True, name="pcv2-smoke").start()
+    storage = backend.data_dir / "webview2"
+    storage.mkdir(parents=True, exist_ok=True)
+    wait_for_webview_profile(storage)
+    try:
+        # Persistent profile under the data dir: keeps theme (localStorage) and WebView2 cache out of the install dir.
+        webview.start(gui="edgechromium", private_mode=False, storage_path=str(storage), debug=False)
+    except Exception as exc:
+        if loaded.is_set() and not outcome["fallback"]:
+            raise
+        raise WebViewUnavailable(f"WebView2 window failed ({type(exc).__name__})") from exc
+    finally:
+        logging.getLogger("pywebview").removeHandler(failure_hook)
+        dialogs.stop()
+        backend.engine.set_native_credential_opener(None)
+    if outcome["fallback"]:
+        raise WebViewUnavailable(outcome["fallback"])
+    logging.info("Desktop window closed")
+
+
+def desktop(root, data_dir, open_browser, backend: Backend | None = None):
+    """Fallback launcher (pre-RC.25 behaviour): small Tk window that opens the UI in the default browser."""
+    owns_backend = backend is None
+    if owns_backend:
+        backend = start_backend(build_backend(data_dir))
+    config_dir, engine, app, url = backend.config_dir, backend.engine, backend.app, backend.url
     engine.set_native_credential_opener(
         lambda meta: root.after(0, lambda m=meta: open_native_credential_dialog(root, config_dir, engine, m))
     )
-    app = LocalUIApp(work, admin_config=AdminRemoteConfig(provider="modal", auto_resume=False),
-                     classification_engine=engine)
-    port_path = data_dir / "port.txt"
     try:
-        preferred = int(port_path.read_text(encoding="ascii").strip())
-    except (ValueError, FileNotFoundError):
-        preferred = PORTS.start
-    with bind_local(app, preferred) as server:
-        port = server.server_address[1]
-        url = f"http://127.0.0.1:{port}"
         root.title(TITLE)
         root.resizable(False, False)
         if getattr(sys, "frozen", False):
@@ -279,35 +717,45 @@ def desktop(root, data_dir, open_browser):
         ttk.Button(frame, text="Thư mục dữ liệu", command=lambda: os.startfile(str(data_dir))).pack(side="left", padx=(0, 10))
 
         def close():
-            if any(job["state"] == "RUNNING" for job in app.list_demo_jobs()):
+            if demo_running(app):
                 messagebox.showinfo(TITLE, "Chờ phiên Demo hoàn tất rồi thoát ứng dụng.", parent=root)
                 return
-            logging.info("UI stopped; remote attempts, if any, were not cancelled")
             root.quit()
 
         ttk.Button(frame, text="Thoát ứng dụng", command=close).pack(side="left")
         root.protocol("WM_DELETE_WINDOW", close)
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
-        threading.Thread(target=app.restore_modal_session, daemon=True).start()
-        try:
-            port_path.write_text(str(port), encoding="ascii")
-            logging.info("UI started on loopback port %d", port)
-            root.deiconify()
-            if open_browser:
-                root.after(0, lambda: webbrowser.open(url))
-            root.mainloop()
-        finally:
-            server.shutdown()
-            worker.join(timeout=5)
+        root.deiconify()
+        if open_browser:
+            root.after(0, lambda: webbrowser.open(url))
+        root.mainloop()
+    finally:
+        engine.set_native_credential_opener(None)
+        if owns_backend:
+            stop_backend(backend)
 
 
-def main():
+def run_browser_launcher(backend: Backend, open_browser: bool) -> None:
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        desktop(root, backend.data_dir, open_browser, backend=backend)
+    finally:
+        root.destroy()
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--no-browser", action="store_true", help="Start the desktop host without opening a browser")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="Fallback launcher only: do not open the browser automatically; no startup dialogs")
+    parser.add_argument("--browser", action="store_true",
+                        help="Use the pre-RC.25 launcher + default browser instead of the Desktop window")
     parser.add_argument("--data-dir", type=Path, default=None, help="Override writable runtime data directory")
     parser.add_argument("--self-check", action="store_true", help="Run offline frozen bundle integrity check and exit")
-    args = parser.parse_args()
+    parser.add_argument("--smoke-test", type=Path, default=None, metavar="REPORT_JSON",
+                        help="QA: open the Desktop window, exercise the UI on synthetic Demo data, write a report, exit")
+    args = parser.parse_args(argv)
+    if args.smoke_test is not None and args.data_dir is None:
+        parser.error("--smoke-test requires --data-dir (never runs against the real data directory)")
     if args.self_check:
         try:
             return run_self_check()
@@ -319,33 +767,49 @@ def main():
     kernel.CreateMutexW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     ctypes.set_last_error(0)
-    guard = kernel.CreateMutexW(None, False, MUTEX)
+    # QA smoke runs use their own data dir and lock so they never touch or block a real instance.
+    guard = kernel.CreateMutexW(None, False, MUTEX if args.smoke_test is None else MUTEX + "-smoke")
     duplicate = ctypes.get_last_error() == 183
-    root = None
+    quiet = args.no_browser or args.smoke_test is not None
     try:
-        root = tk.Tk()
-        root.withdraw()
         if not guard:
             raise OSError("Application lock unavailable")
         if duplicate:
-            if not args.no_browser:
-                messagebox.showinfo(TITLE, "Ứng dụng đang chạy. Dùng cửa sổ Product Classifier V2 hiện có.")
+            if args.smoke_test is None and not focus_existing_window() and not quiet:
+                message_box("Ứng dụng đang chạy. Dùng cửa sổ Product Classifier V2 hiện có.", MB_OK | MB_ICONINFORMATION)
             return 2
         data = args.data_dir if args.data_dir is not None else Path(os.environ["LOCALAPPDATA"]) / "ProductClassifierV2"
         data.mkdir(parents=True, exist_ok=True)
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                             handlers=[RotatingFileHandler(data / "desktop.log", maxBytes=256_000,
                                                           backupCount=2, encoding="utf-8")])
-        desktop(root, data, not args.no_browser)
-        return 0
+        backend = start_backend(build_backend(data))
+        try:
+            if not args.browser:
+                try:
+                    run_webview(backend, smoke_path=args.smoke_test)
+                    return 0
+                except WebViewUnavailable as exc:
+                    logging.warning("Desktop window unavailable (%s); using browser launcher", exc)
+                    if args.smoke_test is not None:
+                        args.smoke_test.write_text(json.dumps({"fallback": str(exc)}), encoding="utf-8")
+                        return 3
+                    if not args.no_browser:
+                        message_box(
+                            "Không mở được cửa sổ Desktop (cần Microsoft Edge WebView2 Runtime).\n"
+                            "Ứng dụng sẽ mở giao diện trong trình duyệt mặc định như các bản trước.",
+                            MB_OK | MB_ICONWARNING)
+            run_browser_launcher(backend, open_browser=not args.no_browser)
+            return 0
+        finally:
+            stop_backend(backend)
     except Exception as exc:
         logging.error("Desktop startup or shutdown failed (%s)", type(exc).__name__)
-        if root is not None and not args.no_browser:
-            messagebox.showerror(TITLE, "Không thể chạy ứng dụng. Xem desktop.log trong %LOCALAPPDATA%\\ProductClassifierV2.")
+        if not quiet:
+            message_box("Không thể chạy ứng dụng. Xem desktop.log trong %LOCALAPPDATA%\\ProductClassifierV2.",
+                        MB_OK | MB_ICONERROR)
         return 1
     finally:
-        if root is not None:
-            root.destroy()
         if guard:
             kernel.CloseHandle(guard)
 

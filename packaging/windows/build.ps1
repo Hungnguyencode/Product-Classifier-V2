@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory)][string]$Python,
     [Parameter(Mandatory)][string]$MakeNsis,
-    [string]$Version = '0.4.0-rc.1'
+    [string]$Version = '0.4.0-rc.1',
+    # RC.25: also open the frozen Desktop window once on synthetic Demo data (needs an interactive desktop).
+    [switch]$DesktopSmoke
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$') { throw 'Expected x.y.z or x.y.z-rc.n' }
@@ -54,7 +56,9 @@ try {
         --icon $icon --version-file $resource --add-data "${icon}:." --collect-data product_classifier `
         --collect-data certifi --collect-data modal --collect-submodules modal --collect-submodules modal_proto `
         --collect-submodules aiohttp --copy-metadata modal --hidden-import modal `
-        --hidden-import aiohttp.web @dataArgs "$PSScriptRoot/desktop.py"
+        --hidden-import aiohttp.web --hidden-import webview.platforms.winforms `
+        --hidden-import webview.platforms.edgechromium --hidden-import clr --copy-metadata pywebview `
+        --copy-metadata pythonnet @dataArgs "$PSScriptRoot/desktop.py"
     if ($LASTEXITCODE) { throw 'PyInstaller failed' }
 } finally {
     $env:PYTHONPATH = $prevPyPath
@@ -70,6 +74,10 @@ foreach ($asset in @('index.html', 'styles.css', 'app.js')) {
 if (!(Test-Path -LiteralPath "$payload/_internal/modal/builder/base-images.json")) {
     throw 'Missing bundled Modal SDK data file: modal/builder/base-images.json'
 }
+foreach ($lib in @('Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll',
+                   'runtimes/win-x64/native/WebView2Loader.dll')) {
+    if (!(Test-Path -LiteralPath "$payload/_internal/webview/lib/$lib")) { throw "Missing bundled WebView2 SDK file: $lib" }
+}
 $forbidden = Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
     $isPublicCa = $_.FullName -like "*\_internal\certifi\cacert.pem"
     !$isPublicCa -and (
@@ -78,8 +86,22 @@ $forbidden = Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
     )
 }
 if ($forbidden) { throw "Forbidden private/runtime artifact found in payload: $($forbidden[0].FullName)" }
-& "$payload/ProductClassifierV2.exe" --self-check
-if ($LASTEXITCODE) { throw 'Frozen executable self-check failed' }
+# The payload is a GUI-subsystem exe: PowerShell's `&` would not wait for it, so wait explicitly for the exit code.
+$check = Start-Process -FilePath "$payload/ProductClassifierV2.exe" -ArgumentList '--self-check' -Wait -PassThru
+if ($check.ExitCode) { throw "Frozen executable self-check failed ($($check.ExitCode))" }
+if ($DesktopSmoke) {
+    $smokeDir = Join-Path $stage 'desktop-smoke'
+    Remove-Item -LiteralPath $smokeDir -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $smokeDir | Out-Null
+    $report = Join-Path $smokeDir 'report.json'
+    $smoke = Start-Process -FilePath "$payload/ProductClassifierV2.exe" -Wait -PassThru `
+        -ArgumentList @('--data-dir', "`"$smokeDir/data`"", '--smoke-test', "`"$report`"")
+    $result = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($smoke.ExitCode -or $result.renderer -ne 'edgechromium' -or !$result.has_dashboard -or !$result.styles_loaded -or
+        $result.upload_rows -ne 2 -or $result.demo_state -ne 'COMPLETED' -or $result.download_status -ne 200) {
+        throw "Frozen Desktop smoke test failed: $(Get-Content -LiteralPath $report -Raw)"
+    }
+}
 
 $setup = "$out/ProductClassifierV2-$Version-x64-Setup.exe"
 & $MakeNsis /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DWINDOWS_VERSION=$numeric" `
