@@ -1,0 +1,195 @@
+{
+  "task": "RC.25 Desktop Edition",
+  "date": "2026-12-04",
+  "branch": "claude/rc25-desktop-edition",
+  "base_commit": "16d052e",
+  "built_commit": "236f2596a6673a33953da2283249618754efd110",
+  "environment": {
+    "os": "Windows 11 x64",
+    "webview2_runtime": "158.0.4370.45",
+    "python": "3.12.6",
+    "pywebview": "6.2.1"
+  },
+  "data": "synthetic only (images.example.invalid); no Modal, no network, no GPU",
+  "pytest": {
+    "command": "runtime/r25-test-env/Scripts/python.exe -m pytest -q tests",
+    "commit": "236f259",
+    "runs": [
+      {
+        "passed": 395,
+        "failed": 2,
+        "note": "failure names not captured"
+      },
+      {
+        "passed": 396,
+        "failed": 1,
+        "failed_tests": [
+          "tests/ui/test_local_ui.py::test_local_ui_demo_mode_and_server_protections (WinError 10053, oversized-upload 413 path)"
+        ]
+      },
+      {
+        "passed": 397,
+        "failed": 0
+      },
+      {
+        "passed": 397,
+        "failed": 0
+      }
+    ],
+    "isolated": "tests/ui/test_local_ui.py x3: 11 passed each",
+    "skipped": 0
+  },
+  "e2e_harness_source": {
+    "import_csv": {
+      "file_dialog_completed": true,
+      "draft_shown_in_ui": true
+    },
+    "import_xlsx": {
+      "file_dialog_completed": true,
+      "draft_shown_in_ui": true
+    },
+    "export_lookups": [
+      "combined_xlsx: ok",
+      "combined_xlsx: ok",
+      "combined_xlsx: ok"
+    ],
+    "download_trace": [
+      "start http://127.0.0.1:8595/api/export/demo/<job>/combined_xlsx",
+      "state Completed reason None bytes 5650"
+    ],
+    "download_xlsx": {
+      "save_dialog_completed": true,
+      "saved": true,
+      "identical_to_backend_export": true
+    },
+    "download_refetch_status": 200,
+    "export_responses": [
+      "200 combined_xlsx"
+    ],
+    "external_link": {
+      "opened_in_default_browser": true,
+      "window_stayed_on_ui": true
+    },
+    "credential_dialog": {
+      "api_status_ok": true,
+      "dialog_visible": true,
+      "dialog_topmost": true
+    },
+    "close_guard": {
+      "prompted": true,
+      "window_still_open": true
+    },
+    "passed": true
+  },
+  "frozen_build_smoke": {
+    "renderer": "edgechromium",
+    "webview2_runtime": "158.0.4370.45",
+    "completed": true,
+    "title": "Phân loại Sản phẩm V2 — Ứng dụng Nội bộ",
+    "has_dashboard": true,
+    "has_file_input": true,
+    "styles_loaded": true,
+    "local_storage": true,
+    "upload_rows": 2,
+    "upload_job": true,
+    "demo_state": "COMPLETED",
+    "export_keys": [
+      "personalized_csv",
+      "fixed_csv",
+      "failed_csv",
+      "combined_csv",
+      "combined_xlsx"
+    ],
+    "download_status": 200,
+    "download_disposition": "attachment; filename=\"Personalized.csv\"",
+    "download_bytes": 136,
+    "window_title": "Product Classifier V2"
+  },
+  "portable_extracted_smoke": {
+    "renderer": "edgechromium",
+    "webview2_runtime": "158.0.4370.45",
+    "completed": true,
+    "title": "Phân loại Sản phẩm V2 — Ứng dụng Nội bộ",
+    "has_dashboard": true,
+    "has_file_input": true,
+    "styles_loaded": true,
+    "local_storage": true,
+    "upload_rows": 2,
+    "upload_job": true,
+    "demo_state": "COMPLETED",
+    "export_keys": [
+      "personalized_csv",
+      "fixed_csv",
+      "failed_csv",
+      "combined_csv",
+      "combined_xlsx"
+    ],
+    "download_status": 200,
+    "download_disposition": "attachment; filename=\"Personalized.csv\"",
+    "download_bytes": 136,
+    "window_title": "Product Classifier V2"
+  },
+  "frozen_lifecycle": {
+    "maximize": true,
+    "minimize": true,
+    "second_instance_exit": 2,
+    "second_instance_seconds": 1.7,
+    "restored_by_second_instance": true,
+    "foreground_is_main": true,
+    "resized_to": [
+      1100,
+      700
+    ],
+    "close_exit_code": 0,
+    "close_seconds": 1.5,
+    "reopen_loaded": true,
+    "reopen_close_exit_code": 0,
+    "fallback_logged": true,
+    "fallback_window_class": "TkTopLevel",
+    "fallback_close_exit_code": 0,
+    "browser_flag_window_class": "TkTopLevel",
+    "browser_flag_close_exit_code": 0,
+    "log_tail": [
+      "INFO Desktop window closed",
+      "INFO UI stopped; remote attempts, if any, were not cancelled",
+      "INFO UI started on loopback port 8595",
+      "INFO Desktop window: Edge WebView2 Runtime 158.0.4370.45",
+      "INFO Desktop window closed",
+      "INFO UI stopped; remote attempts, if any, were not cancelled",
+      "INFO UI started on loopback port 8595",
+      "INFO Desktop window: Edge WebView2 Runtime 158.0.4370.45",
+      "ERROR WebView2 initialization failed with exception:",
+      "WARNING Desktop window unusable: WebView2 initialization failed",
+      "WARNING Desktop window unavailable (WebView2 initialization failed); using browser launcher",
+      "INFO UI stopped; remote attempts, if any, were not cancelled",
+      "INFO UI started on loopback port 8595",
+      "INFO UI stopped; remote attempts, if any, were not cancelled"
+    ]
+  },
+  "bundle_sources_identical_to_base": "36/36",
+  "artifacts": [
+    {
+      "name": "ProductClassifierV2-0.4.0-rc.25-x64-Setup.exe",
+      "bytes": 25705255,
+      "sha256": "7c6d2d77c14ef08a46c21828d62e646a888cd382bd1909d7b16f7e09a2231a22"
+    },
+    {
+      "name": "ProductClassifierV2-0.4.0-rc.25-x64-Portable.zip",
+      "bytes": 32874250,
+      "sha256": "e99667a4ee312b43224a13c2d3cd795e1e6f21d788afb6d5b95b0e8915426b75"
+    },
+    {
+      "name": "ProductClassifierV2.exe",
+      "bytes": 12575999,
+      "sha256": "302caced2c3db146c080817e6cc39990af1f69af750f901c8f003b7590278db9"
+    }
+  ],
+  "not_tested": [
+    "Setup install/uninstall/upgrade/rollback on this machine",
+    "real Modal sign-in and Cloud run",
+    "machine without WebView2 Runtime (simulated init failure only)",
+    "drag and drop from Explorer",
+    "high-DPI / multi-monitor",
+    "Authenticode signing"
+  ]
+}
