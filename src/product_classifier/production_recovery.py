@@ -7,6 +7,7 @@ dl=1 and http sources. All of them stay inside the approved hosts and the HTTPS/
 
 import http.client
 import random
+import re
 import socket
 import ssl
 import threading
@@ -15,7 +16,9 @@ from threading import local
 
 from .config import V1Config
 from .media import MediaLoader
-from .production_media import ApprovedMedia, MediaAccessError, MediaResponseError, rewrite_url
+from urllib.parse import urlsplit, urlunsplit
+
+from .production_media import ApprovedMedia, MediaAccessError, MediaResponseError
 from .remote_artifacts import sha256
 
 RECOVERY_DELAYS = (2, 8, 20)  # Seconds before attempts 2..4 (each attempt already follows V1 HTTPS rules).
@@ -31,6 +34,34 @@ def _retryable(exc):
     if isinstance(exc, socket.gaierror):
         return exc.errno == socket.EAI_AGAIN
     return isinstance(exc, (TimeoutError, ConnectionError, http.client.HTTPException, ssl.SSLError))
+
+
+def rewrite_url(url, hosts):
+    """Same-host, same-approval rewrites of a source URL that the strict HTTPS transport cannot use as written.
+
+    * http:// -> https:// for a host that is already approved (V1 accepted http; the host scope is unchanged).
+    * Dropbox shared links without a dl flag -> dl=1, so the file is returned instead of the preview page.
+    Returns None when no rewrite applies. The result is still validated by approved_target() on every fetch.
+    Lives here (not in production_media) because production_media is part of the pinned job bundle fingerprint.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        if (not host or host not in hosts or parts.port not in (None, 80, 443) or parts.username is not None
+                or parts.password is not None or parts.fragment or "\\" in url
+                or any(ord(char) <= 32 or ord(char) == 127 for char in url)):
+            return None
+        rewritten = parts
+        if parts.scheme == "http":
+            rewritten = parts._replace(scheme="https", netloc=host)
+        elif parts.scheme != "https":
+            return None
+        if host == "www.dropbox.com" and not re.search(r"(^|&)(dl|raw)=", rewritten.query):
+            rewritten = rewritten._replace(query=(rewritten.query + "&" if rewritten.query else "") + "dl=1")
+        result = urlunsplit(rewritten)
+        return result if result != url else None
+    except ValueError:
+        return None
 
 
 class RecoveryMedia:

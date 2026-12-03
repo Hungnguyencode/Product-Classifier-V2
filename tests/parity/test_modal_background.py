@@ -263,3 +263,17 @@ def test_known_worker_exception_is_terminal_but_transport_errors_remain_unknown(
 
     call.get = exhausted
     assert b.backend.poll()["state"] == "FAILED"
+
+
+def test_deterministic_validation_failure_publishes_failed_receipt_instead_of_retrying(background):
+    b = background
+    b.backend.prepare_rows(b.rows)
+    job = b.backend.submit()
+    call = b.sdk.calls[job["modal_call_id"]]
+    attempt = b.sdk.volume.root / call.key / "attempt.json"
+    stored = json.loads(attempt.read_bytes())
+    stored["bundle_sha256"] = "0" * 64  # Worker fingerprint mismatch: ValueError at validation.
+    attempt.write_bytes(json.dumps(stored).encode())
+    assert b.execute(call) == {"status": "FAILED", "error_type": "ValueError"}  # Returns, so no provider retry.
+    assert b.sdk.ledger.get(f"run:{call.key}")["state"] == "FAILED"
+    assert b.backend.poll()["state"] == "FAILED"

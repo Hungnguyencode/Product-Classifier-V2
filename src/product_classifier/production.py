@@ -103,6 +103,18 @@ def worker_compatibility_sha256():
 LEGACY_WORKER_SHA256 = ("2e89ace69f2b12fc33683d783e20196d52221cb2d38e56fe3e817c19e2daab1e",)
 
 
+# The job bundle fingerprint (_worker_files) is checked again inside the deployed worker, which only accepts
+# jobs prepared from its own files. Fingerprint -> bundle fingerprint of each released worker.
+LEGACY_WORKER_BUNDLE_SHA256 = {
+    "2e89ace69f2b12fc33683d783e20196d52221cb2d38e56fe3e817c19e2daab1e":
+        "e7a4a04c8784d22a7222c43f8b3d74ce488d1e2999d9e972dfae5dcad045b80f",
+}
+
+
+def worker_bundle_sha256():
+    return sha256(json_bytes(_worker_files()))
+
+
 def worker_compatibility_candidates():
     """Current fingerprint first, then the explicitly pinned released fingerprints."""
     return (worker_compatibility_sha256(), *LEGACY_WORKER_SHA256)
@@ -204,6 +216,10 @@ class ProductionBackend(KaggleBackend):
     def _start(self, job, approval, provider_permitted, max_rows, max_seconds, checkpoint=b"", **resume):
         if self.transport is None:
             return super()._start(job, approval, provider_permitted, max_rows, max_seconds, checkpoint, **resume)
+        expected_bundle = getattr(self.transport, "worker_bundle_sha256", None)
+        if expected_bundle and job["bundle_sha256"] != expected_bundle:
+            raise RemoteError("Phiên này được chuẩn bị bằng mã worker khác với worker đang chạy trên Modal. "
+                              "Hãy Cập nhật AI hoặc tạo lại phiên bằng đúng bản ứng dụng.")
         if getattr(self.transport, "reconcile_only", False):
             raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
         if max_rows is not None and (type(max_rows) is not int or not 1 <= max_rows <= job["row_count"]):

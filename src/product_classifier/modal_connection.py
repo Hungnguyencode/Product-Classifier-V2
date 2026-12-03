@@ -8,7 +8,9 @@ from importlib.metadata import version
 from pathlib import Path
 
 from .modal_backend import ModalTransport, SDK_VERSION, SCOPE_FUNCTION
-from .production import ProductionConfig, worker_compatibility_candidates
+from .production import (
+    LEGACY_WORKER_BUNDLE_SHA256, ProductionConfig, worker_bundle_sha256, worker_compatibility_candidates,
+)
 from .remote import RemoteError
 from .remote_artifacts import json_bytes, sha256
 
@@ -331,6 +333,9 @@ def connect(
         if pinned_worker[0]:
             WORKER_HINTS[(profile.workspace, cfg.modal_app, cfg.modal_environment)] = pinned_worker[0]
         transport.worker_sha256 = pinned_worker[0]
+        if pinned_worker[0] and current_worker_sha256:
+            transport.worker_bundle_sha256 = (LEGACY_WORKER_BUNDLE_SHA256.get(pinned_worker[0])
+                                              if transport.legacy_worker else worker_bundle_sha256())
         if getattr(sdk, "__name__", None) == "modal" and (expected_worker_sha256 is not None or reconcile_only):
             from .modal_backend import BACKGROUND_FUNCTION
 

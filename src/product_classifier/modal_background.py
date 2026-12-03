@@ -385,23 +385,34 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
         _write(started, json_bytes(running))
         jobs.commit()
     receipt_path = folder / "receipt.json"
-    if receipt_path.exists():
-        receipt = _read(receipt_path)
-        if any(receipt[field] != value for field, value in identity.items()):
-            raise ValueError("Receipt does not match accepted call")
-    else:
-        data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
-        validate_attempt(job, data, config, target=TARGET)
-        cache.reload()
-        with tempfile.TemporaryDirectory(prefix="c05-background-") as folder_name:
-            run = Run(folder, job, data, Path(folder_name), jobs=jobs, cache=cache_root, ledger=ledger,
-                      config=config, check_scope=lambda: check_scope(job["modal_connection"]["scope_sha256"]),
-                      max_seconds=max_seconds)
-            digest = run.run()
-        cache.commit()
-        receipt = dict(identity, state="OUTPUT_READY", artifact_sha256=digest,
-                       outcome=run.state["publication"]["outcome"])
+    try:
+        if receipt_path.exists():
+            receipt = _read(receipt_path)
+            if any(receipt[field] != value for field, value in identity.items()):
+                raise ValueError("Receipt does not match accepted call")
+        else:
+            data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
+            validate_attempt(job, data, config, target=TARGET)
+            cache.reload()
+            with tempfile.TemporaryDirectory(prefix="c05-background-") as folder_name:
+                run = Run(folder, job, data, Path(folder_name), jobs=jobs, cache=cache_root, ledger=ledger,
+                          config=config, check_scope=lambda: check_scope(job["modal_connection"]["scope_sha256"]),
+                          max_seconds=max_seconds)
+                digest = run.run()
+            cache.commit()
+            receipt = dict(identity, state="OUTPUT_READY", artifact_sha256=digest,
+                           outcome=run.state["publication"]["outcome"])
+            _write(receipt_path, json_bytes(receipt))
+            jobs.commit()
+    except ValueError as exc:
+        if isinstance(exc, json.JSONDecodeError) or receipt_path.exists():
+            raise  # A torn read may heal on retry; never replace a receipt that already exists.
+        # A validation failure is deterministic: retrying the same attempt cannot succeed and only spends GPU.
+        # Publish a verified FAILED receipt instead of raising into the provider's retry policy.
+        receipt = dict(identity, state="FAILED")
         _write(receipt_path, json_bytes(receipt))
         jobs.commit()
+        ledger.put(f"run:{key}", receipt)
+        return {"status": "FAILED", "error_type": type(exc).__name__}
     ledger.put(f"run:{key}", receipt)
     return {"status": receipt["state"]}

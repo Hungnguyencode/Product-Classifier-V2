@@ -45,8 +45,8 @@ def test_reconcile_only_transport_refuses_new_attempts():
 # --- Automatic Recovery media methods ---------------------------------------------------------------------
 from types import SimpleNamespace
 
-from product_classifier.production_media import MediaAccessError, MediaResponseError, rewrite_url
-from product_classifier.production_recovery import RecoveryMedia
+from product_classifier.production_media import MediaAccessError, MediaResponseError
+from product_classifier.production_recovery import RecoveryMedia, rewrite_url
 from product_classifier.remote_artifacts import sha256
 
 HOSTS = {"fineartamerica.com", "www.dropbox.com"}
@@ -128,4 +128,13 @@ def test_first_pass_marks_rewritable_sources_as_eligible_without_changing_the_fi
 def test_worker_fingerprint_change_must_be_released_deliberately():
     """Changing any worker-side file changes this value. When it does, deliberately publish the worker: append the
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
-    assert worker_compatibility_sha256() == "33cf96083cad5e220cb37146f3d5390792cd4ca631936b19f8462c3a9a6ebd24"
+    assert worker_compatibility_sha256() == "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c"
+
+
+def test_job_bundle_fingerprint_matches_deployed_v6_worker():
+    """validate_attempt() inside the worker only accepts jobs prepared from its own pinned files, so editing a
+    WORKER_MODULES file or production_worker makes every job fail on the deployed worker. Put new worker logic in
+    files that are only part of the compatibility fingerprint (e.g. production_recovery), or publish deliberately."""
+    from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
+
+    assert worker_bundle_sha256() == LEGACY_WORKER_BUNDLE_SHA256[LEGACY_WORKER_SHA256[0]]

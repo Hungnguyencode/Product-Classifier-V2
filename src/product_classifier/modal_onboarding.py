@@ -808,6 +808,28 @@ def _deploy_packaged_app(client, app, environment):
                     os.environ[key] = value
 
 
+def _call_ended(client, call_id):
+    """True only when the provider reports this function call as finished or failed (not pending/unknown)."""
+    import re
+
+    import modal
+    from .modal_backend import BACKGROUND_INTERRUPTED
+
+    if not isinstance(call_id, str):
+        return False
+    try:
+        modal.FunctionCall.from_id(call_id, client=client).get(timeout=0)
+        return True
+    except modal.exception.FunctionTimeoutError:
+        return True
+    except (TimeoutError, modal.exception.TimeoutError):
+        return False
+    except Exception as exc:
+        return bool(isinstance(exc, modal.exception.RemoteError) or (
+            type(exc) is RuntimeError and re.fullmatch(
+                re.escape(BACKGROUND_INTERRUPTED) + r" \([A-Za-z_][A-Za-z0-9_]{0,63}\)", str(exc))))
+
+
 def _assert_update_idle(client, ledger, app_id, environment):
     from modal._utils.async_utils import synchronize_api
     from modal_proto import api_pb2
@@ -831,9 +853,14 @@ def _assert_update_idle(client, ledger, app_id, environment):
         receipt = entries.get(f"run:{key}")
         claim = entries.get(f"submit:{key}")
         if (not isinstance(receipt, dict) or receipt.get("key") != key or
-                not claim or receipt.get("input_sha256") != claim or
-                receipt.get("state") not in ("OUTPUT_READY", "FAILED")):
+                not claim or receipt.get("input_sha256") != claim):
             raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+        if receipt.get("state") not in ("OUTPUT_READY", "FAILED"):
+            # A worker that died or exhausted the provider's retries leaves RUNNING behind. Only a call the
+            # provider reports as ended may be treated as finished; anything else still blocks the update.
+            if receipt.get("state") != "RUNNING" or not _call_ended(client, receipt.get("call_id")):
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard")
+            continue
         job_id, separator, attempt = key.rpartition("/a")
         if separator and attempt.isdigit() and int(attempt) > latest.get(job_id, (0, None))[0]:
             latest[job_id] = (int(attempt), receipt.get("outcome"))
