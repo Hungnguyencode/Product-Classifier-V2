@@ -18,7 +18,7 @@ Mở PowerShell tại thư mục gốc repo, dùng môi trường Python của �
 }
 ```
 
-Điền username Kaggle thật. Chỉ đặt các mã phê duyệt không bí mật và đổi `provider_permitted` thành `true` sau khi admin đã có quyền dùng provider và quyền gửi fixture synthetic, source, checkpoint và kết quả. Giữ nguyên `media_hosts: []` để dùng chế độ C07. [CLI và xác thực Kaggle](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md).
+Điền username Kaggle thật. Chỉ đặt các mã phê duyệt không bí mật và đổi `provider_permitted` thành `true` sau khi admin đã có quyền dùng provider và quyền gửi fixture synthetic, source, checkpoint và kết quả. Giữ nguyên `media_hosts: []` để dùng chế độ C07. CLI và xác thực Kaggle _(đã lưu trữ)_.
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -58,4 +58,4 @@ Giao cho PO `verification.json`, hai ZIP kết quả và thư mục `exports`. B
 
 ## Phạm vi bằng chứng
 
-Một lượt GPU đạt xác minh inference V2 qua worker C05, private script qua CLI, nhận artifact, resume SQLite và export. Host ảnh được thay bằng fixture cố định trong worker C07. Nghiệm thu tải HTTPS thật theo allowlist và thao tác UI đến remote vẫn cần một lượt riêng với media được cấp quyền. Sáu dòng synthetic dùng để kiểm tra vòng đời. Kế hoạch đo chất lượng nằm ở [kế hoạch 600 dòng và holdout](../../docs/engineering/C07_QUALITY_PLAN.md).
+Một lượt GPU đạt xác minh inference V2 qua worker C05, private script qua CLI, nhận artifact, resume SQLite và export. Host ảnh được thay bằng fixture cố định trong worker C07. Nghiệm thu tải HTTPS thật theo allowlist và thao tác UI đến remote vẫn cần một lượt riêng với media được cấp quyền. Sáu dòng synthetic dùng để kiểm tra vòng đời. Kế hoạch đo chất lượng nằm ở kế hoạch 600 dòng và holdout _(đã lưu trữ)_.

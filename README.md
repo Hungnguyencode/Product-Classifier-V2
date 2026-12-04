@@ -1,25 +1,53 @@
-# Product Classifier V2 — Foundation v0.1
-Ngày: 2026-11-25 | Trạng thái: bản nền tảng chờ Product Owner duyệt. Không phải codebase đã chạy.
+# Product Classifier V2
 
-## Bắt đầu
-1. Giải nén bộ này vào repository local mới hoặc repository V2 đã được xác nhận. Không ghi đè file hiện hữu chưa review.
-2. Đặt 9 file từ `New folder.zip` vào `legacy/private/` (giữ nguyên tên, không sửa). File `download` là JSON notebook dù không có đuôi .ipynb. Kiểm tra SHA-256 theo `evidence/SOURCE_MANIFEST.json`.
-3. Đọc `PROJECT_SPEC.md`, `CLASSIFICATION_POLICY.md`, `ACCEPTANCE_CRITERIA.md`, `AGENTS.md`; xác nhận Phase 0.
-4. Tạo branch `audit/legacy-pipeline` cho Codex; gửi `agent_tasks/CODEX_C01.md`. Tạo branch/worktree `research/test-fixtures` cho Antigravity; gửi `agent_tasks/ANTIGRAVITY_A01.md`. Cả hai bắt đầu từ cùng commit đã duyệt.
-5. Gửi lại báo cáo, test log và diff/commit. Chưa merge hoặc triển khai UI/GPU thật trước gate audit.
+Ứng dụng Windows phân loại sản phẩm thành **PER** (cá nhân hóa) hoặc **FIX** (cố định) từ bảng sản phẩm và ảnh/PDF đi kèm. `FAILED` chỉ là trạng thái kỹ thuật, không phải nhóm nghiệp vụ. Nhân viên phải rà soát 100% kết quả.
 
-## Cấu trúc mục tiêu (chưa tạo implementation)
+- **Bản phát hành:** `0.4.0-rc.25` (Desktop Edition, Windows x64, **chưa ký số**, ứng viên bàn giao) — tải Setup/Portable và `SHA256.json` ở trang **Releases**.
+- **Giao diện:** cửa sổ Windows (WebView2); không cần cài Python khi dùng bộ cài.
+- **AI Engine:** 4 mô hình cố định (Qwen3.5-4B NF4, CLIP, YuNet, RapidOCR), chạy trên **Modal, một GPU T4**. Dữ liệu và model không nằm trong repo.
+
+## Cấu trúc
+
 ```text
-product-classifier-v2/
-  AGENTS.md, PROJECT_SPEC.md, CLASSIFICATION_POLICY.md
-  ARCHITECTURE.md, TASK_BOARD.md, ACCEPTANCE_CRITERIA.md
-  BENCHMARK_BASELINE.md, DECISION_LOG.md, HANDOFF.md
-  docs/                       # audit và quyết định thiết kế
-  agent_tasks/                # prompt có phạm vi rõ
-  evidence/                   # manifest và bằng chứng đã khử nhạy cảm
-  legacy/private/             # nguồn gốc, không commit
-  src/product_classifier/     # engine, policy, io, jobs, backends, ui (tương lai)
-  tests/                     # unit, regression, integration, performance (tương lai)
-  runtime/                   # SQLite, cache, outputs; không commit
+src/product_classifier/   engine V1/V2, policy, Modal worker + backend, UI local (ui_assets/)
+packaging/windows/        build.ps1, desktop.py (cửa sổ WebView2), setup.nsi, requirements-build.txt
+verification/             công cụ kiểm chứng còn dùng: c03 bundle, c04 benchmark V1↔V2, c07 smoke,
+                          g1b corpus synthetic, r03 Modal (modal_app.py, acceptance), r05 vòng đời cài đặt
+tests/                    parity, io, ui, audit, fixture_checks (dữ liệu synthetic)
+scripts/                  launch_local_ui.bat
+docs/                     hướng dẫn vận hành và tài liệu kỹ thuật (xem docs/README.md)
+evidence/                 manifest nguồn và bằng chứng QA RC.25 (đã khử nhạy cảm)
 ```
-Bộ tài liệu không đính kèm CSV, artwork, checkpoint hoặc notebook gốc để tránh nhân bản dữ liệu công ty. Không đưa chúng lên GitHub/cloud nếu chưa có quyền. `.gitignore` chỉ là lớp bảo vệ bổ sung; kiểm tra staging trước commit. Không có code model, chưa tải model, chưa chạy GPU.
+Tài liệu chính sách ở thư mục gốc: `PROJECT_SPEC.md`, `CLASSIFICATION_POLICY.md`, `ACCEPTANCE_CRITERIA.md`, `ARCHITECTURE.md`, `DECISION_LOG.md`, `BENCHMARK_BASELINE.md`, `HANDOFF.md`, `AGENTS.md`.
+
+## Chạy từ mã nguồn (Windows, Python 3.12)
+
+```powershell
+python -m pip install -e ".[parity,modal]"      # test + SDK Modal; thêm ".[media]" để xử lý ảnh/PDF
+scripts\launch_local_ui.bat                      # UI tại http://127.0.0.1:8501 (có chế độ Demo synthetic)
+python -m pytest -q tests                        # cần thêm requirements-build.txt để chạy test Desktop/WebView2
+```
+Mô hình AI chỉ chạy trên Modal; chạy local không tải model và không dùng GPU.
+
+## Build bộ cài (không cần cho người dùng cuối)
+
+Cần CPython 3.12.6 AMD64 với `packaging/windows/requirements-build.txt` và NSIS 3.12:
+```powershell
+packaging\windows\build.ps1 -Python <python.exe> -MakeNsis <makensis.exe> -Version 0.4.0-rc.25 -DesktopSmoke
+```
+Kết quả nằm ở `runtime/r04-dist/<version>/` (ngoài Git): Setup.exe, Portable.zip, `SHA256.json`.
+
+## Modal
+
+Công ty dùng workspace Modal riêng. Thiết lập AI, Cập nhật AI và quay lui worker được thực hiện trong ứng dụng (**Cài đặt & Kết nối**); không cần lệnh Modal thủ công. Fingerprint worker RC.25 giống RC.23 nên chuyển giữa hai bản không cần Cập nhật AI.
+Xem [MODAL_ACCOUNT_ONBOARDING_GUIDE_VI](docs/engineering/MODAL_ACCOUNT_ONBOARDING_GUIDE_VI.md), [FINAL_CLOUD_PORTABILITY_RUNBOOK](docs/engineering/FINAL_CLOUD_PORTABILITY_RUNBOOK.md), [RC23_HANDOFF_ROLLBACK_VI](docs/engineering/RC23_HANDOFF_ROLLBACK_VI.md).
+
+## Tài liệu
+
+- [HANDOFF.md](HANDOFF.md): trạng thái bàn giao, hash, điều chưa kiểm chứng.
+- [Hướng dẫn nghiệm thu RC.25](docs/HUONG_DAN_NGHIEM_THU_RC25_DESKTOP_VI.md), [Hướng dẫn sử dụng cho công ty](docs/HUONG_DAN_SU_DUNG_CONG_TY_RC23_VI.md).
+- Đối chiếu bộ cài: `SHA256.json` đi kèm Release; hash Setup/Portable ghi trong `HANDOFF.md`.
+
+## Không đưa lên Git
+
+Notebook gốc, dữ liệu/workbook khách hàng, checkpoint, thông tin đăng nhập Modal/Kaggle/Hugging Face, `runtime/`, `legacy/` và bộ cài. Lịch sử nghiên cứu cũ (báo cáo C0x–R07, RC.6–RC.22, holdout/benchmark, prompt agent) nằm ngoài repo và ở tag `archive/pre-cleanup-rc25`.

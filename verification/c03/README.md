@@ -2,7 +2,7 @@
 
 ## Chuẩn bị local
 
-Tại thư mục gốc repo, dùng Python 3.11+ và Pillow để tạo corpus. Chỉ cần CLI Kaggle khi thực hiện các thao tác với provider. Auth do CLI quản lý bên ngoài repo, ví dụ OAuth hoặc `KAGGLE_API_TOKEN` do môi trường cung cấp. Không nhập token vào lệnh C03, notebook hoặc thư mục job. [CLI và xác thực](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md).
+Tại thư mục gốc repo, dùng Python 3.11+ và Pillow để tạo corpus. Chỉ cần CLI Kaggle khi thực hiện các thao tác với provider. Auth do CLI quản lý bên ngoài repo, ví dụ OAuth hoặc `KAGGLE_API_TOKEN` do môi trường cung cấp. Không nhập token vào lệnh C03, notebook hoặc thư mục job. CLI và xác thực _(đã lưu trữ)_.
 
 ```powershell
 $env:PYTHONPATH = "src"
@@ -37,11 +37,11 @@ Kết quả nằm trong `result-a1.zip` và `result-a2.zip` dưới thư mục j
 
 Mỗi lần gửi tạo một private script với `NvidiaTeslaT4`, dùng `cuda:0`. GPU shape có thể hiển thị hai T4. Các pin package/model lấy từ kit G1b đã chạy thành công theo thông tin PO. Kaggle giữ bản PyTorch CUDA sẵn có. Khi resume, runtime so phiên bản Python, Torch, CUDA, loại GPU và package đã đo, trước khi tải trọng số. [Metadata CLI](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md), [lock đã dùng trong G1b](../g1b/locks.py).
 
-`--max-seconds` mặc định 1.800 giây sau model setup. Worker dừng tại ranh giới dòng sau khi đã ghi checkpoint. Timeout provider có thêm 1.800 giây cho setup và công bố kết quả. Hard kill và mất quota có thể làm artifact không tải được. Nếu submit lỗi mơ hồ, trạng thái local giữ `SUBMITTING`. Poll ref đã lưu và xác minh trên Kaggle trước khi cân nhắc một job mới. C03 không tự gửi lại. UI contract nằm trong [C03_CONTRACT.md](../../docs/engineering/C03_CONTRACT.md).
+`--max-seconds` mặc định 1.800 giây sau model setup. Worker dừng tại ranh giới dòng sau khi đã ghi checkpoint. Timeout provider có thêm 1.800 giây cho setup và công bố kết quả. Hard kill và mất quota có thể làm artifact không tải được. Nếu submit lỗi mơ hồ, trạng thái local giữ `SUBMITTING`. Poll ref đã lưu và xác minh trên Kaggle trước khi cân nhắc một job mới. C03 không tự gửi lại. UI contract nằm trong C03_CONTRACT.md _(đã lưu trữ)_.
 
 ## Xác minh media được cấp quyền sau đó
 
-Dùng snapshot 20–30 dòng theo [schema G1b](../g1b/README.md) và một dataset Kaggle đã được phê duyệt, xác nhận riêng tư. C03 chỉ đính kèm tham chiếu trong metadata. Mã tham chiếu quyền dữ liệu phải khớp `authorization_id` trong manifest. Tính SHA-256 trên byte file manifest đã gắn.
+Dùng snapshot 20–30 dòng theo schema G1b _(đã lưu trữ)_ và một dataset Kaggle đã được phê duyệt, xác nhận riêng tư. C03 chỉ đính kèm tham chiếu trong metadata. Mã tham chiếu quyền dữ liệu phải khớp `authorization_id` trong manifest. Tính SHA-256 trên byte file manifest đã gắn.
 
 ```powershell
 $verifyJob = "runtime/jobs/c03-verification"

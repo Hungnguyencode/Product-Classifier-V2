@@ -1,20 +1,43 @@
-legacy/private/
+# --- Dữ liệu riêng / khách hàng (không bao giờ commit) ---
+legacy/
 runtime/
 .env
 .env.*
 !.env.example
 .kaggle/
 kaggle.json
+admin.json
 *.pem
 *.key
-*.ipynb_checkpoints/
-__pycache__/
-.pytest_cache/
-.venv/
-*.sqlite*
+*.csv
+*.xlsx
 *.jsonl
+*.sqlite*
+
+# --- Model / checkpoint ---
 *.safetensors
 *.onnx
 *.pt
-*.csv
-*.xlsx
+
+# --- Bản dựng và bộ cài (phát hành qua GitHub Releases, không đưa vào Git) ---
+build/
+dist/
+*.exe
+*.zip
+*.tar
+*.msi
+*.spec
+*.egg-info/
+
+# --- Cache, môi trường, tệp tạm ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+*.log
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

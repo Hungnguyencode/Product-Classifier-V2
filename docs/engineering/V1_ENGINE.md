@@ -31,7 +31,7 @@ The package declares optional `media`, `models` and `parity` dependency groups i
 
 The internal row classification is `personalized`, `fixed` or an empty string for failed. `uncertain` exists in per-image details and aggregation. Review stays in `review_required` and may also duplicate a classified row in `needs_review.csv`. There is no public PER/FIX normalization adapter in C02. The JSONL contains original row indices. The four conventional CSVs keep the original fields and extra columns without an index column. Atomic replacement is per file.
 
-The caller supplies paths in place of notebook directory discovery. Resume progress is a structured callback containing counters and timing. It leaves out provider/title and model evidence. Snapshot data preserves legacy evidence and error strings, so keep these files and any explicit ZIP private. The engine returns conservation counts and preserves V1 restore precedence, including the truncated-tail append defect. See [coverage and outstanding cases](C02_COVERAGE.md).
+The caller supplies paths in place of notebook directory discovery. Resume progress is a structured callback containing counters and timing. It leaves out provider/title and model evidence. Snapshot data preserves legacy evidence and error strings, so keep these files and any explicit ZIP private. The engine returns conservation counts and preserves V1 restore precedence, including the truncated-tail append defect. See coverage and outstanding cases _(đã lưu trữ)_.
 
 ## Offline invocation
 

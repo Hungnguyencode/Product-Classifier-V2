@@ -14,7 +14,7 @@ python -X utf8 -m verification.c04.benchmark provision-models runtime/c04/models
 python -X utf8 -m verification.c04.benchmark run runtime/c04/synthetic.json runtime/c04/run-01 runtime/c04/models
 ```
 
-Nếu dùng snapshot riêng đã được cấp quyền, truyền `--manifest <local-file>` và `--approval <non-secret-reference>` cho `freeze`. Manifest theo [schema G1b](../g1b/README.md). Snapshot đóng băng chứa byte media nên đặt trong vùng lưu trữ riêng tư được duyệt. Suite không dùng workbook benchmark 600 hay FN78.
+Nếu dùng snapshot riêng đã được cấp quyền, truyền `--manifest <local-file>` và `--approval <non-secret-reference>` cho `freeze`. Manifest theo schema G1b _(đã lưu trữ)_. Snapshot đóng băng chứa byte media nên đặt trong vùng lưu trữ riêng tư được duyệt. Suite không dùng workbook benchmark 600 hay FN78.
 
 ## Đọc kết quả
 

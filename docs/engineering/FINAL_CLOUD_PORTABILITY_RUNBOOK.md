@@ -31,7 +31,7 @@ python -m modal deploy --env $env:PC_MODAL_ENVIRONMENT --profile $env:MODAL_PROF
 
 App tạo Volume `<app>-jobs`, `<app>-models` và Dict `<app>-attempts` trong đúng environment khi deploy. Secret được gắn theo tên `<app>-scope` trong environment đó. `MODAL_PROFILE` và thông tin xác thực CLI vẫn áp dụng cho công cụ kỹ thuật như deploy và preflight. Dùng phiên IT đã xác minh workspace cho các lệnh này. Desktop và API chọn profile dùng đường xác thực riêng.
 
-Chỉ sau phê duyệt compute riêng, operator có thể dùng preflight hiện hành để khởi tạo cache từ upstream theo pins, đối chiếu bốn model và cache commit. Tạo thư mục evidence mới dành riêng cho workspace công ty, giữ ticket độc lập và không retry bằng cách xóa ticket. Sau đó thực hiện đúng một smoke được duyệt với bản cài sau rebuild, gồm Start, PARTIAL, restart/chọn lại profile gốc, Resume và năm exports. Theo dõi usage thực tế ở workspace công ty. [Preflight và kiểm tra phạm vi](R03_GPU_02_MODAL.md)
+Chỉ sau phê duyệt compute riêng, operator có thể dùng preflight hiện hành để khởi tạo cache từ upstream theo pins, đối chiếu bốn model và cache commit. Tạo thư mục evidence mới dành riêng cho workspace công ty, giữ ticket độc lập và không retry bằng cách xóa ticket. Sau đó thực hiện đúng một smoke được duyệt với bản cài sau rebuild, gồm Start, PARTIAL, restart/chọn lại profile gốc, Resume và năm exports. Theo dõi usage thực tế ở workspace công ty. Preflight và kiểm tra phạm vi _(đã lưu trữ)_
 
 ```powershell
 $evidence = 'C:/private/pc-company-modal/preflight'
@@ -60,7 +60,7 @@ Mẫu scope an toàn dưới đây cố ý không hợp lệ để bật kết n
 }
 ```
 
-Desktop mới mặc định disconnected và bỏ qua `admin.json` legacy cho backend. Danh sách cho phép xem lịch sử cục bộ khi chưa kết nối. Chọn profile qua API UI, không lưu trạng thái đăng nhập qua restart. Kết nối đọc workspace từ RPC `WorkspaceNameLookup`, app/environment từ `AppGetByDeploymentName` và phiên bản từ `AppDeploymentHistory` trên SDK 1.6.4. Hàm `check_connection_scope` dùng CPU cùng Secret, không mount dữ liệu, chỉ trả boolean. Chọn, Check và trước mỗi Start/Resume có thể phát sinh lần gọi CPU trong workspace công ty. Sau deploy hoặc dựng lại storage, binding thay đổi; không tự di chuyển checkpoint/job. [API cho UI](FINAL_CLOUD_PORTABILITY_API.md)
+Desktop mới mặc định disconnected và bỏ qua `admin.json` legacy cho backend. Danh sách cho phép xem lịch sử cục bộ khi chưa kết nối. Chọn profile qua API UI, không lưu trạng thái đăng nhập qua restart. Kết nối đọc workspace từ RPC `WorkspaceNameLookup`, app/environment từ `AppGetByDeploymentName` và phiên bản từ `AppDeploymentHistory` trên SDK 1.6.4. Hàm `check_connection_scope` dùng CPU cùng Secret, không mount dữ liệu, chỉ trả boolean. Chọn, Check và trước mỗi Start/Resume có thể phát sinh lần gọi CPU trong workspace công ty. Sau deploy hoặc dựng lại storage, binding thay đổi; không tự di chuyển checkpoint/job. API cho UI _(đã lưu trữ)_
 
 ## Ngừng sử dụng
 

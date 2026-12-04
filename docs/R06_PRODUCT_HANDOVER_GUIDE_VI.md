@@ -2,7 +2,7 @@
 
 > **Cập nhật 04/12/2026:** bản ứng viên bàn giao hiện hành là `0.4.0-rc.23` (GPU T4). Xem [HANDOFF.md](../HANDOFF.md) và [Hướng dẫn sử dụng cho công ty](HUONG_DAN_SU_DUNG_CONG_TY_RC23_VI.md). Các mục về phiên bản `rc.2` và danh mục cổng dưới đây là lịch sử; mục 3–8, 10–11 vẫn là tham chiếu về đầu vào, nhãn, tệp xuất và cấu hình.
 
-- **Phiên bản ứng viên kỹ thuật:** `0.4.0-rc.2` (Windows x64, chưa ký số). `rc.1` được giữ làm bằng chứng và không dùng để cài mới. [Kiểm toán và hash R07](engineering/R07_FINAL_RELEASE_AUDIT.md)
+- **Phiên bản ứng viên kỹ thuật:** `0.4.0-rc.2` (Windows x64, chưa ký số). `rc.1` được giữ làm bằng chứng và không dùng để cài mới. Kiểm toán và hash R07 _(đã lưu trữ)_
 - **Engine AI mặc định:** V2 Baseline (`v2-po-direction-1`), 1 GPU (`CUDA:0`), duy trì 4 model đã chốt (`Qwen/Qwen3.5-4B` NF4, `RapidOCR`, `YuNet`, `CLIP openai/clip-vit-base-patch32`).
 - **Phạm vi sử dụng hiện tại:** **Pilot nội bộ có giám sát** sau khi hoàn tất các cổng nghiệm thu G5-B, G6 và G7. **Chưa phải bản phát hành production tự động hóa hoàn toàn.**
 
@@ -180,7 +180,7 @@ Quản trị viên cấu hình **một lần duy nhất** trên máy đã đư�
 - **Quy tắc Retention & Dọn dẹp:**
   - Mỗi đợt dữ liệu production/pilot phải có thời hạn lưu giữ ghi rõ trong văn bản phê duyệt PO.
   - Khi đến hạn dọn dẹp: đối chiếu chính xác `job_id` cần xóa trong `jobs\`, xóa đúng prefix tương ứng trên bộ lưu trữ từ xa (nếu có), giữ lại biên bản tổng hợp/bằng chứng kiểm toán theo thỏa thuận và không xóa nhầm dữ liệu của phiên khác.
-  - Với job tích hợp `bdb23ab6521a41f4`, áp dụng riêng checklist retention hạn `2026-12-07 23:59:59 UTC+7` tại [R05_R06_CODEX_AUDIT_INDEX.md](engineering/R05_R06_CODEX_AUDIT_INDEX.md#8-checklist-retention-dọn-dẹp-cho-job-bdb23ab6521a41f4).
+  - Với job tích hợp `bdb23ab6521a41f4`, áp dụng riêng checklist retention hạn `2026-12-07 23:59:59 UTC+7` tại R05_R06_CODEX_AUDIT_INDEX.md _(đã lưu trữ)_.
 
 ---
 
@@ -218,7 +218,7 @@ Chi tiết đầy đủ nằm tại [R04_WINDOWS_PACKAGING.md](engineering/R04_W
 ## 14. Giới hạn Đã biết, Số liệu Nghiên cứu Đóng băng & Danh mục Nghiệm thu Phát hành
 
 ### Số liệu nghiên cứu đã đóng băng (chỉ dùng để tham chiếu năng lực, không phóng đại)
-Theo báo cáo đóng nghiên cứu [R01_RESEARCH_CLOSEOUT.md](engineering/R01_RESEARCH_CLOSEOUT.md) cho **V2 Baseline (`v2-po-direction-1`, 1 GPU `CUDA:0`)**:
+Theo báo cáo đóng nghiên cứu R01_RESEARCH_CLOSEOUT.md _(đã lưu trữ)_ cho **V2 Baseline (`v2-po-direction-1`, 1 GPU `CUDA:0`)**:
 - **Tập phát triển C08 (600 sản phẩm, nhãn PO xác nhận, media đóng băng):** Weighted conditional Accuracy **84,58%**, Precision **93,71%**, Recall **53,43%**, F1 **68,05%**; Weighted all-cohort Accuracy **78,34%**; Raw coverage **94,00%** (36 failed: 34 media / 2 inference); tốc độ trung bình **6,40 s/dòng**.
 - **Tập H03 (200 sản phẩm, nhãn tham chiếu AI `ai_generated_unreviewed` — chưa có người gán nhãn độc lập hay PO duyệt):** Weighted conditional Accuracy **90,52%**, Precision **97,19%**, Recall **65,91%**, F1 **78,55%**; Submitted coverage **83,00% raw / 76,96% weighted** (34 failed: 33 media / 1 inference); tốc độ **5,95 s/dòng**.
 - **Giới hạn chất lượng:** Recall, F1 và coverage trên H03 chưa đạt các mục tiêu nghiên cứu ban đầu (80% / 84% / 88,05%), và H03 chưa phải xác nhận nhãn người độc lập. Do đó giai đoạn pilot bắt buộc có rà soát thủ công 100% kết quả.
@@ -227,6 +227,6 @@ Theo báo cáo đóng nghiên cứu [R01_RESEARCH_CLOSEOUT.md](engineering/R01_R
 | Cổng | Trạng thái hiện tại | Điều kiện còn thiếu để đóng |
 |---|---|---|
 | **G5-A (Modal vận hành)** | **ĐẠT cho hai lượt nghiệm thu R03** | Job `81b0f968f81348ac`: 2/4 → restart → 4/4. Job UI tích hợp `bdb23ab6521a41f4`: 2/3 → restart → 3/3, đủ năm tệp và Excel native. Bản cài đóng gói chưa chạy inference thực tế. |
-| **G5-B (Bảo mật HTTPS & lỗi media trên production)** | **MỞ (`BLOCKED`)** | Chờ chạy probe HTTPS thực tế theo [R03_G5B_SECURITY_ACCEPTANCE.md](engineering/R03_G5B_SECURITY_ACCEPTANCE.md) hoặc quyết định chấp nhận phạm vi của PO. |
+| **G5-B (Bảo mật HTTPS & lỗi media trên production)** | **MỞ (`BLOCKED`)** | Chờ chạy probe HTTPS thực tế theo R03_G5B_SECURITY_ACCEPTANCE.md _(đã lưu trữ)_ hoặc quyết định chấp nhận phạm vi của PO. |
 | **G6 (Chấp nhận giới hạn chất lượng cho Pilot)** | **MỞ (`BLOCKED`)** | Chờ PO ký văn bản chấp nhận ngoại lệ G6 (giới hạn H03 `ai_generated_unreviewed` và mức Recall/F1/Coverage thực tế) kèm quy trình rà soát 100% PER/FIX/FAILED. |
-| **G7 (Đóng gói & Nghiệm thu máy Windows sạch)** | **MỞ (`NOT TESTED` trên máy sạch)** | Đã đạt 12/12 kiểm chứng R04 + 6/6 khoảng trống R05 trên **máy phát triển**; chờ hoàn tất checklist máy sạch độc lập + mở `Combined.xlsx` trong Microsoft Excel native ([R05_LIFECYCLE_AND_CLEAN_MACHINE_QA.md](engineering/R05_LIFECYCLE_AND_CLEAN_MACHINE_QA.md)), đánh giá ký số Authenticode (`signed: false`) và ký duyệt phát hành. |
+| **G7 (Đóng gói & Nghiệm thu máy Windows sạch)** | **MỞ (`NOT TESTED` trên máy sạch)** | Đã đạt 12/12 kiểm chứng R04 + 6/6 khoảng trống R05 trên **máy phát triển**; chờ hoàn tất checklist máy sạch độc lập + mở `Combined.xlsx` trong Microsoft Excel native (R05_LIFECYCLE_AND_CLEAN_MACHINE_QA.md _(đã lưu trữ)_), đánh giá ký số Authenticode (`signed: false`) và ký duyệt phát hành. |
