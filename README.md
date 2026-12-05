@@ -4,18 +4,20 @@
 
 ### Từ bảng dữ liệu sản phẩm đến kết quả phân loại bằng AI
 
-**Desktop Edition · Windows x64 · Cloud GPU**
+**Performance Edition · Windows x64 · Cloud GPU**
 
-![Release](https://img.shields.io/badge/release-0.4.0--rc.25-0F766E?style=flat-square)
+![Release](https://img.shields.io/badge/release-0.4.0--rc.26-0F766E?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-2563EB?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square)
-![GPU](https://img.shields.io/badge/Modal-NVIDIA%20T4-76B900?style=flat-square)
-![Status](https://img.shields.io/badge/status-release%20candidate-D97706?style=flat-square)
+![GPU](https://img.shields.io/badge/Modal-NVIDIA%20L4-76B900?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-691%20passed-15803D?style=flat-square)
+![Status](https://img.shields.io/badge/status-pre--release-D97706?style=flat-square)
 
 Ứng dụng phân loại thiết kế sản phẩm cá nhân hóa và sản phẩm cố định,<br>
 kết hợp bốn mô hình AI với quy trình xử lý dữ liệu có thể tiếp tục và kiểm tra lại.
 
-[**Tải ứng dụng RC.25**](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.25)
+[**Tải ứng dụng RC.26**](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.26)
+ · [Ghi chú phát hành](RELEASE_NOTES_RC26.md)
  · [Chạy demo từ mã nguồn](RUN_DEMO.md)
  · [Tài liệu kỹ thuật](docs/README.md)
  · [Trạng thái bàn giao](HANDOFF.md)
@@ -30,16 +32,18 @@ Product Classifier V2 là ứng dụng Windows hỗ trợ đội ngũ vận hàn
 
 Thay vì phải mở từng thiết kế và đánh giá thủ công từ đầu, nhân viên có thể xử lý hàng loạt, theo dõi tiến độ, xem lý do phân loại và tập trung vào những dòng gặp lỗi hoặc cần kiểm tra kỹ.
 
-| Quy mô thực nghiệm | Kết quả Recovery | GPU triển khai | Chi phí tham chiếu |
-| :---: | :---: | :---: | :---: |
-| **4.409** sản phẩm | **165/816** dòng được phục hồi | **NVIDIA T4** · 16 GB | **~$0,03** / 20 sản phẩm |
-| Bộ dữ liệu gốc | 20,22% nhóm FAILED | Cloud GPU trên Modal | Dựa trên benchmark RC.24 |
+**RC.26 (Performance Edition)** giữ nguyên bốn mô hình, chính sách phân loại và toàn bộ tính năng Desktop của RC.25. Phần thay đổi là engine xử lý: engine `fast_v2` chạy theo lô trên **một GPU NVIDIA L4**, kèm Recovery thích ứng.
 
-> Đây là bản ứng viên bàn giao **0.4.0-rc.25**, chưa ký số và chưa nghiệm thu đầy đủ trên máy sạch. Các số liệu thực nghiệm trong README được tổng hợp từ các lần chạy trước RC.25; không phải cam kết SLA hay độ chính xác của bản phát hành.
+| Toàn bộ 4.409 sản phẩm | Tổng worker time | Chi phí quan sát | Coverage toàn bộ dữ liệu |
+| :---: | :---: | :---: | :---: |
+| **69m26s** | **75m57s** | **≈ $1,38** | **84,65%** |
+| lịch sử: 430m01s | lịch sử: 468m20s (**nhanh hơn ≈ 6,2×**) | lịch sử: ≈ $7,85 | 543 PER · 3.189 FIX · 677 FAILED |
+
+> Đây là bản **pre-release 0.4.0-rc.26**, **chưa ký số** và **chưa nghiệm thu trên máy sạch**. Recall PER (72,6%) vẫn thấp hơn mục tiêu nghiên cứu nên nhân viên phải rà soát 100% kết quả. Số liệu ở đây là kết quả đo trên một bộ dữ liệu cụ thể, không phải cam kết SLA hay cam kết độ chính xác.
 
 ![Giao diện tổng quan Product Classifier V2](docs/assets/01-tong-quan.png)
 
-*Ảnh giao diện thực tế đã che thông tin nội bộ. Dashboard tổng hợp nhiều phiên đã lưu, có thể gồm các lượt chạy lặp; số liệu trên dashboard không phải kết quả duy nhất của bộ 4.409 sản phẩm.*
+*Ảnh giao diện thực tế (chụp ở RC.25, bố cục RC.26 không đổi) đã che thông tin nội bộ. Dashboard tổng hợp nhiều phiên đã lưu, có thể gồm các lượt chạy lặp; số liệu trên dashboard không phải kết quả duy nhất của bộ 4.409 sản phẩm.*
 
 ## 02 · Bài toán & đối tượng sử dụng
 
@@ -66,12 +70,13 @@ Sản phẩm hỗ trợ quyết định của con người, không thay thế b�
 | Nhóm | Khả năng |
 | --- | --- |
 | **Nhập dữ liệu** | CSV/XLSX, chọn bảng tính, tự nhận diện và khớp cột, chọn phạm vi dòng |
-| **AI phân tích thiết kế** | Kết hợp Qwen3.5, CLIP, RapidOCR và YuNet; xử lý ảnh/PDF theo giới hạn tài nguyên |
-| **Cloud GPU** | Modal Cloud, một GPU NVIDIA T4; quản lý nhiều cấu hình tài khoản và thiết lập AI từ ứng dụng |
-| **Quản lý phiên** | Theo dõi tiến độ, lưu checkpoint, tạm dừng, tiếp tục, lịch sử xử lý |
-| **Automatic Recovery** | Thử lại lỗi có khả năng khôi phục, bảo toàn kết quả đã thành công |
-| **Báo cáo** | Chi tiết phân loại, thống kê theo phiên, xuất năm tệp CSV/XLSX |
-| **Desktop** | Cửa sổ Windows WebView2, giao diện sáng/tối và Local Web dự phòng |
+| **AI phân tích thiết kế** | Kết hợp Qwen3.5-4B, CLIP, RapidOCR và YuNet; xử lý ảnh/PDF theo giới hạn tài nguyên |
+| **Engine `fast_v2`** *(mới)* | Suy luận theo lô (bf16) trên GPU L4, khởi động theo giai đoạn, cache Triton có kiểm tra hash, tải media song song theo host |
+| **Cloud GPU** | Modal Cloud, một GPU NVIDIA L4 (profile `l4-v19`); quản lý nhiều tài khoản, Thiết lập/Cập nhật AI ngay trong ứng dụng |
+| **Quản lý phiên** | Theo dõi tiến độ, checkpoint, tạm dừng, tiếp tục, tự tiếp tục khi container bị thu hồi; **Bỏ phiên / Mở lại phiên** *(mới)* |
+| **Recovery thích ứng** *(mới)* | Chỉ thử lại lỗi có khả năng khôi phục, có sổ ghi (ledger) từng dòng, hoãn lỗi tạm thời thay vì thử lại vô hạn |
+| **Báo cáo** | Chi tiết phân loại, thống kê theo phiên, xuất năm tệp CSV/XLSX có chống chèn công thức |
+| **Desktop** | Cửa sổ Windows WebView2, giao diện sáng/tối, Local Web dự phòng; người dùng không cần Python hay lệnh terminal |
 
 Ứng dụng hỗ trợ tải media tới 140 MiB và giới hạn giải mã tới 120 triệu pixel trong đường xử lý Recovery phù hợp; giới hạn thực tế còn phụ thuộc định dạng, tài nguyên và tính hợp lệ của nguồn dữ liệu. Không phải mọi tệp dưới các ngưỡng này đều xử lý được.
 
@@ -96,7 +101,7 @@ Sản phẩm hỗ trợ quyết định của con người, không thay thế b�
 
 ![Trung tâm xuất năm tệp kết quả](docs/assets/04-xuat-ket-qua.png)
 
-*Trung tâm xuất tệp: một bảng tổng hợp và các nhóm kết quả riêng. Ảnh là một phiên minh họa khác với benchmark GPU ở mục 07; thông tin nội bộ đã được che.*
+*Trung tâm xuất tệp: một bảng tổng hợp và các nhóm kết quả riêng. Ảnh chụp ở RC.25 từ một phiên minh họa; thông tin nội bộ đã được che.*
 
 ### Năm tệp đầu ra
 
@@ -108,7 +113,7 @@ Sản phẩm hỗ trợ quyết định của con người, không thay thế b�
 | `Fixed.csv` | Các dòng được gán FIX |
 | `Failed.csv` | Các dòng lỗi kỹ thuật, cần xử lý lại hoặc kiểm tra thủ công |
 
-Khi hợp nhất kết quả, cần đối soát định danh dòng gốc để tránh mất hoặc trùng sản phẩm. Tổng số dòng PER, FIX và FAILED phải bằng phạm vi đầu vào được chọn.
+Khi hợp nhất kết quả của nhiều phiên (ví dụ lượt chính và một lượt Recovery chạy trên `Failed.csv`), cần đối soát định danh dòng gốc để tránh mất hoặc trùng sản phẩm. Tổng số dòng PER, FIX và FAILED phải bằng phạm vi đầu vào được chọn.
 
 ## 05 · Kiến trúc hệ thống
 
@@ -117,9 +122,9 @@ flowchart TD
     U["Người dùng / Windows Desktop"] --> UI["WebView2 UI"]
     UI --> B["Local backend · Python · SQLite"]
     W["Local Web dự phòng / Demo"] --> B
-    B -->|"AI thật · tài khoản được cấp quyền"| M["Modal Cloud · NVIDIA T4"]
-    M --> P["Tải media hợp lệ · tiền xử lý ảnh/PDF"]
-    P --> Q["Qwen3.5-4B NF4"]
+    B -->|"AI thật · tài khoản được cấp quyền"| M["Modal Cloud · NVIDIA L4 · engine fast_v2"]
+    M --> P["Tải media song song theo host · tiền xử lý ảnh/PDF"]
+    P --> Q["Qwen3.5-4B · bf16 · theo lô"]
     P --> C["CLIP ViT-B/32"]
     P --> O["RapidOCR"]
     P --> Y["YuNet"]
@@ -130,9 +135,9 @@ flowchart TD
     P -->|"Lỗi media"| F["FAILED"]
     D -->|"Lỗi suy luận"| F
     D -->|"Thành công"| S["PER / FIX"]
-    F --> R["Automatic Recovery · lỗi đủ điều kiện"]
+    F --> R["Recovery thích ứng · lỗi đủ điều kiện · ledger"]
     R -->|"Khôi phục được"| S
-    R -->|"Không khôi phục"| E["FAILED còn lại"]
+    R -->|"Không khôi phục / hoãn"| E["FAILED còn lại"]
     S --> K["Checkpoint · hợp nhất kết quả"]
     E --> K
     K --> B
@@ -143,45 +148,52 @@ flowchart TD
 
 | Thành phần | Vai trò |
 | --- | --- |
-| **Qwen3.5-4B NF4** | Phân tích ngữ cảnh và nội dung artwork bằng mô hình đa phương thức |
+| **Qwen3.5-4B** | Phân tích ngữ cảnh và nội dung artwork bằng mô hình đa phương thức; RC.26 chạy bf16 theo lô trên L4 (RC.25: NF4 trên T4) |
 | **CLIP ViT-B/32** | Trích xuất đặc trưng hình ảnh, cung cấp tín hiệu bổ trợ |
 | **RapidOCR** | Nhận diện chữ trên thiết kế |
 | **YuNet** | Cung cấp tín hiệu phát hiện khuôn mặt |
+| **`fast_v2`** | Engine nhanh: batching, khởi động theo giai đoạn, cache Triton có kiểm hash, media song song, Recovery thích ứng |
+| **Deploy profile** | `l4-v19` (digest `06498cf1…`) là cấu hình mặc định đã kiểm chứng; profile cũ `l4-v18`, `t4-v13` dùng để quay lui |
 | **Modal Cloud** | Thực thi inference và xử lý nền trên GPU |
 | **Python / SQLite** | Backend local, quản lý phiên và dữ liệu vận hành |
 | **JavaScript / HTML / CSS / WebView2** | Giao diện ứng dụng Windows |
-| **PowerShell / NSIS** | Công cụ đóng gói và tạo bộ cài |
+| **PowerShell / NSIS / PyInstaller** | Công cụ đóng gói và tạo bộ cài |
 
-Mô hình được chạy trên cloud khi chọn AI thật. Máy người dùng không cần GPU rời để inference. Các phiên cloud đã được thử nghiệm chạy nền khi máy tắt; khả năng tiếp tục phụ thuộc trạng thái job, quyền truy cập, hạ tầng và tài nguyên Modal. Không dùng các tài khoản hoặc nguồn dữ liệu khi chưa được cấp quyền.
+Mô hình được chạy trên cloud khi chọn AI thật. Máy người dùng không cần GPU rời để inference. Phiên cloud chạy nền khi máy tắt và tự tiếp tục khi container bị thu hồi (đã xảy ra một lần trong lượt chạy 4.409 sản phẩm); khả năng tiếp tục vẫn phụ thuộc trạng thái job, quyền truy cập và tài nguyên Modal. Không dùng các tài khoản hoặc nguồn dữ liệu khi chưa được cấp quyền. Chi tiết: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 06 · Đánh giá trên dữ liệu thực tế
 
+Nhãn số liệu: **ĐO** = đo trên job, log hoặc checkpoint thật; **LỊCH SỬ** = kết quả đo của các bản trước, giữ để so sánh; **ƯỚC TÍNH** = suy ra, chưa đo trực tiếp.
+
 ### 6.1. Xử lý toàn bộ bộ dữ liệu 4.409 sản phẩm
 
-| Chỉ số | V2 trước Recovery | V2 sau Recovery* | Thay đổi |
-| --- | ---: | ---: | ---: |
-| PER | 572 | 578 | +6 |
-| FIX | 3.021 | 3.180 | +159 |
-| FAILED | 816 | 651 | −165 |
-| **Phân loại thành công** | **3.593** | **3.758** | **+165** |
-| **Coverage** | **81,49%** | **85,23%** | **+3,74 điểm %** |
-
-\* Kết quả cộng gộp dự kiến từ lần chạy chính và Recovery. Cần đối soát định danh dòng gốc trước khi sử dụng như bộ kết quả chính thức. Chưa đo lại toàn bộ 4.409 dòng bằng kiến trúc RC.25.
+| Chỉ số | Lịch sử (worker T4 NF4) | **RC.26 (L4, fast_v2) · ĐO** |
+| --- | ---: | ---: |
+| Lượt chính: PER / FIX / FAILED | 572 / 3.021 / 816 | 543 / 3.185 / 681 |
+| Lượt chính: worker time | 430m01s (186 lượt thực thi) | **69m26s** (1 lượt, tự tiếp tục sau một lần bị thu hồi container) |
+| Lượt chính: thời gian khởi động | 45m53s | **61 s** |
+| Recovery bổ sung | 38m19s · +6 PER / +159 FIX | **6m31s** · +4 FIX |
+| **Kết quả gộp PER / FIX / FAILED** | 578 / 3.180 / 651 | **543 / 3.189 / 677** |
+| **Coverage** | 85,23% | **84,65%** |
+| **Tổng worker time** | 468m20s | **75m57s** |
 
 **Coverage = số dòng có nhãn PER hoặc FIX / tổng số dòng đầu vào.** Đây là tỷ lệ xử lý được, không phải tỷ lệ dự đoán đúng.
 
-### 6.2. Automatic Recovery
+- Kết quả gộp RC.26 đã được đối soát theo định danh dòng gốc: không thiếu, không trùng; lượt Recovery ghép đúng 1-1 lên các dòng FAILED; năm tệp xuất khớp từng dòng với kết quả đã xác minh.
+- RC.26 phân loại được ít hơn lịch sử 26 dòng (−0,58 điểm %). Nguyên nhân chính: 35 dòng từng là FIX nay là FAILED do mô hình trả kết quả không hợp lệ (`QWEN_INVALID_OUTPUT`, nhiều hơn khi chạy bf16). Các dòng này giữ trạng thái FAILED để rà soát, không bao giờ bị tự gán nhãn.
 
-| Chỉ số | Kết quả đã báo cáo |
-| --- | ---: |
-| Đầu vào Recovery | 816 |
-| Phục hồi thành công | **165 (20,22%)** |
-| Chưa phục hồi | 651 |
-| Worker time | 38 phút 19 giây |
-| Modal execution | 40 phút 13 giây |
-| Số lượt gọi GPU | 1 |
+### 6.2. Recovery
 
-Recovery không tự động biến các dòng lỗi thành FIX. Cơ chế chỉ thử lại lỗi đủ điều kiện, chẳng hạn lỗi media có thể phục hồi, và giữ các lỗi còn lại dưới dạng FAILED. Không vượt quyền truy cập của nguồn dữ liệu.
+| Lượt | Đầu vào | Phục hồi | Thời gian | Ghi chú |
+| --- | ---: | ---: | ---: | --- |
+| Recovery thích ứng trong lượt chính RC.26 · ĐO | 393 dòng đủ điều kiện | 170 | nằm trong 69m26s | ghi ledger từng dòng |
+| Recovery bổ sung RC.26 · ĐO | 681 | 4 FIX | 6m31s | kết quả được dùng cho số liệu gộp |
+| Benchmark Recovery riêng (worker V19) · ĐO | 816 FAILED của lượt lịch sử | **174** (5 PER, 169 FIX) | **9m12s** | bài đo riêng, **không** gộp vào số liệu production |
+| Recovery lịch sử · LỊCH SỬ | 816 | 165 (6 PER, 159 FIX) | 38m19s | worker đời trước |
+
+Recovery không tự động biến các dòng lỗi thành FIX. Cơ chế chỉ thử lại lỗi đủ điều kiện, không vượt quyền truy cập của nguồn dữ liệu.
+
+**677 dòng FAILED còn lại (ĐO):** 502 lỗi nguồn vĩnh viễn (404/410, bị từ chối truy cập, vượt giới hạn an toàn, không giải mã được) · 111 lỗi tạm thời đã hoãn (timeout, 5xx; lịch sử chưa từng phục hồi được) · 49 `QWEN_INVALID_OUTPUT` · 6 host chưa được duyệt · 9 chưa xác định mã lỗi.
 
 ### 6.3. So sánh các mốc nghiên cứu
 
@@ -189,120 +201,109 @@ Recovery không tự động biến các dòng lỗi thành FIX. Cơ chế chỉ
 | --- | ---: | ---: | ---: |
 | V1 Kaggle ban đầu | 3.716 | 693 | 84,28% |
 | V1 sau Postprocessing | 3.730 | 679 | 84,60% |
-| V2 trước Recovery | 3.593 | 816 | 81,49% |
-| **V2 sau Recovery*** | **3.758** | **651** | **85,23%** |
+| V2 trước Recovery (lịch sử) | 3.593 | 816 | 81,49% |
+| V2 sau Recovery (lịch sử) | 3.758 | 651 | 85,23% |
+| **RC.26 sau Recovery (ĐO, đã đối soát)** | **3.732** | **677** | **84,65%** |
 | V1 Kaggle Final | 3.882 | 527 | 88,05% |
 
-V2 sau Recovery vẫn thấp hơn V1 Final 124 sản phẩm xử lý thành công. Giá trị của V2 là chuyển quy trình nghiên cứu trên notebook thành ứng dụng desktop có quản lý phiên, xử lý nền, Recovery và xuất tệp thống nhất — không phải tuyên bố vượt V1 về mọi chỉ số.
+RC.26 vẫn thấp hơn V1 Final 150 sản phẩm xử lý thành công. Giá trị của RC.26 là tốc độ và chi phí (mục 08) với chất lượng phân loại tương đương bản trước, không phải tuyên bố vượt V1 về mọi chỉ số.
 
-### 6.4. Chất lượng phân loại và giới hạn đánh giá
+### 6.4. Chất lượng phân loại (đánh giá bằng nhãn người)
 
-Dự án đã có benchmark nghiên cứu 600 mẫu gán nhãn thủ công. Xem [BENCHMARK_BASELINE.md](BENCHMARK_BASELINE.md) để hiểu phương pháp đánh giá và đường cơ sở. README này không gán các chỉ số accuracy, precision, recall hoặc F1 của một bản nghiên cứu cho RC.25, vì chưa có bảng đánh giá độc lập đầy đủ của bản bàn giao trong số liệu tổng kết.
+Đánh giá trên benchmark 600 mẫu gán nhãn thủ công, đối chiếu với kết quả production RC.26 đã gộp. **528/597** nhãn khớp chính xác dòng dữ liệu; 69 nhãn có tham chiếu media khác dữ liệu job nên không được ghép (không nới cách ghép).
 
-Các chỉ số coverage, throughput và tính nhất quán GPU ở đây không thay thế đánh giá chất lượng nhãn. Confidence do hệ thống xuất cũng không nên được hiểu mặc định là xác suất đã hiệu chỉnh.
+| Chỉ số (ĐO) | Lịch sử (gộp) | **RC.26** | Mục tiêu nghiên cứu |
+| --- | ---: | ---: | ---: |
+| Precision PER | 97,2% | **98,9%** | ≥ 97% · đạt |
+| Recall PER | 72,6% | **72,6%** | ≥ 85% · **chưa đạt** |
+| Macro-F1 | 85,5% | **86,0%** | ≥ 90% · **chưa đạt** |
+| Coverage trên tập benchmark | 94,9% | **94,7%** | ≥ 93% · đạt |
 
-## 07 · Benchmark GPU — T4 vs L4
+- Khác biệt giữa RC.26 và lịch sử không có ý nghĩa thống kê (McNemar, p = 0,81).
+- Trên tập kiểm tra theo nhóm (208 mẫu), recall PER chỉ 58,3% và Macro-F1 79,4%. **Recall PER thấp là hạn chế đã biết**: hệ thống bỏ sót khoảng một phần tư số PER, nên rà soát của con người là bắt buộc.
+- Phương pháp và đường cơ sở: [BENCHMARK_BASELINE.md](BENCHMARK_BASELINE.md). Confidence do hệ thống xuất không nên được hiểu mặc định là xác suất đã hiệu chỉnh.
 
-Hai GPU được thử trên cùng pipeline RC.24. T4 là cấu hình bàn giao của RC.25; L4 là phương án nghiên cứu.
+## 07 · Benchmark GPU
+
+### RC.26 · L4 với engine `fast_v2` (ĐO)
+
+| Bài thử | RC.24/RC.25 trên T4 (LỊCH SỬ, worker time) | **L4 + `fast_v2` (ĐO, thời gian người dùng chờ)** | PER / FIX / FAILED trên L4 |
+| --- | ---: | ---: | --- |
+| 21 sản phẩm · dòng 600–620 | 2m17s | **41,2 s** | 0 / 19 / 2 |
+| 100 sản phẩm · dòng 600–699 | 10m36s | **115 s** · ≈ $0,04 | 3 / 92 / 5 |
+| 4.409 sản phẩm | 430m01s | **69m26s** · ≈ $1,38 | 543 / 3.185 / 681 |
+
+Bài 21 và 100 sản phẩm chạy trên worker V19, có mã thực thi trùng từng byte với worker RC.26. Hai cách đo khác nhau (worker time so với thời gian người dùng chờ, đã gồm khởi động), nên hệ số tăng tốc của từng bài chỉ mang tính tham khảo; so sánh chính xác nhất là bài 4.409 sản phẩm ở mục 6.1.
+
+**Quyết định RC.26:** chuyển sang **một GPU NVIDIA L4**. Với pipeline RC.24, L4 chỉ nhanh hơn T4 khoảng 7% nhưng tốn hơn khoảng 13% nên RC.25 chọn T4. Engine `fast_v2` (bf16, chạy theo lô, cần bộ nhớ 24 GB) khai thác được L4, nên trên L4 nó vừa nhanh hơn vừa rẻ hơn rõ rệt.
+
+<details>
+<summary><strong>Benchmark lịch sử RC.24 · T4 vs L4 (pipeline cũ, giữ để tham chiếu)</strong></summary>
 
 | GPU | Kiến trúc | VRAM | Giá GPU tham chiếu tại thời điểm nghiên cứu |
 | --- | --- | ---: | ---: |
-| **NVIDIA T4** | Turing | 16 GB | $0,54/giờ |
+| NVIDIA T4 | Turing | 16 GB | $0,54/giờ |
 | NVIDIA L4 | Ada Lovelace | 24 GB | $0,7416/giờ |
 
-Giá GPU tham chiếu không bao gồm mọi thành phần compute. Chi phí quan sát bên dưới được ước tính từ biến động credit workspace, không phải giá niêm yết hiện hành hay hóa đơn tách riêng theo job.
-
-### Bài thử 21 sản phẩm · dòng 600–620
-
-| Chỉ số | T4 | L4 |
+| Bài thử 100 sản phẩm (600–699) | T4 | L4 |
 | --- | ---: | ---: |
-| Worker time | **2m 17s** | 2m 33s |
-| Modal execution | **2m 38s** | 2m 52s |
-| Credit ước tính | $0,03 | $0,03 |
-| PER / FIX / FAILED | 0 / 20 / 1 | 0 / 20 / 1 |
-| Coverage | 95,24% | 95,24% |
-
-Nhãn và confidence được báo cáo trùng nhau ở cả 21 dòng.
-
-### Bài thử 100 sản phẩm · dòng 600–699
-
-| Chỉ số | T4 | L4 |
-| --- | ---: | ---: |
-| Worker time | 10m 36s | **9m 49s** |
-| Modal execution | 11m 48s | **10m 27s** |
-| Thời gian worker / sản phẩm | 6,36 s | **5,89 s** |
-| Throughput worker | 566 SP/giờ | **611 SP/giờ** |
+| Worker time | 10m 36s | 9m 49s |
+| Modal execution | 11m 48s | 10m 27s |
 | PER / FIX / FAILED | 4 / 92 / 4 | 4 / 92 / 4 |
-| Coverage | 96% | 96% |
-| Credit ước tính | **$0,15** | $0,17 |
+| Credit ước tính | $0,15 | $0,17 |
 
-L4 giảm khoảng **7,39% worker time** so với T4, nhưng mức credit quan sát tăng khoảng **13,33%**. Hai GPU có cùng số lượng nhãn trong bài thử 100 dòng, chưa đối chiếu đầy đủ từng dòng. Hai bài thử cũng có phạm vi dữ liệu chồng lấp; không xem chúng như hai mẫu độc lập.
+Bài thử 21 sản phẩm (600–620): T4 2m17s, L4 2m33s, cùng 0 / 20 / 1. Giá GPU tham chiếu không bao gồm mọi thành phần compute; credit được ước tính từ biến động số dư, không phải hóa đơn tách riêng theo job.
 
-**Quyết định:** chọn NVIDIA T4 để cân bằng tốc độ, chi phí và độ ổn định trong phạm vi thử nghiệm. Không suy rộng kết quả sang mọi loại dữ liệu hay mọi GPU.
+</details>
 
 ## 08 · Chi phí & thời gian vận hành
 
-### Lần chạy toàn bộ và Recovery (số liệu lịch sử)
+| Hạng mục | Lịch sử | RC.26 | Nguồn số liệu RC.26 |
+| --- | ---: | ---: | --- |
+| Phân loại 4.409 sản phẩm | ≈ $7,85 · 430m01s | **≈ $1,38 · 69m26s** | ĐO (chênh lệch credit workspace) |
+| Recovery bổ sung | ≈ $0,58 · 38m19s | ≈ $0,11–0,13 · 6m31s | thời gian ĐO, chi phí ƯỚC TÍNH theo worker time |
+| **Tổng** | **≈ $8,43 · 468m20s** | **≈ $1,5 · 75m57s** | giảm ≈ 82% chi phí, nhanh hơn ≈ 6,2× |
+| Khởi động lượt chính | 45m53s | 61 s | ĐO |
 
-| Hạng mục | Worker time | Credit ước tính |
-| --- | ---: | ---: |
-| Phân loại 4.409 sản phẩm | ~7h 10m | $7,85 |
-| Recovery 816 sản phẩm | 38m 19s | $0,58 |
-| **Tổng** | **~7h 48m** | **$8,43** |
+Chi phí quan sát được ước tính từ biến động credit của workspace Modal, không phải hóa đơn tách riêng theo job hay giá niêm yết hiện hành. Chưa tính nhân sự, máy tính và các dịch vụ khác.
 
-Lần chạy chính dùng worker đời trước: 186 lượt thực thi, wall-clock khoảng 11h 37m. Worker time chỉ tính thời gian worker được ghi nhận; không đồng nhất với thời gian người dùng chờ hoàn tất.
+### Dự toán lô sản phẩm mới (ƯỚC TÍNH)
 
-Chi phí bình quân theo tổng credit ước tính: khoảng $1,91/1.000 sản phẩm đầu vào. Chi phí riêng Recovery có thể bao gồm các lần chạy mẫu liên quan. Tổng credit phát triển và thử nghiệm được báo cáo ở mốc tổng kết là $10,08; không phải toàn bộ chi phí dự án (chưa tính nhân sự, máy tính và các dịch vụ khác).
+| Số sản phẩm | Thời gian ước tính | Credit ước tính | Cơ sở |
+| ---: | ---: | ---: | --- |
+| 100 | ≈ 2 phút | ≈ $0,04 | ĐO: 115 s, dòng 600–699 |
+| 1.000 | ≈ 17 phút | ≈ $0,31–0,40 | ngoại suy |
+| 4.409 | ≈ 70 phút | ≈ $1,38 | ĐO: lượt chính |
+| 10.000 | ≈ 2h40m | ≈ $3,1–4,0 | ngoại suy |
 
-### Dự toán lô sản phẩm mới
-
-| GPU | Lô 20 sản phẩm | Worker time ngoại suy | Khoảng thời gian tham chiếu |
-| --- | ---: | ---: | ---: |
-| **T4** | **~$0,03** | ~2m 07s | ~2–3 phút |
-| L4 | ~$0,034 | ~1m 58s | ~2–3 phút |
-
-Dự toán theo benchmark 100 dòng, đối chiếu bài thử 21 dòng. Với tỷ giá giả định 26.000 VND/USD, $0,03 tương đương **780 đồng**; khoảng 39 đồng trên mỗi sản phẩm đầu vào. Tỷ giá này chỉ dùng minh họa, không phải tỷ giá hiện hành.
-
-<details>
-<summary><strong>Bảng ngoại suy theo quy mô — NVIDIA T4</strong></summary>
-
-| Số sản phẩm | Worker time ước tính | Credit ước tính |
-| ---: | ---: | ---: |
-| 20 | ~2m 07s | $0,03 |
-| 50 | ~5m 18s | $0,075 |
-| 100 | 10m 36s | $0,15 |
-| 500 | ~53m | $0,75 |
-| 1.000 | ~1h 46m | $1,50 |
-| 4.409 | ~7h 47m | $6,61 |
-| 10.000 | ~17h 40m | $15,00 |
-
-Công thức: `worker_seconds ≈ n × 6,36`; `credit_USD ≈ n × 0,0015`.
-
-Không tính chính xác cold start, queue, lưu trữ, CPU, RAM, retry hay các yếu tố có thể thay đổi giữa lô. Đây là ngoại suy tuyến tính, không phải benchmark toàn bộ RC.25.
-
-</details>
+Công thức ngoại suy: `thời gian ≈ 61 s khởi động + n × 0,95 s`; `credit ≈ n × $0,0003–0,0004` (cận dưới theo lượt 4.409 sản phẩm, cận trên theo bài 100 sản phẩm). Không tính chính xác hàng đợi, container bị thu hồi, retry hay khác biệt giữa các bộ dữ liệu (tỷ lệ media lỗi, kích thước tệp). Với tỷ giá giả định 26.000 VND/USD, lô 100 sản phẩm khoảng **1.040 đồng**; tỷ giá chỉ dùng minh họa.
 
 ## 09 · Tải và trải nghiệm
 
 ### Cách 1 — Dùng ứng dụng Windows (khuyến nghị cho người dùng cuối)
 
-Tải từ [GitHub Releases · v0.4.0-rc.25](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.25).
+Tải từ [GitHub Releases · v0.4.0-rc.26](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.26).
 
-| Tệp | Dung lượng hiển thị trên GitHub | Mục đích |
+| Tệp | Kích thước | SHA-256 |
 | --- | ---: | --- |
-| `ProductClassifierV2-0.4.0-rc.25-x64-Setup.exe` | 24,5 MB | Bản cài đặt |
-| `ProductClassifierV2-0.4.0-rc.25-x64-Portable.zip` | 31,4 MB | Bản giải nén và sử dụng |
-| `SHA256.json` | ~1,08 KB | Manifest kiểm tra tính toàn vẹn và nguồn build |
+| `ProductClassifierV2-0.4.0-rc.26-x64-Setup.exe` | 25.899.792 byte (≈ 25,9 MB) | `2ff131099aefbb95e049042f2db4a82740a267456c767d090065daeb06ab2f96` |
+| `ProductClassifierV2-0.4.0-rc.26-x64-Portable.zip` | 33.124.314 byte (≈ 33,1 MB) | `5f57606515d064f1fbd9a38eb21a548a91b9f1285914fa2fa0e49101d51490b2` |
+| `SHA256.json` | 1.108 byte | manifest kiểm tra tính toàn vẹn và nguồn build |
 
-Portable đã được kiểm tra ZIP và danh sách tệp trong phạm vi kiểm tra cục bộ. Setup khớp hash với manifest nhưng chưa được kiểm tra trực tiếp toàn bộ nội dung nhúng. Cả hai bản chưa ký số; Windows có thể hiển thị cảnh báo. Chỉ sử dụng artifact từ nguồn tin cậy, kiểm tra hash, quét bảo mật và tuân thủ chính sách thiết bị của tổ chức.
+- **Setup:** cài cho người dùng hiện tại, không cần quyền admin, tạo shortcut Desktop và Start Menu. Cài đè lên RC.25 giữ nguyên tài khoản, phiên, job và tệp xuất.
+- **Portable:** giải nén và chạy `ProductClassifierV2.exe`.
+- Không cần Python, PowerShell, `PYTHONPATH` hay biến môi trường. Lần đầu mở: **Cài đặt & Kết nối** → kết nối tài khoản Modal của bạn → **Thiết lập AI**.
+- Cả hai bản **chưa ký số**; Windows SmartScreen có thể cảnh báo. Đối chiếu SHA-256 trước khi chạy: `Get-FileHash .\<tên tệp> -Algorithm SHA256`.
 
-Yêu cầu: Windows x64, WebView2 Runtime tương thích cho Desktop, kết nối mạng và tài khoản Modal được cấp quyền nếu sử dụng AI thật. Không cần tự cài Python cho bản đóng gói.
+Yêu cầu: Windows 10/11 x64, WebView2 Runtime (không có thì ứng dụng mở giao diện bằng trình duyệt mặc định), kết nối mạng và tài khoản Modal được cấp quyền nếu dùng AI thật.
+
+Cài đặt, cập nhật và quay lui: [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md).
 
 ### Cách 2 — Chạy từ mã nguồn (dành cho kỹ sư)
 
 Chế độ demo local cho phép trải nghiệm luồng ứng dụng mà không cần chạy GPU thật. Demo là mô phỏng kỹ thuật, không dùng để đánh giá mô hình.
 
-Xem **[RUN_DEMO.md](RUN_DEMO.md)** để tạo môi trường Python 3.12, chạy Local Web và thực hiện kiểm thử cơ bản.
+Xem **[RUN_DEMO.md](RUN_DEMO.md)** để tạo môi trường Python 3.12, chạy Local Web hoặc cửa sổ Desktop và thực hiện kiểm thử cơ bản.
 
 ### Cách 3 — Triển khai AI thật
 
@@ -312,23 +313,23 @@ Tham khảo [mục lục tài liệu vận hành](docs/README.md) và [HANDOFF.m
 
 ```text
 Product-Classifier-V2/
-├── src/product_classifier/   # AI Engine, policy, backend, UI
-├── packaging/windows/       # Desktop shell, build.ps1, NSIS
-├── verification/            # Kiểm chứng, bundle và Modal worker
+├── src/product_classifier/   # AI Engine, policy, backend, UI, fast_v2, deploy profile
+├── packaging/windows/       # Desktop shell, build.ps1, NSIS, third-party notices
+├── verification/            # Kiểm chứng, benchmark, qa_audit, Modal worker
 ├── tests/                   # Kiểm thử, fixture tổng hợp
 ├── scripts/                 # Công cụ chạy local
 ├── docs/                    # Hướng dẫn vận hành và kỹ thuật
 │   └── assets/              # Ảnh giao diện công khai
 ├── evidence/                # Manifest và bằng chứng đã kiểm tra
-├── README.md
-├── RUN_DEMO.md
-├── HANDOFF.md
+├── README.md · RUN_DEMO.md · HANDOFF.md · RELEASE_NOTES_RC26.md
 └── pyproject.toml
 ```
 
-Mã nguồn và các tài liệu bảo trì nằm trên `main`. Bộ cài được phân phối qua GitHub Releases, không commit vào cây mã nguồn. Tag `v0.4.0-rc.25` trỏ về commit nguồn build `236f2596a6673a33953da2283249618754efd110`; vì vậy snapshot source của Release không bao gồm các chỉnh sửa tài liệu sau build.
+Mã nguồn và tài liệu bảo trì nằm trên `main`. Bộ cài được phân phối qua GitHub Releases, không commit vào cây mã nguồn.
 
-Tài liệu nghiên cứu đã lưu trữ, dữ liệu khách hàng, notebook gốc, model weights, checkpoint, môi trường Python và credential không thuộc cây mã nguồn phát hành hiện tại.
+**Nguồn gốc bản build RC.26:** bộ cài được build từ commit nội bộ `36eb2fe1fc57ed60f478da69a2d30e3a5b9b7ada` (`SHA256.json`: `source_commit`, `source_dirty=false`). Commit đó không được công bố vì tài liệu nội bộ kèm theo chứa định danh workspace và máy phát triển. Tag `v0.4.0-rc.26` trỏ về commit công khai có **toàn bộ mã nguồn, test, công cụ đóng gói và kiểm chứng trùng từng byte** với commit build (cùng tree hash); chỉ tài liệu được khử nhạy cảm. Cách tự kiểm tra: [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md#nguồn-gốc-bản-build).
+
+Dữ liệu khách hàng, notebook gốc, model weights, checkpoint, môi trường Python và credential không thuộc cây mã nguồn.
 
 | Tài liệu | Nội dung |
 | --- | --- |
@@ -337,24 +338,41 @@ Tài liệu nghiên cứu đã lưu trữ, dữ liệu khách hàng, notebook g�
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Thiết kế hệ thống |
 | [BENCHMARK_BASELINE.md](BENCHMARK_BASELINE.md) | Đường cơ sở nghiên cứu |
 | [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md) | Tiêu chí nghiệm thu |
+| [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md) | Ghi chú phát hành, cài đặt, cập nhật, quay lui |
+| [RELEASE_ACCEPTANCE_RC26.md](RELEASE_ACCEPTANCE_RC26.md) | Biên bản nghiệm thu RC.26 |
+| [FINAL_QA_REPORT.md](FINAL_QA_REPORT.md) | Báo cáo QA, phát hiện và trạng thái |
+| [PERFORMANCE_OPTIMIZATION.md](PERFORMANCE_OPTIMIZATION.md) | Nhật ký kỹ thuật tối ưu hiệu năng |
 | [HANDOFF.md](HANDOFF.md) | Bàn giao, hash, giới hạn còn tồn tại |
 | [docs/README.md](docs/README.md) | Mục lục tài liệu vận hành |
 
 ## 11 · Trạng thái kiểm thử & phát hành
 
+| Hạng mục | Kết quả RC.26 (ĐO) |
+| --- | --- |
+| Full suite (CPython 3.12.6, không `PYTHONPATH`) | **691 passed, 0 failed** |
+| Test chập chờn WinError 10053 | Là lỗi thật của server; đã sửa, không nới assertion (tái hiện 172/600 → 0/600) |
+| Kiểm thử cửa sổ Desktop thật (nhập CSV/XLSX, lưu tệp xuất, liên kết ngoài, hộp thoại đăng nhập, chặn đóng) | pass (chạy từ mã nguồn RC.26) |
+| Build | `source_dirty=false`; 47 tệp nguồn worker trong gói trùng nội dung với commit build (28 trùng byte, 19 chỉ khác ký tự xuống dòng CRLF của checkout Windows); không có PyMuPDF trong gói Desktop; có `THIRD_PARTY_NOTICES.txt` |
+| Khởi chạy Portable | giao diện sẵn sàng sau **1,6–2,1 s**; `--self-check` pass; Demo + xuất tệp pass |
+| Cài đè lên RC.25 đang dùng | pass; mở lại bằng shortcut sau **2,2 s**; giữ nguyên **845/845** tệp dữ liệu người dùng và **46** phiên |
+| Máy sạch · ký số · mở `Combined.xlsx` bằng Excel | **Chưa thực hiện** |
+
+Kết quả trên đo trên máy phát triển, không phải CI. Danh sách việc còn lại trên máy sạch: [RELEASE_ACCEPTANCE_RC26.md](RELEASE_ACCEPTANCE_RC26.md) mục 7.
+
+<details>
+<summary><strong>Trạng thái RC.25 (lịch sử)</strong></summary>
+
 | Hạng mục | Kết quả báo cáo |
 | --- | --- |
-| Suite offline trước dọn repo | 397/397 ở lần chạy cuối được báo cáo trong tổng kết |
+| Suite offline trước dọn repo | 397/397 ở lần chạy cuối được báo cáo |
 | Sau dọn repo | 333 PASS, 1 FAIL do thiếu `clr_loader` ở môi trường đó |
-| Kiểm thử tập trung Desktop / packaging / lifecycle với dependencies đầy đủ | **24/24 PASS** |
+| Kiểm thử tập trung Desktop / packaging / lifecycle | 24/24 PASS |
 | Portable | 1.178 mục, kiểm tra ZIP và hash đạt |
-| Setup | Hash khớp; chưa kiểm tra trực tiếp payload nhúng |
-| Chạy từ source | Local UI khởi động, HTTP 200 được ghi nhận |
 | Windows sạch / nghiệm thu nghiệp vụ | Chưa hoàn tất |
 
-Các suite trên có phạm vi khác nhau, không cộng số test hoặc dùng kết quả tập trung để tuyên bố toàn bộ suite sau dọn repo đã PASS. Số liệu được tổng hợp từ báo cáo phát triển, không phải kết quả CI trực tiếp của README.
+RC.25 được phát hành dưới nhãn Pre-release ngày 04/12/2026 và vẫn có trên trang Releases để quay lui.
 
-Bản **RC.25** đã được phát hành dưới nhãn **Pre-release** ngày 04/12/2026. Phần phát triển bản ứng viên đã hoàn thành; vẫn cần nghiệm thu trên môi trường sử dụng thực tế.
+</details>
 
 ## 12 · Hành trình phát triển
 
@@ -366,7 +384,8 @@ Bản **RC.25** đã được phát hành dưới nhãn **Pre-release** ngày 04
 | RC.01–RC.19 | Quản lý phiên, giao diện, checkpoint, xử lý nền |
 | RC.20–RC.23 | Recovery và cải thiện xử lý media lớn |
 | RC.24 | Benchmark T4/L4, lựa chọn GPU triển khai |
-| **RC.25** | **Desktop WebView2, đóng gói Windows và phát hành GitHub** |
+| RC.25 | Desktop WebView2, đóng gói Windows và phát hành GitHub |
+| **RC.26** | **Engine `fast_v2` trên L4, Recovery thích ứng: 4.409 sản phẩm từ 430 phút xuống 69 phút** |
 
 ---
 
@@ -377,6 +396,7 @@ Bản **RC.25** đã được phát hành dưới nhãn **Pre-release** ngày 04
 *Từ nghiên cứu AI đến ứng dụng có thể bàn giao.*
 
 [Repository](https://github.com/Hungnguyencode/Product-Classifier-V2)
+ · [Release RC.26](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.26)
  · [Release RC.25](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.25)
  · [Demo](RUN_DEMO.md)
 

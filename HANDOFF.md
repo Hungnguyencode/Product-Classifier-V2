@@ -1,52 +1,77 @@
-# HANDOFF — Product Classifier V2, bản ứng viên bàn giao RC.25 (Desktop Edition)
+# HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
 
-Cập nhật 04/12/2026. **RC.25 là phiên bản chính thức cần bảo toàn.** RC.25 = RC.23 (T4, Recovery theo V1) + giao diện mở trong cửa sổ Windows (WebView2). Không đổi gì trong `src/`: model, prompt, policy, Recovery, worker Modal và UI giữ nguyên RC.23. RC.24 (L4) chỉ là nghiên cứu, không bàn giao.
+Cập nhật 05/12/2026. **RC.26 (`0.4.0-rc.26`) là bản ứng viên bàn giao hiện hành.** RC.26 = RC.25 Desktop Edition + engine nhanh `fast_v2` trên **một GPU L4** (profile `l4-v19`) + Recovery thích ứng. Bản này đã chạy production trên toàn bộ 4.409 sản phẩm, và phần tối ưu hiệu năng đã đóng.
+- Ghi chú phát hành: [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md)
+- Nghiệm thu: [RELEASE_ACCEPTANCE_RC26.md](RELEASE_ACCEPTANCE_RC26.md)
+- QA: [FINAL_QA_REPORT.md](FINAL_QA_REPORT.md)
+- Kỹ thuật: [PERFORMANCE_OPTIMIZATION.md](PERFORMANCE_OPTIMIZATION.md) mục 13–21
+
+Các tài liệu này là bản công khai đã khử nhạy cảm.
 
 ## 1. Bàn giao gì
 | Mục | Giá trị |
 |---|---|
-| Commit đã build | `236f2596a6673a33953da2283249618754efd110` (`feat(desktop): RC.25 Desktop Edition`) |
-| Manifest | `SHA256.json`: `source_commit=236f259…`, `source_dirty=false`, `signed=false` (chưa ký số) |
-| `ProductClassifierV2-0.4.0-rc.25-x64-Setup.exe` | 25.705.255 byte, sha256 `7c6d2d77c14ef08a46c21828d62e646a888cd382bd1909d7b16f7e09a2231a22` |
-| `ProductClassifierV2-0.4.0-rc.25-x64-Portable.zip` | 32.874.250 byte, sha256 `e99667a4ee312b43224a13c2d3cd795e1e6f21d788afb6d5b95b0e8915426b75` |
-| `ProductClassifierV2.exe` (trong gói) | sha256 `302caced2c3db146c080817e6cc39990af1f69af750f901c8f003b7590278db9` |
-| Nơi phát hành | GitHub Releases, **pre-release** `v0.4.0-rc.25` (Setup, Portable, `SHA256.json`). Bộ cài không nằm trong Git; bản gốc ở `runtime/r04-dist/0.4.0-rc.25/` |
-| Fingerprint worker (compatibility) | `39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd` (= RC.23, chuyển RC.23 ↔ RC.25 không cần Cập nhật AI) |
-| Fingerprint bundle job | `f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8` |
-| GPU | **T4, một GPU (`CUDA:0`)**, không có lựa chọn GPU trong giao diện |
-| Model/policy | 4 model đã ghim (Qwen3.5-4B NF4, CLIP, YuNet, RapidOCR), chỉ `PER`/`FIX` nghiệp vụ, `FAILED` là trạng thái kỹ thuật |
+| Commit build | `36eb2fe1fc57ed60f478da69a2d30e3a5b9b7ada`, nội bộ, không công bố. `SHA256.json`: `source_dirty=false`, `signed=false` |
+| Tag công khai | `v0.4.0-rc.26` → `42e4c71`. Mã nguồn, test, đóng gói và kiểm chứng trùng tree hash với commit build (`RELEASE_NOTES_RC26.md`, mục Nguồn gốc) |
+| `ProductClassifierV2-0.4.0-rc.26-x64-Setup.exe` | 25.899.792 byte, sha256 `2ff131099aefbb95e049042f2db4a82740a267456c767d090065daeb06ab2f96` |
+| `ProductClassifierV2-0.4.0-rc.26-x64-Portable.zip` | 33.124.314 byte, sha256 `5f57606515d064f1fbd9a38eb21a548a91b9f1285914fa2fa0e49101d51490b2` |
+| `ProductClassifierV2.exe` (trong gói) | sha256 `07718498b885c9e61304cdf730a6d9beff0b6784dfaced0647f111f9d1c2958a` |
+| Phân phối | GitHub Releases (pre-release); không commit bộ cài vào cây mã nguồn |
+| Fingerprint worker | `4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b` |
+| Fingerprint bundle job | `3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118` (giống V19: job đã lưu tiếp tục được) |
+| Profile mặc định | `l4-v19`, digest `06498cf15ea226ec2e2f04d74923968caa4297268cfa3e2271252d035cc04d0c` (15 biến, `FINAL_QA_REPORT.md` mục 6) |
+| GPU | **L4, một GPU** |
+| Model/policy | 4 model đã ghim (Qwen3.5-4B, CLIP, YuNet, RapidOCR); policy `v2-po-direction-1`; chỉ `PER`/`FIX` là nhãn nghiệp vụ, `FAILED` là trạng thái kỹ thuật. Parser V2.1, Prewarm, Hybrid: **tắt** |
 
-## 2. Đã xác minh
-- Hai artifact khớp `SHA256.json` về sha256 (tính lại ngày 04/12/2026, chỉ đọc).
-- Gói Portable: 1.178 mục, `testzip` sạch, không có `admin.json`, `kaggle.json`, `.env`, `.sqlite*`, `.csv`, `.xlsx`, `.key`, notebook, `verification/`; không có khóa/token thật trong nội dung (chỉ chuỗi ví dụ trong docstring của Modal SDK). Setup.exe (NSIS) không giải nén được trong môi trường kiểm tra nên chưa quét nội dung; nó đóng cùng payload với Portable theo `build.ps1`.
-- Kết quả QA khi build RC.25: xem [RC25_DESKTOP_EDITION_VI.md](docs/engineering/RC25_DESKTOP_EDITION_VI.md) và `evidence/RC25_DESKTOP_EDITION_QA.json`.
-- Dọn dẹp repo (04/12/2026): kết quả test sau khi dọn ghi ở mục 7.
+## 2. Kết quả production (ĐO, 05/12/2026)
+| | Lịch sử | RC.26 |
+|---|---|---|
+| Lượt chính 4.409 dòng: worker time | 430m01s (186 lượt), khởi động 45m53s | **69m26s**, khởi động 61 s |
+| Lượt chính: PER / FIX / FAILED | 572 / 3.021 / 816 | 543 / 3.185 / 681 |
+| Recovery bổ sung | 38m19s: 6 PER / 159 FIX / 651 FAILED | 6m31s: 0 PER / 4 FIX / 677 FAILED |
+| **Gộp** | 578 / 3.180 / 651, coverage 85,23% | **543 / 3.189 / 677, coverage 84,65%, worker time 75m57s** |
+| Chi phí quan sát | ≈ $7,85 + $0,58 | ≈ $1,38 + Recovery (chưa đo riêng, ƯỚC TÍNH ≈ $0,11–0,13) |
+| Chất lượng (528 nhãn người) | P 0,972 / R 0,726 / Macro-F1 0,855 | **P 0,989 / R 0,726 / Macro-F1 0,860**, coverage nhãn 0,947 |
 
-## 3. Chưa xác minh (NOT TESTED)
-- Chạy RC.25 trên máy sạch của công ty; đăng nhập Modal, deploy và inference end-to-end từ bản cài đóng gói.
-- Ký số Authenticode; mở `Combined.xlsx` bằng Excel gốc; G5-B/G6/G7 trong [R06](docs/R06_PRODUCT_HANDOVER_GUIDE_VI.md) mục 14.
-- Quay Modal từ worker RC.24 (v10) về RC.23/RC.25 trên workspace thật (chỉ phân tích và mô phỏng offline, mục 5).
-- Chất lượng phân loại ngoài mẫu đã đo. **Nhân viên phải rà soát 100% PER/FIX/FAILED.**
+- **Đối soát theo ID:** không thiếu, không trùng dòng; Recovery gộp đúng 1-1 lên dòng FAILED; 5 tệp xuất khớp từng dòng.
+- **Preempt:** lượt chính bị Modal thu hồi container một lần và tự tiếp tục.
+- **Benchmark riêng, không gộp vào số liệu trên:** Recovery 816 FAILED gốc, 9m12s, 5 PER / 169 FIX / 642 FAILED.
 
-## 4. Hạn chế đã biết
-- Máy không có Microsoft Edge WebView2 Runtime: ứng dụng quay về launcher cũ + trình duyệt mặc định (xem tài liệu RC.25).
-- Tải media lớn (>30 MiB) phụ thuộc nguồn ảnh và mạng; có thể `PARTIAL` do `FETCH_TIMEOUT`, bấm Tiếp tục để hoàn tất.
-- Dòng media lỗi hoặc Qwen trả kết quả không hợp lệ vẫn là `FAILED` có chủ đích.
-- Bản sửa Recovery (RC.23) chỉ có hiệu lực sau khi worker trên Modal được **Cập nhật AI**; worker v6/v7 chỉ theo dõi và tải kết quả phiên cũ.
-- Bộ cài chưa ký số: Windows SmartScreen sẽ cảnh báo.
+## 3. Hạn chế đã biết
+- **Recall PER thấp (0,726; tập kiểm tra 0,583).** Nhân viên phải rà soát 100% PER/FIX/FAILED. Không tự suy ra PER từ khuôn mặt, tên hay thú cưng.
+- 677 dòng FAILED (`RELEASE_ACCEPTANCE_RC26.md` mục 3):
+  - 502 lỗi nguồn vĩnh viễn;
+  - 111 lỗi tạm thời đã hoãn;
+  - 49 `QWEN_INVALID_OUTPUT`;
+  - 6 host chưa duyệt;
+  - 9 chưa rõ mã.
+- `QWEN_INVALID_OUTPUT` trên L4 bf16 nhiều hơn so với NF4/T4 (51 so với 16 dòng). Các dòng này vẫn là FAILED, không bị gán nhãn. Muốn xử lý thì cần PO duyệt Parser V2.1 và một lượt kiểm chứng có trả phí.
+- Mỗi tiến trình GPU tốn thêm 8–13 s ở batch đầu (build launcher Triton). Việc này được hoãn có chủ đích.
+- Máy không có WebView2 tự mở UI trong trình duyệt mặc định. Bộ cài chưa ký số nên SmartScreen sẽ cảnh báo.
+- Mã Desktop job (ngẫu nhiên, cục bộ) của hai sự cố cũ còn trong comment mã nguồn. Các mã này không có giá trị truy cập.
 
-## 5. Quay Modal v10 (RC.24) về RC.23/RC.25
-Chi tiết và checklist: [RC23_HANDOFF_ROLLBACK_VI.md](docs/engineering/RC23_HANDOFF_ROLLBACK_VI.md). Tóm tắt: cài gói RC.25 (hoặc RC.23) đè lên RC.24, kết nối → báo "Worker Modal cũ" → **Cập nhật AI**. Điều kiện: không có phiên đang chạy hoặc `PARTIAL`. **Không Resume phiên L4 bằng RC.23/RC.25.** Workspace chưa từng chạy RC.24 chỉ cần **Thiết lập AI**.
+## 4. Chưa xác minh (NOT TESTED)
+- Cài và chạy trên **máy sạch** (chưa từng có Python hay `PC_*`); đăng nhập tài khoản Modal mới qua UI và chạy job thật từ bản đóng gói.
+- Ký số; mở `Combined.xlsx` bằng Excel.
+- Chất lượng ngoài 528 nhãn đã khớp.
 
-## 6. Cấu trúc repo và lưu trữ
-Xem [README.md](README.md). Báo cáo C0x–R07, bàn giao RC.6–RC.22, holdout/benchmark, prompt agent và `TASK_BOARD.md` đã được gỡ khỏi nhánh chính để gọn; không xóa vĩnh viễn: còn trong lịch sử Git (tag `archive/pre-cleanup-rc25`, commit `9f015e0`) và bản sao ngoài repo. Chính sách ở `CLASSIFICATION_POLICY.md`, tiêu chí ở `ACCEPTANCE_CRITERIA.md`.
+## 5. Cài đặt, cập nhật, quay lui
+Chi tiết ở [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md). Tóm tắt:
+- **Cập nhật:** đóng ứng dụng, cài Setup.exe đè lên bản cũ. Dữ liệu ở `%LOCALAPPDATA%\ProductClassifierV2` (tài khoản Modal, phiên, job, tệp xuất) được giữ nguyên. Sau đó Cập nhật AI khi không có job đang chạy hoặc tạm dừng.
+- **Quay lui cấu hình (ưu tiên):** giữ ứng dụng RC.26, tạo `config\deploy-profile.json` với `{"profile": "l4-v18"}` hoặc `{"profile": "t4-v13"}`, rồi Cập nhật AI.
+- **Quay lui ứng dụng về RC.25:** cài lại bộ cài RC.25 (vẫn có trên GitHub Releases), rồi Cập nhật AI.
+  - RC.25 không nhận worker RC.26 và sẽ deploy worker T4 của nó.
+  - Job RC.26 đang tạm dừng không tiếp tục được trên worker RC.25, nên hoàn tất hoặc bỏ các job đó trước khi quay lui.
 
-## 7. Kiểm thử từ mã nguồn
-Python 3.12.6, `pytest 8.4.2`, `python -m pytest -q tests` sau dọn dẹp: **333 passed, 1 failed**. Lỗi duy nhất `tests/ui/test_r04_windows_packaging.py::test_r04_desktop_port_conflict_fallback_and_self_check` do máy kiểm thử thiếu `clr_loader` (thuộc `requirements-build.txt`), cũng fail y hệt trước khi dọn (baseline 395 passed, 2 failed; số test giảm do gỡ bộ test nghiên cứu). `local_ui` khởi động từ mã nguồn và trả HTTP 200 cho trang chính. Chưa chạy test Desktop/WebView2 đầy đủ trong môi trường có `requirements-build.txt`.
+## 6. Kiểm thử
+- **Full suite** (CPython 3.12.6, pytest 8.4.2, không đặt `PYTHONPATH`): **691 passed, 0 failed**.
+- **Bản đóng gói:**
+  - `--self-check`, smoke Demo/xuất tệp;
+  - khởi chạy thật Portable (UI sẵn sàng sau 1,6–2,1 s);
+  - cài đè lên RC.25 (mở lại sau 2,2 s; giữ nguyên 845/845 tệp dữ liệu người dùng và 46 phiên).
+- Chi tiết: `RELEASE_ACCEPTANCE_RC26.md` mục 4–5.
 
-## 8. Bước tiếp theo
-1. PO duyệt và merge `claude/rc25-desktop-edition` vào `main` (lệnh gợi ý trong báo cáo dọn dẹp).
-2. Push repo GitHub Private, tạo tag `v0.4.0-rc.25` và pre-release kèm hai bộ cài và `SHA256.json`.
-3. IT công ty đối chiếu sha256 ở mục 1 và chạy [checklist nghiệm thu RC.25](docs/HUONG_DAN_NGHIEM_THU_RC25_DESKTOP_VI.md).
-
-Tham chiếu: [hướng dẫn sử dụng cho công ty](docs/HUONG_DAN_SU_DUNG_CONG_TY_RC23_VI.md), [Onboarding Modal](docs/engineering/MODAL_ACCOUNT_ONBOARDING_GUIDE_VI.md), [RC.23 Recovery](docs/engineering/RC23_RECOVERY_DECODE_PARITY_VI.md).
+## 7. Bước tiếp theo
+1. IT chạy checklist máy sạch (`RELEASE_ACCEPTANCE_RC26.md` mục 7) và đối chiếu sha256.
+2. Ký số trước khi phát hành rộng.
+3. PO quyết định có ưu tiên cải thiện recall PER hay không (việc này cần thay đổi policy và chạy GPU).

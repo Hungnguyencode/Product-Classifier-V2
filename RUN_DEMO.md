@@ -2,7 +2,7 @@
 
 Hướng dẫn trải nghiệm ứng dụng từ mã nguồn trên Windows, sử dụng Local Web và chế độ Demo. Không cần GPU rời hoặc tài khoản Modal để xem giao diện mô phỏng.
 
-> Demo không chạy inference thật, không dùng để đo độ chính xác, coverage hoặc chi phí AI. Các bước dưới đây dựa trên README và báo cáo chạy source của dự án RC.25. Chưa được chạy lại từ một clone sạch trong quá trình soạn tài liệu này.
+> Demo không chạy inference thật, không dùng để đo độ chính xác, coverage hoặc chi phí AI. Các bước dưới đây dựa trên README và báo cáo chạy source của dự án (RC.25, cập nhật cho RC.26). Chưa được chạy lại từ một clone sạch trong quá trình soạn tài liệu này.
 
 ## 1. Chuẩn bị
 
@@ -61,6 +61,13 @@ Nếu PowerShell không cho phép chạy script kích hoạt, có thể dùng Co
 scripts\launch_local_ui.bat
 ```
 
+Muốn xem giao diện trong cửa sổ Desktop (WebView2) thay vì trình duyệt, cài thêm dependency build rồi chạy trực tiếp, không cần `PYTHONPATH`:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r packaging/windows/requirements-build.txt
+.\.venv\Scripts\python.exe packaging\windows\desktop.py
+```
+
 Mở địa chỉ được launcher in ra. Theo hướng dẫn gốc, địa chỉ mặc định là:
 
 [http://127.0.0.1:8501](http://127.0.0.1:8501)
@@ -72,7 +79,7 @@ Nếu cổng đã được sử dụng hoặc launcher báo lỗi, kiểm tra lo
 ## 5. Thử luồng nghiệp vụ
 
 1. Mở **Phân loại mới**. Kiểm tra ứng dụng đang ở chế độ thử nghiệm (Demo), không kết nối AI thật.
-2. Dùng CSV hoặc Excel `.xlsx` tự tạo, không chứa thông tin khách hàng hay URL riêng tư. Theo giao diện RC.25, tệp nhập được giới hạn 15 MiB.
+2. Dùng CSV hoặc Excel `.xlsx` tự tạo, không chứa thông tin khách hàng hay URL riêng tư. Tệp nhập được giới hạn 15 MiB (RC.25 và RC.26).
 3. Chọn bảng tính nếu có, kiểm tra khớp cột, xem trước dữ liệu và chọn một phạm vi nhỏ (ví dụ 3–5 dòng).
 4. Chọn **Chạy thử nghiệm (Giả lập)** nếu nút đó xuất hiện. Không chọn phân loại AI thật khi chỉ muốn xem demo.
 5. Xem tiến độ, lịch sử, kết quả chi tiết và trung tâm xuất tệp.
@@ -108,13 +115,13 @@ Sau đó chạy lại test. Phạm vi kiểm thử có thể khác giữa `main`
 
 ## 7. Muốn chạy Desktop thực tế?
 
-Người dùng cuối không cần chạy Python hay build. Tải [RC.25 Desktop Edition](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.25).
+Người dùng cuối không cần chạy Python hay build. Tải [RC.26 Performance Edition](https://github.com/Hungnguyencode/Product-Classifier-V2/releases/tag/v0.4.0-rc.26); RC.25 vẫn có trên trang Releases để quay lui.
 
 - Ưu tiên kiểm tra Portable trước khi thử trên thiết bị mới.
 - Đối chiếu SHA-256 của tệp tải về với `SHA256.json`. Ví dụ, tại thư mục tải xuống:
 
 ```powershell
-Get-FileHash .\ProductClassifierV2-0.4.0-rc.25-x64-Portable.zip -Algorithm SHA256
+Get-FileHash .\ProductClassifierV2-0.4.0-rc.26-x64-Portable.zip -Algorithm SHA256
 ```
 
 - Bản phát hành chưa ký số và chưa nghiệm thu đầy đủ trên máy sạch. Không bỏ qua chính sách bảo mật hoặc cảnh báo khi chưa xác minh nguồn và quyền cài đặt.
