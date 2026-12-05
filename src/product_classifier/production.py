@@ -2,13 +2,16 @@
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from . import user_messages
 from .config import SOURCE_FIELDS
 from .engine_v2 import _lease
 from .io import export_results, read_products
@@ -19,10 +22,13 @@ from .remote_artifacts import json_bytes, sha256
 from .runtime_v2 import RuntimeConfig
 
 INPUT_LIMIT = 8 * 1024 * 1024
+ABANDON_FILE = "abandoned.json"  # Sidecar of one job folder; job.json and every result archive stay untouched.
 WORKER_MODULES = (
     "__init__", "config", "dataset", "engine", "checkpoint", "classifier", "evidence", "media",
     "captions", "prompt", "qwen", "classifier_v2", "policy_v2", "engine_v2", "runtime_v2", "profile_v2",
     "remote_artifacts", "production_artifacts", "production_media", "quality_v21",
+    "fast_v2/__init__", "fast_v2/cache", "fast_v2/batching", "fast_v2/router", "fast_v2/classifier",
+    "fast_v2/engine", "fast_v2/staged",
 )
 HOST = r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]"
 
@@ -92,7 +98,9 @@ def worker_compatibility_sha256():
     """Fingerprint the worker and the deployed background protocol."""
     files = dict(_worker_files())
     source = Path(__file__).parent
-    for name in ("linux_worker", "modal_app_entry", "modal_background", "production_recovery"):
+    # The Modal worker also runs these opt-in fast modules; fingerprint them so a stale deployment is detected.
+    for name in ("linux_worker", "modal_app_entry", "modal_background", "production_recovery", "deploy_config",
+                 "fast_v2/setup", "fast_v2/media", "fast_v2/precision", "fast_v2/triton_cache", "fast_v2/recovery"):
         files[f"product_classifier/{name}.py"] = (source / f"{name}.py").read_text(encoding="utf-8")
     return sha256(json_bytes(files))
 
@@ -105,7 +113,33 @@ LEGACY_WORKER_SHA256 = (
     "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c",
     "b7ed3f86a0035fab524c168b95d20d11856af1539c2afc334d9e8f1cdc532603",
     "a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd",
+    # RC.25 (before the opt-in fast engine joined the worker bundle).
+    "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd",
+    # Fast V2 "v13" (batch 12, parallel setup), deployed and used for the 21- and 816-row production runs.
+    "b18d732ff1563cf60061cd87dbf1fc76326b64e3ba4103bb88999d13e4c86e8e",
+    # Fast V2 "v14" (L4 + bf16 + fla, media 12/4), deployment version 14, used for the L4 21- and 816-row runs.
+    "dbafcdf744d1aa2975f67d328a7dd010b59d07dcdc6ae01d5e8701312e7deb7f",
+    # Fast V2 "v15" (v14 + window carry, concurrent large downloads, Triton cache), deployment version 15.
+    "7622da773e5f8727c1167ddd241823239b75505a57d88293728030ebb8e242ca",
+    # Fast V2 "v16" (v15 + Intelligent Recovery, Triton cache format 2), deployment version 16.
+    "a57964bb048e88f2d1426163dea16c42dae463e28bfed3d942b89c86a408d4ec",
+    # Fast V2 "v17" (L4 low latency: staged setup, parallel weight hashing), deployment version 17.
+    "a01c373270ec10fa35060b4af32f8c4c1d0bf3f5903c97bd57d2fd19c7b6947a",
+    # Fast V2 "v18" (v17 + deploy-config digest, adaptive Recovery, reuse 256), deployment version 18: the proven
+    # production baseline of section 19 (R21 50.0 s, 816 rows 12m34s).
+    "c88b4c152c93d1f6f0fc5b70f1978b767d33fef3c760a9912876ede28c3322c4",
+    # Fast V2 "v19" (v18 + host-aware dispatch + Content-Length precheck), deployment version 19, the measured
+    # release baseline of section 20 (R21 47.8 s, 816 rows 9m12s). Section 20 changed only Desktop-side profile data
+    # out of the fingerprinted deploy_config.py: every module the worker executes is byte-identical to v19.
+    "72e3b2e8f1f5eed4a98f82400e9eabf1165e0605ec0af8909037f252c0c6dd9a",
 )
+
+
+# Released workers that predate commit b452ecc ("empty-checkpoint Resume"): they reject a Resume whose parent was
+# stopped before the model loaded ({"initialized": False}). Deployment v6 only; v7 and every later worker accept it.
+WORKERS_WITHOUT_EMPTY_CHECKPOINT_RESUME = frozenset({
+    "2e89ace69f2b12fc33683d783e20196d52221cb2d38e56fe3e817c19e2daab1e",
+})
 
 
 # The job bundle fingerprint (_worker_files) is checked again inside the deployed worker, which only accepts
@@ -119,6 +153,22 @@ LEGACY_WORKER_BUNDLE_SHA256 = {
         "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8",
     "a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd":
         "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8",
+    "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd":
+        "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8",
+    "b18d732ff1563cf60061cd87dbf1fc76326b64e3ba4103bb88999d13e4c86e8e":
+        "eec2dfa99d2f298d779d76e0679e5187745f367622754ccbb5c4e1ee62278940",
+    "dbafcdf744d1aa2975f67d328a7dd010b59d07dcdc6ae01d5e8701312e7deb7f":
+        "d7e2db2e4d17bb9b03b0b029a4b06d424d23d9d45216c021146a376f1a6327f5",
+    "7622da773e5f8727c1167ddd241823239b75505a57d88293728030ebb8e242ca":
+        "e00b2f6fe731640cd61737ea2bbe0ba914f79c5cbf12e4a77ee6649e767ee5d0",
+    "a57964bb048e88f2d1426163dea16c42dae463e28bfed3d942b89c86a408d4ec":
+        "e00b2f6fe731640cd61737ea2bbe0ba914f79c5cbf12e4a77ee6649e767ee5d0",
+    "a01c373270ec10fa35060b4af32f8c4c1d0bf3f5903c97bd57d2fd19c7b6947a":
+        "4b96da487a9a5a1cc4d82520c4ae5bac544fdd71eed809b874ab3920cd198aa3",
+    "c88b4c152c93d1f6f0fc5b70f1978b767d33fef3c760a9912876ede28c3322c4":
+        "4b96da487a9a5a1cc4d82520c4ae5bac544fdd71eed809b874ab3920cd198aa3",
+    "72e3b2e8f1f5eed4a98f82400e9eabf1165e0605ec0af8909037f252c0c6dd9a":
+        "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118",
 }
 
 
@@ -229,10 +279,9 @@ class ProductionBackend(KaggleBackend):
             return super()._start(job, approval, provider_permitted, max_rows, max_seconds, checkpoint, **resume)
         expected_bundle = getattr(self.transport, "worker_bundle_sha256", None)
         if expected_bundle and job["bundle_sha256"] != expected_bundle:
-            raise RemoteError("Phiên này được chuẩn bị bằng mã worker khác với worker đang chạy trên Modal. "
-                              "Hãy Cập nhật AI hoặc tạo lại phiên bằng đúng bản ứng dụng.")
+            raise RemoteError(user_messages.WORKER_BUNDLE_MISMATCH)
         if getattr(self.transport, "reconcile_only", False):
-            raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
+            raise RemoteError(user_messages.WORKER_UPDATE_REQUIRED)
         if max_rows is not None and (type(max_rows) is not int or not 1 <= max_rows <= job["row_count"]):
             raise ValueError("Invalid attempt row budget")
         if sha256((self.root / "bundle.json").read_bytes()) != job["bundle_sha256"]:
@@ -333,9 +382,66 @@ class ProductionBackend(KaggleBackend):
             raise RemoteError("No verified results for the current attempt")
         return self.root / f"result-a{job['attempt']}.zip"
 
+    def abandonment(self):
+        """The record of an explicit, confirmed abandonment of the *current* attempt, or None (local, never raises).
+
+        A record for another attempt or input is stale (the job moved on) and is ignored."""
+        try:
+            job = self.status()
+            raw = json.loads((self.root / ABANDON_FILE).read_text(encoding="utf-8"))
+            if (isinstance(raw, dict) and raw.get("version") == 1 and raw.get("job_id") == job["job_id"]
+                    and raw.get("attempt") == job["attempt"] and raw.get("input_sha256") == job["input_sha256"]):
+                return raw
+        except (OSError, ValueError, KeyError, TypeError, RemoteError):
+            pass
+        return None
+
+    def abandon(self, confirm_job_id):
+        """Stop offering a paused job for Resume, and stop it from blocking an AI update. Local only: it needs no
+        network, no matching deployment and no credentials. Nothing is deleted: job.json, the frozen input and
+        every verified result archive stay byte for byte, so the partial results remain viewable and exportable."""
+        with self._writer():
+            job = self.status()
+            if confirm_job_id != job["job_id"]:
+                raise ValueError(user_messages.ABANDON_CONFIRMATION_REQUIRED)
+            if not (job["state"] == "PARTIAL" or job["state"] in ("FAILED", "CANCELLED") and job.get("resume_from")):
+                raise RemoteError(user_messages.ABANDON_NOT_ALLOWED)
+            existing = self.abandonment()
+            if existing is not None:
+                return existing
+            archive = self.root / f"result-a{job['attempt']}.zip"
+            result = job.get("result") or {}
+            record = {"version": 1, "job_id": job["job_id"], "attempt": job["attempt"],
+                      "input_sha256": job["input_sha256"], "state_when_abandoned": job["state"],
+                      "processed": result.get("processed"), "row_count": job["row_count"],
+                      "result_archive_sha256": sha256(archive.read_bytes()) if archive.is_file() else None,
+                      "abandoned_at": datetime.now(timezone.utc).isoformat(), "confirmed": "job_id"}
+            self._write_sidecar(record)
+            return record
+
+    def reopen(self, confirm_job_id):
+        """Undo ``abandon``. The record is renamed, not deleted, so the history of the decision is kept."""
+        with self._writer():
+            job = self.status()
+            if confirm_job_id != job["job_id"]:
+                raise ValueError(user_messages.ABANDON_CONFIRMATION_REQUIRED)
+            if self.abandonment() is None:
+                raise RemoteError(user_messages.REOPEN_NOT_ALLOWED)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            os.replace(self.root / ABANDON_FILE, self.root / f"{ABANDON_FILE}.reopened-{stamp}")
+            return job
+
+    def _write_sidecar(self, record):
+        target = self.root / ABANDON_FILE
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+        os.replace(temporary, target)
+
     def resume(self, *, max_rows=None, auto_resume=None):
         with self._writer():
             job = self._authorize()
+            if self.abandonment() is not None:
+                raise RemoteError(user_messages.JOB_ABANDONED)
             if job["state"] == "PARTIAL":
                 previous = self._verified_path(job)
                 summary, seed = self._read(previous, job)
@@ -359,10 +465,14 @@ class ProductionBackend(KaggleBackend):
             else:
                 raise RemoteError("Resume requires a verified partial checkpoint")
             if (job.get("modal_background") == 1 and parent["runtime"] == {"initialized": False}
-                    and getattr(self.transport, "legacy_worker", False)):
-                # The deployed worker predates the empty-checkpoint Resume fix, so it would reject this parent.
-                raise RemoteError("Phiên đã dừng trước khi model được nạp nên chưa có kết quả nào. "
-                                  "Worker hiện tại chưa tiếp tục được từ trạng thái này; hãy chạy lại phiên mới.")
+                    and getattr(self.transport, "legacy_worker", False)
+                    and (getattr(self.transport, "worker_sha256", None) is None
+                         or self.transport.worker_sha256 in WORKERS_WITHOUT_EMPTY_CHECKPOINT_RESUME)):
+                # Only a worker that predates the empty-checkpoint Resume fix would reject this parent. "Legacy"
+                # alone is not enough: every released worker from v7 on accepts it (production incident of
+                # job 19d9827b43314d6d, PERFORMANCE_OPTIMIZATION.md section 16). An unidentified legacy worker
+                # stays refused, because accepting it would be a guess.
+                raise RemoteError(user_messages.EMPTY_CHECKPOINT_OLD_WORKER)
             job["resume_from"] = parent
             if job.get("modal_background") == 1 and auto_resume is not None:
                 if type(auto_resume) is not bool:

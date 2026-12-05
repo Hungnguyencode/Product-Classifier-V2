@@ -87,7 +87,7 @@
     INVALID_SCOPE_SOURCES: "Nguồn ảnh trong tệp không hợp lệ.",
     MULTIPLE_AI_DEPLOYMENTS: "Workspace có nhiều ứng dụng AI. Chọn đích trong Nâng cao.",
     INCOMPATIBLE_DEPLOYMENT: "Đích đang có ứng dụng không tương thích. Kiểm tra trong Nâng cao.",
-    RESUMABLE_JOB_SCOPE_LOCKED: "Hoàn tất phiên tạm dừng trước khi đổi tài khoản hoặc thiết lập lại.",
+    RESUMABLE_JOB_SCOPE_LOCKED: "Có phiên đang tạm dừng. Hãy Tiếp tục để hoàn tất, hoặc Bỏ phiên (kết quả đã lưu được giữ lại), rồi mới đổi tài khoản, thiết lập lại hoặc Cập nhật AI.",
     SETUP_REQUIRED: "Workspace này chưa có hạ tầng AI. Nhấn Thiết lập AI để cài đặt tự động.",
     WORKER_VERSION_MISMATCH: "Worker Modal cũ. Chọn Cập nhật AI.",
     UPDATE_ACTIVITY_UNKNOWN: "Chưa xác minh được các lượt trên Modal. Đối soát trước khi cập nhật.",
@@ -369,6 +369,7 @@
   function modalResumeCheck(job) {
     if (!job || job.mode === "demo" || job.is_demo) return { allowed: false, reason: "" };
     if (job.state !== "INTERRUPTED") return { allowed: false, reason: "" };
+    if (job.abandoned) return { allowed: false, reason: "Phiên này đã được bỏ. Kết quả đã lưu vẫn còn; chọn Mở lại phiên nếu bạn bỏ nhầm." };
     const mc = state.modalConnection;
     if (mc.supported !== true || (job.provider || "").toLowerCase() !== "modal") {
       return { allowed: true, reason: "" };
@@ -1307,7 +1308,7 @@
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="processing">Xem tiến trình</button>
-          ${vj.state === "INTERRUPTED" ? `<button type="button" class="btn btn-warn btn-sm" data-resume-job="${escapeHtml(vj.job_id)}" ${state.submitting || !resumeCheck.allowed ? "disabled" : ""} title="${escapeHtml(resumeCheck.reason)}">Tiếp tục phiên</button>` : ""}
+          ${vj.state === "INTERRUPTED" && !vj.abandoned ? `<button type="button" class="btn btn-warn btn-sm" data-resume-job="${escapeHtml(vj.job_id)}" ${state.submitting || !resumeCheck.allowed ? "disabled" : ""} title="${escapeHtml(resumeCheck.reason)}">Tiếp tục phiên</button>` : ""}
           ${["COMPLETED", "INTERRUPTED"].includes(vj.state) ? `<button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="results">Xem kết quả</button>` : ""}
           ${vj.export_ready ? `<button type="button" class="btn btn-secondary btn-sm" data-open-job="${escapeHtml(vj.mode)}:${escapeHtml(vj.job_id)}" data-target-view="exports">Xuất 5 tệp</button>` : ""}
         </div>`;
@@ -1916,7 +1917,17 @@
 
     const canMonitor = !isDemo && !job.coordinator_active && ["STARTING", "RUNNING", "UNKNOWN"].includes(st);
     const resumeCheck = modalResumeCheck(job);
-    const canShowResume = !isDemo && !job.coordinator_active && (st === "INTERRUPTED" || job.can_resume_verified_parent);
+    const canShowResume = !isDemo && !job.coordinator_active && !job.abandoned && (st === "INTERRUPTED" || job.can_resume_verified_parent);
+    const abandonBtn = $("abandonEngineBtn");
+    if (abandonBtn) {
+      abandonBtn.classList.toggle("hidden", !(canShowResume && job.provider === "modal"));
+      abandonBtn.disabled = state.submitting;
+    }
+    const reopenBtn = $("reopenEngineBtn");
+    if (reopenBtn) {
+      reopenBtn.classList.toggle("hidden", isDemo || job.coordinator_active || !job.abandoned);
+      reopenBtn.disabled = state.submitting;
+    }
     const pauseBtn = $("pauseEngineBtn");
     if (pauseBtn) {
       pauseBtn.classList.toggle("hidden", isDemo || job.provider !== "modal" || !job.coordinator_active);
@@ -1931,7 +1942,9 @@
     $("procGoExportsBtn").classList.toggle("hidden", !job.export_ready);
 
     const recBox = $("procRecoveryBox");
-    if (st === "INTERRUPTED" && !resumeCheck.allowed && resumeCheck.reason) {
+    if (job.abandoned) {
+      recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Phiên đã được bỏ:</strong> ${escapeHtml(job.processed ?? 0)}/${escapeHtml(job.row_count)} sản phẩm đã xác minh vẫn được giữ và xuất được. Phiên này không còn chặn Cập nhật AI. Để xử lý nốt, hãy Cập nhật AI rồi chạy lại các dòng chưa xong từ cùng tệp, hoặc chọn <strong>Mở lại phiên</strong>.</div></div></div>`;
+    } else if (st === "INTERRUPTED" && !resumeCheck.allowed && resumeCheck.reason) {
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Chưa thể tiếp tục trên kết nối hiện tại:</strong> ${escapeHtml(resumeCheck.reason)}</div></div></div>`;
     } else if (st === "INTERRUPTED") {
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Đã lưu điểm dừng an toàn:</strong> ${escapeHtml(job.processed)}/${escapeHtml(job.row_count)} sản phẩm đã được lưu. Nhấn <strong>Tiếp tục phiên</strong> để chạy nốt phần còn lại.</div></div></div>`;
@@ -2053,6 +2066,44 @@
     }
   }
 
+  // Explicit, confirmed, non-destructive: the saved results stay; the job just stops being resumable.
+  async function handleAbandonEngineJob(jobId, reopen) {
+    if (!jobId || state.submitting) return;
+    if (!reopen) {
+      const typed = window.prompt(
+        `Bỏ phiên ${jobId}?
+
+Kết quả đã xác minh vẫn được giữ và xuất được. Phiên sẽ không còn tiếp tục được và không còn chặn việc Cập nhật AI.
+
+Gõ đúng mã phiên để xác nhận:`, "");
+      if (typed === null) return;
+      if (typed.trim() !== jobId) {
+        showToast("Mã phiên không khớp nên chưa bỏ phiên.", "fail");
+        return;
+      }
+    }
+    state.submitting = true;
+    try {
+      const resp = await fetch(`/api/engine/${reopen ? "reopen" : "abandon"}/${encodeURIComponent(jobId)}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_job_id: jobId })
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showToast(data.user_message_vi || data.error || "Không thực hiện được thao tác.", "fail");
+        return;
+      }
+      updateEngineSnapshot(data);
+      showToast(reopen ? `Đã mở lại phiên ${jobId}.` : `Đã bỏ phiên ${jobId}. Kết quả đã lưu được giữ nguyên.`, "");
+      await refreshJobs();
+    } catch (_) {
+      showToast("Chưa xác nhận được thao tác. Hãy kiểm tra lại trạng thái phiên.", "fail");
+    } finally {
+      state.submitting = false;
+      renderProcessing();
+    }
+  }
+
   async function handleMonitorEngineJob(jobId) {
     if (!jobId || state.submitting) return;
     state.submitting = true;
@@ -2108,7 +2159,7 @@
           : "";
       const canMonitor = !isDemo && ["STARTING", "RUNNING", "UNKNOWN"].includes(j.state);
       const resumeCheck = modalResumeCheck(j);
-      const showResume = !isDemo && !j.coordinator_active && (j.state === "INTERRUPTED" || j.can_resume_verified_parent);
+      const showResume = !isDemo && !j.coordinator_active && !j.abandoned && (j.state === "INTERRUPTED" || j.can_resume_verified_parent);
       const canResults = ["COMPLETED", "INTERRUPTED"].includes(j.state);
       const ts = formatTimestampVi(j.created_at);
       html += `
@@ -3082,6 +3133,8 @@
       }
     });
     $("resumeEngineBtn").addEventListener("click", () => handleResumeEngineJob(state.viewedJob.jobId));
+    $("abandonEngineBtn")?.addEventListener("click", () => handleAbandonEngineJob(state.viewedJob.jobId, false));
+    $("reopenEngineBtn")?.addEventListener("click", () => handleAbandonEngineJob(state.viewedJob.jobId, true));
     $("procMonitorBtn").addEventListener("click", () => handleMonitorEngineJob(state.viewedJob.jobId));
     $("procGoResultsBtn").addEventListener("click", () => switchView("results"));
     $("procGoExportsBtn").addEventListener("click", () => switchView("exports"));

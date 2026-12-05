@@ -16,6 +16,8 @@ from pathlib import Path
 
 from product_classifier.config import CLIP_ID, MODEL_ID, V1Config
 from product_classifier.engine_v2 import ACTIVE, ClassificationEngine
+from product_classifier.fast_v2 import make_engine
+from product_classifier.fast_v2.cache import wrap_media_loader
 from product_classifier.media import MediaLoader
 from product_classifier.production_artifacts import SCOPE, SQLITE, engine_config, inspect_checkpoint, publish
 from product_classifier.production_media import ApprovedMedia
@@ -51,7 +53,7 @@ def _ocr_bytes(request_get, stage, name, expected, helper_cache):
     return data
 
 
-def _verify_hf_snapshot(snapshot, revision):
+def _verify_hf_snapshot(snapshot, revision, *, workers=1, blocks=None):
     # HF stores LFS files under their SHA-256, and Git files under their blob SHA-1.
     root = Path(os.path.abspath(snapshot))
     if root.name != revision or root.parent.name != "snapshots":
@@ -61,31 +63,47 @@ def _verify_hf_snapshot(snapshot, revision):
     files = [path for path in root.rglob("*") if path.is_file()]
     if not any(path.suffix in (".bin", ".safetensors") for path in files):
         raise ValueError("Expected pinned weight files")
+    extra = {"blocks": blocks} if blocks is not None else {}  # The default call is exactly the original one.
+    if workers > 1:  # Same per-file check, hashing several files at once (hashlib releases the GIL).
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(lambda path: _verify_hf_file(path, blobs, shared, **extra), files))  # 1st mismatch.
+        return
     for path in files:
-        # Preserve the repo ETag. resolve() alone loses it on Hub's two-link Xet layout.
-        repo_blob = Path(os.path.abspath(path.parent / path.readlink()))
-        token = repo_blob.name
-        if repo_blob.parent != blobs or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", token):
-            raise ValueError("Unexpected model cache object")
-        blob = path.resolve(strict=True)
-        if repo_blob.is_symlink():
-            link = Path(os.path.abspath(repo_blob.parent / repo_blob.readlink()))
-            if (len(token) != 64 or link.parent.parent != shared or not re.fullmatch(r"[0-9a-f]{64}", link.name)
-                    or link.parent.name != link.name[:2] or blob != link
-                    or not (shared / ".huggingface-shared-blobs").is_file()):
-                raise ValueError("Unexpected shared model cache object")
-        elif blob != repo_blob:
-            raise ValueError("Unexpected model cache object")
-        if len(token) == 40 and path.suffix in (".bin", ".safetensors"):
-            raise ValueError("Model weights require SHA-256 cache objects")
-        digest = hashlib.sha256() if len(token) == 64 else hashlib.sha1()
-        with blob.open("rb") as stream:
-            if len(token) == 40:
-                digest.update(f"blob {blob.stat().st_size}\0".encode("ascii"))
+        _verify_hf_file(path, blobs, shared, **extra)
+
+
+def _verify_hf_file(path, blobs, shared, *, blocks=None):
+    """``blocks(blob)`` (optional, fast engine) yields the blob's bytes in order, e.g. with parallel read-ahead."""
+    # Preserve the repo ETag. resolve() alone loses it on Hub's two-link Xet layout.
+    repo_blob = Path(os.path.abspath(path.parent / path.readlink()))
+    token = repo_blob.name
+    if repo_blob.parent != blobs or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", token):
+        raise ValueError("Unexpected model cache object")
+    blob = path.resolve(strict=True)
+    if repo_blob.is_symlink():
+        link = Path(os.path.abspath(repo_blob.parent / repo_blob.readlink()))
+        if (len(token) != 64 or link.parent.parent != shared or not re.fullmatch(r"[0-9a-f]{64}", link.name)
+                or link.parent.name != link.name[:2] or blob != link
+                or not (shared / ".huggingface-shared-blobs").is_file()):
+            raise ValueError("Unexpected shared model cache object")
+    elif blob != repo_blob:
+        raise ValueError("Unexpected model cache object")
+    if len(token) == 40 and path.suffix in (".bin", ".safetensors"):
+        raise ValueError("Model weights require SHA-256 cache objects")
+    digest = hashlib.sha256() if len(token) == 64 else hashlib.sha1()
+    with blob.open("rb") as stream:
+        if len(token) == 40:
+            digest.update(f"blob {blob.stat().st_size}\0".encode("ascii"))
+        if blocks is None:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
-        if digest.hexdigest() != token:
-            raise ValueError("Model cache checksum mismatch")
+    if blocks is not None:  # Same digest of the same bytes against the same pinned token; only the reads differ.
+        for block in blocks(blob):
+            digest.update(block)
+    if digest.hexdigest() != token:
+        raise ValueError("Model cache checksum mismatch")
 
 
 def prepare_runtime(work, job, *, helper_cache=None, verify_hf_cache=False, stage=nullcontext):
@@ -177,9 +195,14 @@ def run(work, output, job, data, seed, *, runtime_factory=None, load_row=None, h
         config = V1Config()
         media = MediaLoader(config)
         media.fetch_bytes = ApprovedMedia(job["media_hosts"], config.max_download_bytes).fetch
+        if os.environ.get("PC_ENGINE", "v2").strip() == "fast":
+            wrap_media_loader(media)  # Successes only; failures keep the loader's own retry semantics.
         load_row = media.load_row
-    engine = ClassificationEngine(root, load_row=load_row, config=configuration,
-                                  **({"runtime_factory": runtime_factory} if runtime_factory else {}))
+    options = {"runtime_factory": runtime_factory} if runtime_factory else {}
+    # The frozen V2 construction stays byte-for-byte the default; the fast engine is opt-in via PC_ENGINE=fast.
+    engine = (make_engine(root, load_row=load_row, config=configuration, **options)
+              if os.environ.get("PC_ENGINE", "v2").strip() == "fast"
+              else ClassificationEngine(root, load_row=load_row, config=configuration, **options))
     budget = dict(max_rows=job["max_rows"], max_seconds=job["max_seconds"])
     job_id = engine.resume(engine_id, **budget) if parent else engine.start(rows, **budget)
     while (status := engine.status(job_id))["state"] in ACTIVE:

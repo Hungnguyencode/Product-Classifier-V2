@@ -22,9 +22,28 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from product_classifier.local_ui import LocalUIApp, create_server
-from product_classifier.modal_connection import ConnectionError as ModalConnectionError
-from product_classifier.modal_onboarding import (
+
+def _source_checkout_path():
+    """``<repo>/src`` when this file runs from a source checkout (not the frozen build), else None.
+
+    Running ``python packaging\\windows\\desktop.py`` used to need ``$env:PYTHONPATH = "src"``; without it the import
+    failed, or a different installed copy of ``product_classifier`` could be imported and deploy other worker code.
+    The checkout's own sources always win: the worker fingerprint and the deployed image come from these files.
+    """
+    if getattr(sys, "frozen", False):
+        return None
+    src = Path(__file__).resolve().parents[2] / "src"
+    return src if (src / "product_classifier" / "__init__.py").is_file() else None
+
+
+_SOURCE = _source_checkout_path()
+if _SOURCE is not None and str(_SOURCE) not in sys.path:
+    sys.path.insert(0, str(_SOURCE))
+
+from product_classifier import deploy_profiles  # noqa: E402
+from product_classifier.local_ui import LocalUIApp, create_server  # noqa: E402
+from product_classifier.modal_connection import ConnectionError as ModalConnectionError  # noqa: E402
+from product_classifier.modal_onboarding import (  # noqa: E402
     _default_expires_at,
     _sanitize_slug,
     build_profile_scope,
@@ -34,7 +53,7 @@ from product_classifier.modal_onboarding import (
     verify_credentials_identity,
     write_credentials_atomic,
 )
-from product_classifier.ui_backend import AdminRemoteConfig, build_managed_modal_engine
+from product_classifier.ui_backend import AdminRemoteConfig, build_managed_modal_engine  # noqa: E402
 
 
 MUTEX = r"Local\ProductClassifierV2-Desktop-cfa521"
@@ -93,6 +112,11 @@ def run_self_check():
     assert hasattr(aiohttp.web, "Application") and hasattr(_TokenFlow, "start")
     src_dir = resolve_package_source_dir()
     assert (src_dir / "modal_worker.py").is_file() and (src_dir / "modal_app_entry.py").is_file()
+    # The Modal image is built from src_dir as plain .py files: the frozen client imports these from its archive, so
+    # a source missing here passes every check above and only fails inside the container (section 20, finding P1).
+    for name in ("deploy_config.py", "user_messages.py", "fast_v2/__init__.py", "fast_v2/engine.py",
+                 "fast_v2/media.py", "fast_v2/triton_cache.py"):
+        assert (src_dir / name).is_file(), name
     # Verify packaged Modal SDK builder data files (modal/builder/base-images.json) are readable offline.
     assert (LOCAL_REQUIREMENTS_DIR / "base-images.json").is_file()
     assert (LOCAL_REQUIREMENTS_DIR / f"{LATEST_IMAGE_BUILDER_VERSION}.txt").is_file()
@@ -299,6 +323,23 @@ class Backend:
     url: str = ""
 
 
+def process_uptime() -> float:
+    """Seconds since this process was created (Windows clock), for startup measurements; -1 if unavailable."""
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(kernel.GetCurrentProcess(), *(ctypes.byref(t) for t in times)):
+            return -1.0
+        now = wintypes.FILETIME()
+        kernel.GetSystemTimePreciseAsFileTime(ctypes.byref(now))
+        ticks = lambda t: (t.dwHighDateTime << 32) | t.dwLowDateTime  # noqa: E731
+        return round((ticks(now) - ticks(times[0])) / 1e7, 3)
+    except (OSError, AttributeError):
+        return -1.0
+
+
 def build_backend(data_dir: Path) -> Backend:
     config_dir = data_dir / "config"
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -327,7 +368,7 @@ def start_backend(backend: Backend) -> Backend:
         port_path.write_text(str(port), encoding="ascii")
     except OSError:
         pass  # A sticky port only keeps the WebView origin (theme storage) stable; not required.
-    logging.info("UI started on loopback port %d", port)
+    logging.info("UI started on loopback port %d (%.2f s after process start)", port, process_uptime())
     return backend
 
 
@@ -563,6 +604,7 @@ def run_webview(backend: Backend, *, smoke_path: Path | None = None) -> None:
         backend.engine.set_native_credential_opener(None)
 
     loaded = threading.Event()
+    startup = {}
     outcome = {"fallback": None}
     window_ref = {}
 
@@ -620,6 +662,9 @@ def run_webview(backend: Backend, *, smoke_path: Path | None = None) -> None:
         return True
 
     def on_loaded():
+        if not loaded.is_set():
+            startup["ui_loaded_seconds"] = process_uptime()
+            logging.info("Desktop window: UI loaded %.2f s after process start", startup["ui_loaded_seconds"])
         loaded.set()
 
     init_failed = threading.Event()
@@ -646,7 +691,7 @@ def run_webview(backend: Backend, *, smoke_path: Path | None = None) -> None:
     def smoke():
         if not loaded.wait(LOAD_TIMEOUT_SECONDS):
             return  # Watchdog records the failure.
-        report = {"renderer": "edgechromium", "webview2_runtime": runtime_version}
+        report = {"renderer": "edgechromium", "webview2_runtime": runtime_version, **startup}
         try:
             time.sleep(1.0)  # Let app.js finish its first render.
             done, result = threading.Event(), {}
@@ -753,6 +798,9 @@ def main(argv=None):
     parser.add_argument("--self-check", action="store_true", help="Run offline frozen bundle integrity check and exit")
     parser.add_argument("--smoke-test", type=Path, default=None, metavar="REPORT_JSON",
                         help="QA: open the Desktop window, exercise the UI on synthetic Demo data, write a report, exit")
+    parser.add_argument("--deploy-profile", default=None, metavar="NAME", choices=sorted(deploy_profiles.PROFILES),
+                        help="Worker deployment profile for this run (default: config/deploy-profile.json, else "
+                             f"{deploy_profiles.RELEASE_PROFILE}); ignored when PC_* deployment variables are set")
     args = parser.parse_args(argv)
     if args.smoke_test is not None and args.data_dir is None:
         parser.error("--smoke-test requires --data-dir (never runs against the real data directory)")
@@ -783,6 +831,11 @@ def main(argv=None):
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                             handlers=[RotatingFileHandler(data / "desktop.log", maxBytes=256_000,
                                                           backupCount=2, encoding="utf-8")])
+        if args.smoke_test is None:  # QA smoke runs (Demo data, own data dir) keep their environment untouched.
+            # Release configuration without PowerShell variables (PERFORMANCE_OPTIMIZATION.md section 19): applied
+            # before anything reads the environment, so digest, Update AI and the connection check use it as is.
+            deploy_profiles.apply_desktop_profile(os.environ, requested=args.deploy_profile, config_dir=data / "config",
+                                                logger=logging.getLogger("desktop"))
         backend = start_backend(build_backend(data))
         try:
             if not args.browser:

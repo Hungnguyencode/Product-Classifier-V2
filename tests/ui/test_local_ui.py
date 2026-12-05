@@ -244,6 +244,29 @@ def test_local_ui_demo_mode_and_server_protections(tmp_path: Path) -> None:
         server.server_close()
 
 
+def test_rejected_posts_answer_cleanly_without_connection_aborts(tmp_path: Path) -> None:
+    """Regression (WinError 10053 flake): a POST rejected before its body is read must still get its response.
+
+    The server used to close the socket with the body unread; Windows then sends RST instead of FIN and the
+    client sees ConnectionAbortedError instead of 403 (reproduced 5-59% of requests, by body size).
+    """
+    app = LocalUIApp(tmp_path / "work", demo_step_delay=0.005)
+    server = create_server(app, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        payload = {"filename": "x.csv", "content_b64": "A" * 70_000}
+        for _ in range(50):
+            status, body = _post_json(f"http://127.0.0.1:{port}/api/validate", payload,
+                                      headers={"Origin": "https://evil.example.invalid"})
+            assert status == 403 and "cross-origin" in body["error"].lower()
+        status, _ = _post_json(f"http://127.0.0.1:{port}/api/validate", payload)  # Same connection pool still OK.
+        assert status == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_c03_remote_auto_submit_poll_partial_resume_and_export(tmp_path: Path) -> None:
     """Offline mock verifying automatic submit -> poll -> PARTIAL -> resume -> COMPLETED -> export."""
     admin_cfg = AdminRemoteConfig(

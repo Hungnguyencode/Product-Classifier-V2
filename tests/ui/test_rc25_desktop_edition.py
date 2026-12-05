@@ -193,15 +193,20 @@ def test_installer_and_app_share_the_same_single_instance_mutex():
 def test_desktop_edition_does_not_touch_worker_or_ui_sources():
     """Desktop Edition is packaging-only: worker/bundle fingerprints and UI assets stay byte-identical to RC.23."""
     base = "16d052e"
-    changed = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", base, "--", "src"],
+    # The Desktop Edition commit itself; later deliberate worker releases (fast engine) are checked elsewhere.
+    changed = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", base, "236f259", "--", "src"],
                              capture_output=True, text=True, check=True).stdout.split()
     assert changed == []
-    from product_classifier.production import worker_bundle_sha256, worker_compatibility_sha256
+    from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256
 
-    assert worker_compatibility_sha256() == "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"
-    assert worker_bundle_sha256() == "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
+    # RC.25's deployed worker stays an accepted legacy fingerprint after the deliberate fast-engine release.
+    rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"
+    assert LEGACY_WORKER_BUNDLE_SHA256[rc25] == "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
     for name in ("index.html", "app.js", "styles.css"):
-        current = (ROOT / "src/product_classifier/ui_assets" / name).read_bytes()
-        original = subprocess.run(["git", "-C", str(ROOT), "show", f"{base}:src/product_classifier/ui_assets/{name}"],
-                                  capture_output=True, check=True).stdout
+        # The Desktop Edition commit itself, like ``changed`` above: later deliberate UI releases (section 16:
+        # confirmed "Bỏ phiên") are covered by their own tests and must not make this packaging guard fail.
+        show = lambda rev: subprocess.run(  # noqa: E731
+            ["git", "-C", str(ROOT), "show", f"{rev}:src/product_classifier/ui_assets/{name}"],
+            capture_output=True, check=True).stdout
+        current, original = show("236f259"), show(base)
         assert hashlib.sha256(current.replace(b"\r\n", b"\n")).digest() == hashlib.sha256(original.replace(b"\r\n", b"\n")).digest()

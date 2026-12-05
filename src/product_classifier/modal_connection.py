@@ -192,6 +192,29 @@ def lookup_deployment(client, app, environment):
 WORKER_HINTS = {}  # (workspace, app, environment) -> last confirmed released worker fingerprint
 
 
+def deployment_config_matches(probe, expected_scope_sha256, worker_sha256, expected_config_sha256):
+    """True when the deployed image carries the baked configuration the Desktop expects (one read-only probe).
+
+    The code fingerprint cannot tell: environment variables such as PC_RECOVERY_POLICY are baked into the Modal
+    image at deploy time and are not part of it (PERFORMANCE_OPTIMIZATION.md section 18)."""
+    return probe.remote(expected_scope_sha256, worker_sha256, None, expected_config_sha256) is True
+
+
+def config_mismatch_error(environ=None):
+    """``WORKER_VERSION_MISMATCH`` (so Update AI is offered) that names what differs, without any secret."""
+    import os
+
+    from . import deploy_config
+
+    report = deploy_config.describe(os.environ if environ is None else environ)
+    applied = ", ".join(f"{name}={value}" for name, value in report["applied"].items() if name != "PC_ENGINE")
+    ignored = ", ".join(f"{name} ({reason})" for name, reason in report["ignored"].items())
+    detail = ("Cấu hình Desktop khác cấu hình worker đã triển khai trên Modal; chọn Cập nhật AI để áp dụng"
+              + (f": {applied}." if applied else ".")
+              + (f" Biến bị bỏ qua: {ignored}." if ignored else ""))
+    return ConnectionError("WORKER_VERSION_MISMATCH", stage="deploy_config", detail=detail)
+
+
 def verify_scope_and_worker(probe, expected_scope_sha256, expected_worker_sha256=None, *,
                             expected_bundle_sha256=None):
     """Verify server scope hash and (when supplied) remote worker compatibility fingerprint.
@@ -233,6 +256,7 @@ def connect(
     deployment_lookup=lookup_deployment,
     expected_worker_sha256=...,
     reconcile_only=False,
+    expected_config_sha256=...,
 ):
     """Open a verified connection.
 
@@ -246,6 +270,18 @@ def connect(
     use_real_sdk = sdk is None
     if expected_worker_sha256 is ...:
         expected_worker_sha256 = worker_compatibility_candidates() if use_real_sdk else None
+    if expected_config_sha256 is ...:
+        # Only a Desktop that asks for a deployment configuration (PC_ENGINE=fast) has one to compare; a default
+        # Desktop keeps connecting to whatever is deployed, exactly as before.
+        import os
+
+        from . import deploy_config
+
+        expected_config_sha256 = deploy_config.expected_sha256(os.environ) if use_real_sdk else None
+        if use_real_sdk:
+            import logging
+
+            deploy_config.log_desktop_configuration(os.environ, logging.getLogger(__name__), "Connect")
     from .production import worker_compatibility_sha256
 
     current_worker_sha256 = worker_compatibility_sha256() if expected_worker_sha256 is not None else None
@@ -324,6 +360,11 @@ def connect(
                 matched = verify_scope_and_worker(current, transport.binding["scope_sha256"],
                                                   pinned_worker[0] or expected_worker_sha256)
                 pinned_worker[0] = matched or pinned_worker[0]
+                if (expected_config_sha256 is not None and not reconcile_only and matched
+                        and matched == current_worker_sha256
+                        and not deployment_config_matches(current, transport.binding["scope_sha256"], matched,
+                                                          expected_config_sha256)):
+                    raise config_mismatch_error()
                 if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
             except ConnectionError:

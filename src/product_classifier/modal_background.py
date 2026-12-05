@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import sqlite3
 import tempfile
@@ -11,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .engine_v2 import ACTIVE, ClassificationEngine, _encode
+from .fast_v2 import make_engine
 from .io import export_results
 from .linux_worker import bounded_read, validate_attempt
 from .modal_backend import TARGET, attempt_key
@@ -29,6 +31,35 @@ WINDOW_ROWS = 256
 AUTH_CHECK_SECONDS = 120
 MAX_EXECUTIONS = 4
 EXPORT_NAMES = ("Personalized.csv", "Fixed.csv", "Failed.csv", "Combined.csv", "Combined.xlsx")
+# Opt-in (PC_FAST_WARM_REUSE=1): a container that already loaded and verified the models keeps them for its next
+# call while Modal keeps it warm (bounded by the deployment's scaledown window, PC_MODAL_WARM_SECONDS). Nothing is
+# read again from the Volume, so the verified weights are the ones in GPU memory; no result is ever reused.
+_WARM = {}
+
+
+def _print_effective_config():
+    """One log line per job with the configuration this container really runs (it is baked into the image at
+    deploy time, so it can differ from the Desktop's: section 18). Only validated knob names and values."""
+    from . import deploy_config
+    from .fast_v2.recovery import policy_from_env
+
+    print("PC_FAST_CONFIG", json.dumps({
+        "baked_sha256": os.environ.get(deploy_config.CONFIG_ENV), "env": deploy_config.worker_state(os.environ),
+        "recovery_policy": policy_from_env(os.environ), "reuse_mb": os.environ.get("PC_FAST_REUSE_MB", "0")},
+        sort_keys=True), flush=True)
+
+
+def _restore_triton(triton):
+    tick = time.perf_counter()
+    stats = triton.restore()
+    extra = {"key_seconds": triton.key_seconds} if getattr(triton, "key_seconds", None) is not None else {}
+    print("PC_FAST_TRITON_CACHE restore", json.dumps(dict(stats, seconds=round(
+        time.perf_counter() - tick, 2), **extra), sort_keys=True), flush=True)
+
+
+def _warm_key(job, config):
+    env = {name: value for name, value in sorted(os.environ.items()) if name.startswith("PC_")}
+    return json.dumps({"bundle": job.get("bundle_sha256"), "env": env, "runtime": repr(config)}, sort_keys=True)
 
 
 def _write(path, data):
@@ -86,6 +117,53 @@ def merge_recovered(initial, recovered, mapping, output):
         out.execute("UPDATE job SET meta=?", (_encode(original_meta),))
 
 
+def _accelerated(media):
+    """Opt-in (PC_ENGINE=fast): bounded per-host concurrency, in-flight coalescing and a decode limiter.
+
+    Transport attempts, retry delays, host scope and Recovery eligibility are those of ``RecoveryMedia``.
+    """
+    # Opt-in only: setting PC_FAST_HOST_LIMIT enables it. The adaptive gate was rejected (T4 benchmark: timeouts
+    # collapsed a host to 1 slot). This is the measured configuration instead: a FIXED per-host cap (only a genuine
+    # 429 pauses a host, for its bounded Retry-After) and no response sharing (dedup_bytes=0 is a pass-through).
+    # CPU benchmark, 120 rows, ABBA: 12 loaders + cap 4 = -33% wall vs v13, identical rows, Recovery 27/57 each arm.
+    if (os.environ.get("PC_ENGINE", "v2").strip() != "fast" or not os.environ.get("PC_FAST_HOST_LIMIT", "").strip()
+            or not (hasattr(media, "transport") and hasattr(media, "media"))):
+        return media
+    from .fast_v2.media import accelerate
+
+    value = os.environ["PC_FAST_HOST_LIMIT"].strip()
+    # Concurrent oversized Recovery downloads (decode stays one at a time). Default 4; 0 = the frozen serial path.
+    large = os.environ.get("PC_FAST_LARGE_DOWNLOADS", "4").strip()
+    # Job-scoped reuse of identical approved URLs (bytes, and decoded oversized pages). Default 0 = off.
+    reuse = os.environ.get("PC_FAST_REUSE_MB", "0").strip()
+    reuse = int(reuse) * 1024 * 1024 if reuse.isdecimal() and int(reuse) <= 1024 else 0
+    # Opt-in (section 19): refuse a body whose declared Content-Length already exceeds the byte limit (same
+    # BYTE_LIMIT outcome and Recovery eligibility, without reading 30 MiB first). Off: the call is unchanged.
+    precheck = {"length_precheck": True} if os.environ.get("PC_FAST_LENGTH_PRECHECK", "0").strip() == "1" else {}
+    media.acceleration = accelerate(media, host_limit=int(value) if value.isdecimal() and 1 <= int(value) <= 32 else 4,
+                                    mode="fixed", dedup_bytes=reuse, reuse_bytes=reuse,
+                                    large_downloads=int(large) if large.isdecimal() and int(large) <= 8 else 4,
+                                    **precheck)
+    return media
+
+
+def _fast():
+    return os.environ.get("PC_ENGINE", "v2").strip() == "fast"
+
+
+def _engine_options(phase):
+    """Extra ``make_engine`` arguments per phase. Host-aware dispatch (opt-in ``PC_FAST_HOST_DISPATCH=1``) reorders
+    media loads, so it is used for the normal phase only: Recovery keeps the frozen order of its plan, which is part
+    of the retry job's ``input_sha256`` and drives the ledger's host circuit. ``{}`` keeps the call unchanged."""
+    if phase == "normal" or os.environ.get("PC_FAST_HOST_DISPATCH", "0").strip() != "1":
+        return {}
+    from dataclasses import replace
+
+    from .fast_v2 import FastConfig
+
+    return {"fast": replace(FastConfig.from_env(), host_dispatch=False)}
+
+
 class Run:
     def __init__(self, folder, job, data, work, *, jobs, cache, ledger, config, check_scope, max_seconds):
         self.folder, self.job, self.input, self.work = folder, job, json.loads(data), work
@@ -102,10 +180,13 @@ class Run:
             "spent": 0, "started": time.time(), "max_seconds": max_seconds,
         }
         self.hosts = config.media_hosts
-        self.media = RecoveryMedia(self.hosts)
+        self.media = _accelerated(RecoveryMedia(self.hosts))
         self.retry_media = None
         self.last_commit = self.last_check = self.last_control = 0
         self.stop_reason = self.runtime = None
+        self.triton = None  # Opt-in persistent Triton cache (fast_v2/triton_cache.py).
+        self.deps = None
+        self.warm_key = None
 
     def save(self):
         _write(self.state_path, json_bytes(self.state))
@@ -155,11 +236,19 @@ class Run:
             sources = self.state.setdefault("recovery_sources", {})
             large = self.state.setdefault("large_recovery_sources", {})
             oversized = self.media.oversized.copy()
+            causes = self.state.setdefault("recovery_causes", {}) if _fast() else {}
             for index in self.state["eligible"]:
                 if index in available:
                     sources[str(index)] = available[index]
+                    if _fast():  # Initial failure code per source ref, for Recovery accounting / policy.
+                        causes[str(index)] = self.media.causes.get(index, {})
                 if index in oversized:
                     large[str(index)] = oversized[index]
+        ledger = getattr(self.retry_media, "ledger", None) if phase == "retry" else None
+        if ledger is not None:
+            order = self.retry_media.source_indices
+            ledger.resolve(order[record["row_index"]] for record in records if record["classification"] is not None)
+            self.state["recovery_ledger"] = ledger.snapshot()
         self.save()
         self.last_commit = time.monotonic()
         self.ledger.put(f"bg-progress:{self.key}", {
@@ -221,18 +310,87 @@ class Run:
             raise RuntimeError("Background execution was paused before model setup")
         if self.runtime is None:
             started = time.perf_counter()
+            before = self.state.get("model_initialization_seconds", 0)
             job = self.job
             if job.get("resume_runtime") == {"initialized": False}:
                 # The parent sentinel remains part of the verified checkpoint identity.
                 job = dict(job, resume_runtime=self.state.get("runtime"))
-            deps = prepare_runtime(self.work, job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
+            from . import production_worker, runtime_v2
+
+            real = prepare_runtime is production_worker.prepare_runtime and load_runtime is runtime_v2.load_runtime
+            fast = os.environ.get("PC_ENGINE", "v2").strip() == "fast"
+            warm_key = None
+            if fast and real and os.environ.get("PC_FAST_WARM_REUSE", "0").strip() == "1":
+                warm_key = self.warm_key = _warm_key(self.job, config)
+            if warm_key is not None and _WARM.get("key") == warm_key:
+                # Same container, same code, configuration and models: already loaded and verified here.
+                deps, loaded = _WARM["deps"], _WARM["runtime"]
+                pinned = job.get("resume_runtime")  # prepare_runtime's resume check, which this path skips.
+                if pinned is not None and dict(deps, torch=str(deps["torch"])) != dict(pinned, torch=str(
+                        pinned.get("torch"))):
+                    raise RuntimeError("Resume requires the same runtime versions")
+                print("PC_FAST_SETUP", json.dumps({"warm_reuse": 1.0}), flush=True)
+                from .fast_v2.triton_cache import TritonCache
+
+                self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
+                                                   provenance={"worker_bundle": self.job.get("bundle_sha256")})
+                if self.triton is not None:
+                    _restore_triton(self.triton)
+            elif fast and real:
+                # Same dependency/hash checks as below, overlapped with model loading (see fast_v2/setup.py).
+                from .fast_v2.setup import fast_load
+
+                from .fast_v2 import FastConfig
+                from .fast_v2.precision import linear_attention_backend
+
+                from .fast_v2.staged import early_features, verify_readers
+                from .fast_v2.triton_cache import TritonCache
+
+                staged, readers = early_features(), verify_readers()
+                # Before torch/Triton compile anything: point Triton at a private, per-job directory.
+                self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
+                                                   provenance={"worker_bundle": self.job.get("bundle_sha256")})
+                timings = {}
+                if not staged:
+                    deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
+                                             timings=timings, precision=FastConfig.from_env().precision,
+                                             **({"readers": readers} if readers else {}))
+                    print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in timings.items()}), flush=True)
+                    print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
+                    if self.triton is not None:  # After the weights passed their hash checks, before the first batch.
+                        _restore_triton(self.triton)
+                else:
+                    # Staged: the Triton restore overlaps the model load too and is joined before Qwen is usable.
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    restorer = ThreadPoolExecutor(1, thread_name_prefix="triton-restore")
+                    restoring = restorer.submit(_restore_triton, self.triton) if self.triton is not None else None
+                    restorer.shutdown(wait=False)
+
+                    def ready(values):  # Runs once Qwen is loaded, verified and the cache restored.
+                        print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in values.items()}), flush=True)
+                        print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
+                        self.state["model_initialization_seconds"] = max(
+                            self.state.get("model_initialization_seconds", 0), before + time.perf_counter() - started)
+
+                    deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
+                                             timings=timings, precision=FastConfig.from_env().precision,
+                                             readers=readers, staged=True, on_ready=ready,
+                                             before_ready=(restoring.result,) if restoring is not None else ())
+                    print("PC_FAST_STAGED", json.dumps({"helpers_ready": round(timings.get("helpers_ready", 0), 2),
+                                                        "verify_readers": readers}), flush=True)
+            else:
+                deps = prepare_runtime(self.work, job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
+                loaded = None
             runtime = dict(deps, torch=str(deps["torch"]))
             if self.state.get("runtime") not in (None, runtime):
                 raise ValueError("Background worker runtime has changed")
             self.state["runtime"] = runtime
-            self.runtime = load_runtime(config)
-            self.state["model_initialization_seconds"] = (self.state.get("model_initialization_seconds", 0)
-                                                           + time.perf_counter() - started)
+            self.deps = deps
+            self.runtime = loaded if loaded is not None else load_runtime(config)
+            # max(): a staged load may already have recorded the (later) moment Qwen became usable.
+            self.state["model_initialization_seconds"] = max(self.state.get("model_initialization_seconds", 0),
+                                                             before + time.perf_counter() - started)
         return self.runtime
 
     def process(self, phase, job, rows):
@@ -240,9 +398,10 @@ class Run:
         if pointer and (pointer["outcome"] == "COMPLETED" or self.should_stop()):
             return self.restore(phase, job, rows)[1]
         media = self.retry_media if phase == "retry" else self.media
-        engine = ClassificationEngine(self.work / phase, load_row=media.load_row,
-                                      config=engine_config(job, self.work / "models"),
-                                      runtime_factory=self.load_models)
+        build = make_engine if os.environ.get("PC_ENGINE", "v2").strip() == "fast" else ClassificationEngine
+        options = _engine_options(phase) if build is make_engine else {}
+        engine = build(self.work / phase, load_row=media.load_row,
+                       config=engine_config(job, self.work / "models"), runtime_factory=self.load_models, **options)
         restored = self.restore(phase, job, rows, engine)
         engine_id = restored[0] if restored else None
         while True:
@@ -283,6 +442,22 @@ class Run:
             if status["processed"] == before and not self.should_stop():
                 self.stop_reason = "NO_PROGRESS"
                 break
+        accel = getattr(media, "acceleration", None)
+        if accel is not None:
+            print("PC_FAST_MEDIA", phase, json.dumps(accel.stats(), sort_keys=True), flush=True)
+        dispatch = getattr(engine, "perf", {}).get("dispatch")
+        if dispatch:
+            print("PC_FAST_DISPATCH", phase, json.dumps(dispatch, sort_keys=True), flush=True)
+        batching = getattr(engine, "perf", {}).get("batching")
+        if batching:  # Per-batch timeline of the last window (size, seconds, kernels compiled during the batch).
+            print("PC_FAST_BATCHES", phase, json.dumps([{key: stats.get(key) for key in (
+                "batches", "sizes", "gpu_seconds", "queue_wait_seconds", "ready_seconds", "timeline")}
+                for stats in batching], sort_keys=True, default=str), flush=True)
+        ledger = getattr(media, "ledger", None)
+        if ledger is not None:
+            print("PC_RECOVERY_LEDGER", json.dumps(ledger.summary(), sort_keys=True), flush=True)
+        if self.triton is not None:  # Persisted by the caller's cache.commit() after the run.
+            print("PC_FAST_TRITON_CACHE publish", phase, json.dumps(self.triton.publish(), sort_keys=True), flush=True)
         return self.restore(phase, job, rows)[1]
 
     def run(self):
@@ -306,7 +481,11 @@ class Run:
             # Target known oversized sources before less specific transport retries.
             weight = Counter(self.rows[i].get("provider", "") for i in indices)
             large = state.get("large_recovery_sources", {})
-            order = sorted(indices, key=lambda i: (not large.get(str(i)), -weight[self.rows[i].get("provider", "")], i))
+
+            def base(i):
+                return not large.get(str(i)), -weight[self.rows[i].get("provider", "")], i
+
+            policy, order = self.recovery_plan(indices, base)
             retry_rows = [self.rows[i] for i in order]
             retry_job = dict(job, row_count=len(order), max_rows=None,
                              input_sha256=sha256(json_bytes([job["input_sha256"], order])))
@@ -315,10 +494,15 @@ class Run:
                         engine_job_id=initial_id, runtime=state["runtime"])
                 self.jobs.commit()
             if not self.should_stop():
-                self.retry_media = RecoveryMedia(self.hosts,
+                self.retry_media = _accelerated(RecoveryMedia(self.hosts,
                     retry_sources=[self.state["recovery_sources"][str(i)] for i in order],
                     large_sources=[large.get(str(i), ()) for i in order],
-                    source_indices=order)
+                    source_indices=order))
+                if policy is not None:
+                    from .fast_v2.recovery import RecoveryLedger
+
+                    self.retry_media.ledger = RecoveryLedger(policy, state.get("recovery_causes", {}),
+                                                             state.get("recovery_ledger"))
                 retry = self.process("retry", retry_job, retry_rows)
                 if state["retry"]["outcome"] == "COMPLETED":
                     final = self.work / "merged.sqlite3"
@@ -352,6 +536,26 @@ class Run:
         state["publication"] = {"attempt": job["attempt"], "sha256": digest, "outcome": public_outcome}
         self.save()
         return digest
+
+    def recovery_plan(self, indices, base):
+        """(policy, order). V2: (None, frozen order). Fast: the order and policy are frozen in the state the first
+        time Recovery starts, so a Resume (even after an environment change) continues the same retry job."""
+        plan = self.state.get("recovery_plan")
+        if plan is not None:
+            if (not isinstance(plan, dict) or sorted(plan.get("order", ())) != indices
+                    or plan.get("policy") not in ("full", "adaptive")):
+                raise ValueError("Invalid frozen Recovery plan")
+            return plan["policy"], plan["order"]
+        if not _fast():
+            return None, sorted(indices, key=base)
+        from .fast_v2.recovery import policy_from_env, recovery_order
+
+        # A Recovery pass that already started without a plan (earlier worker) keeps its original order.
+        policy = "full" if self.state.get("retry") else policy_from_env(os.environ)
+        order = recovery_order(indices, base, self.state.get("recovery_causes", {}), policy)
+        self.state["recovery_plan"] = {"version": 1, "policy": policy, "order": order}
+        self.save()
+        return policy, order
 
     def publish_exports(self, records):
         result = export_results(self.rows, records, self.work / "exports", selection=self.input.get("selection"))
@@ -407,11 +611,19 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
             data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
             validate_attempt(job, data, config, target=TARGET)
             cache.reload()
+            _print_effective_config()
             with tempfile.TemporaryDirectory(prefix="c05-background-") as folder_name:
                 run = Run(folder, job, data, Path(folder_name), jobs=jobs, cache=cache_root, ledger=ledger,
                           config=config, check_scope=lambda: check_scope(job["modal_connection"]["scope_sha256"]),
                           max_seconds=max_seconds)
-                digest = run.run()
+                try:
+                    digest = run.run()
+                except BaseException:
+                    _WARM.clear()  # Never keep a runtime from a call that failed (it may hold a broken CUDA state).
+                    raise
+                if run.warm_key is not None and run.runtime is not None and run.deps is not None:  # Completed call.
+                    _WARM.clear()
+                    _WARM.update(key=run.warm_key, deps=run.deps, runtime=run.runtime)
             cache.commit()
             receipt = dict(identity, state="OUTPUT_READY", artifact_sha256=digest,
                            outcome=run.state["publication"]["outcome"])

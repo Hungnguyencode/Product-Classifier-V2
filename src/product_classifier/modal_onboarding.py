@@ -43,6 +43,8 @@ from .modal_connection import (
     lookup_workspace,
     scope_sha,
     verify_scope_and_worker,
+    deployment_config_matches,
+    config_mismatch_error,
 )
 from .production import ProductionConfig, worker_bundle_sha256, worker_compatibility_sha256
 from .production_media import approved_target
@@ -834,7 +836,12 @@ UPDATE_CONTAINER_DRAIN_SECONDS = 60.0
 UPDATE_CONTAINER_POLL_SECONDS = 3.0
 
 
-def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, functions=()):
+def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, functions=(), abandoned=None):
+    """``abandoned`` maps job_id -> (attempt, input_sha256) for paused jobs the operator explicitly abandoned. Such a
+    job stops blocking only when the provider's own record agrees: the *latest* attempt is exactly the abandoned
+    one, it ended as a verified terminal PARTIAL receipt, and it was claimed for the same input. Anything else
+    (a newer attempt, another input, a missing or running receipt) keeps blocking, as before."""
+    abandoned = abandoned or {}
     from modal._utils.async_utils import synchronize_api
     from modal_proto import api_pb2
 
@@ -905,15 +912,18 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
                 raise blocked
             continue
         job_id, separator, attempt = key.rpartition("/a")
-        if separator and attempt.isdigit() and int(attempt) > latest.get(job_id, (0, None))[0]:
-            latest[job_id] = (int(attempt), receipt.get("outcome"))
-    for job_id, (attempt, outcome) in latest.items():
+        if separator and attempt.isdigit() and int(attempt) > latest.get(job_id, (0, None, None))[0]:
+            latest[job_id] = (int(attempt), receipt.get("outcome"), claim)
+    for job_id, (attempt, outcome, claim) in latest.items():
         if outcome == "PARTIAL":
+            if tuple(abandoned.get(job_id) or ()) == (attempt, claim):
+                continue
             raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
-                                  detail=f"Attempt {job_id}/a{attempt} has a resumable checkpoint.")
+                                  detail=f"Attempt {job_id}/a{attempt} has a resumable checkpoint. "
+                                         "Tiếp tục phiên để hoàn tất, hoặc Bỏ phiên (kết quả đã lưu được giữ lại).")
 
 
-def update_existing_worker(profile, credentials, *, expected_deployment, on_verified=None):
+def update_existing_worker(profile, credentials, *, expected_deployment, on_verified=None, abandoned=None):
     """Upgrade code only, using the pre-existing scope and storage without bootstrapping GPU."""
     from .modal_connection import connect
 
@@ -935,9 +945,18 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
         probe = sdk.Function.from_name(app, SCOPE_FUNCTION, environment_name=env, client=client)
         for resource in (ledger, jobs, cache, probe):
             resource.hydrate()
+        from . import deploy_config
+
+        expected_config = deploy_config.expected_sha256(os.environ)  # None: the Desktop expresses no configuration.
+        deploy_config.log_desktop_configuration(os.environ, logger, "Update AI")
         try:
             verify_scope_and_worker(probe, scope_sha(cfg), expected_worker)
-            raise ConnectionError("UPDATE_NOT_REQUIRED")
+            if expected_config is None or deployment_config_matches(probe, scope_sha(cfg), expected_worker,
+                                                                    expected_config):
+                logger.info("Update AI: worker and configuration already current; nothing to deploy")
+                raise ConnectionError("UPDATE_NOT_REQUIRED")
+            # Same code, different baked environment (e.g. PC_RECOVERY_POLICY): deploy so the image carries it.
+            logger.info("Update AI: same worker code, deployed configuration differs from the Desktop's; deploying")
         except ConnectionError as exc:
             if exc.code != "WORKER_VERSION_MISMATCH":
                 raise
@@ -949,7 +968,7 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
             pass  # Deployments predating background execution have no such function.
         else:
             functions.append(verified_background)
-        _assert_update_idle(client, ledger, identity[0], env, jobs=jobs, functions=functions)
+        _assert_update_idle(client, ledger, identity[0], env, jobs=jobs, functions=functions, abandoned=abandoned)
         if lookup_deployment(client, app, env) != identity:
             raise ConnectionError("DEPLOYMENT_CHANGED")
         _require_workspace_setup_approval(profile)
@@ -966,6 +985,9 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
                 raise ConnectionError("DEPLOYMENT_CHANGED")
         new_probe = sdk.Function.from_name(app, SCOPE_FUNCTION, environment_name=env, client=client)
         verify_scope_and_worker(new_probe, scope_sha(cfg), expected_worker, expected_bundle_sha256=expected_bundle)
+        if expected_config is not None and not deployment_config_matches(new_probe, scope_sha(cfg), expected_worker,
+                                                                         expected_config):
+            raise config_mismatch_error()  # The deployment did not take the requested configuration.
         transport = connect(profile, credentials, sdk=sdk, expected_worker_sha256=expected_worker)
         try:
             if ((transport.binding["app_id"], transport.binding["deployment_version"]) != current

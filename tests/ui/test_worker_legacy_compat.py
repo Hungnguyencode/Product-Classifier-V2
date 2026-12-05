@@ -130,19 +130,54 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    assert worker_compatibility_sha256() == "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"
+    assert worker_compatibility_sha256() == "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b"
     v8 ="a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
-    assert v8 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[v8] == worker_bundle_sha256()
+    rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"  # Deployed before the fast engine.
+    previous_bundle = "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
+    assert v8 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[v8] == previous_bundle
+    assert rc25 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[rc25] == previous_bundle
+    v13 = "b18d732ff1563cf60061cd87dbf1fc76326b64e3ba4103bb88999d13e4c86e8e"  # Deployed Fast V2 (rollback target).
+    assert v13 in LEGACY_WORKER_SHA256
+    assert LEGACY_WORKER_BUNDLE_SHA256[v13] == "eec2dfa99d2f298d779d76e0679e5187745f367622754ccbb5c4e1ee62278940"
+    v14 = "dbafcdf744d1aa2975f67d328a7dd010b59d07dcdc6ae01d5e8701312e7deb7f"  # Deployed L4 Fast V2 (deployment 14).
+    assert v14 in LEGACY_WORKER_SHA256
+    assert LEGACY_WORKER_BUNDLE_SHA256[v14] == "d7e2db2e4d17bb9b03b0b029a4b06d424d23d9d45216c021146a376f1a6327f5"
+    v15 = "7622da773e5f8727c1167ddd241823239b75505a57d88293728030ebb8e242ca"  # Deployed L4 Fast V2 (deployment 15).
+    assert v15 in LEGACY_WORKER_SHA256
+    # Section 15 changed only Modal-side modules, so v15 and v16 share one job bundle.
+    assert LEGACY_WORKER_BUNDLE_SHA256[v15] == "e00b2f6fe731640cd61737ea2bbe0ba914f79c5cbf12e4a77ee6649e767ee5d0"
+    v16 = "a57964bb048e88f2d1426163dea16c42dae463e28bfed3d942b89c86a408d4ec"  # Deployed L4 Fast V2 (deployment 16).
+    # A connected v16 deployment stays identifiable (its own bundle is pinned for its jobs). The worker checks
+    # the job bundle against its installed files, so a job prepared on v16 runs only on a v16 deployment.
+    assert v16 in LEGACY_WORKER_SHA256
+    assert LEGACY_WORKER_BUNDLE_SHA256[v16] == LEGACY_WORKER_BUNDLE_SHA256[v15]
+    # Section 17 changed the job bundle (fast_v2 engine/batching/staged, production_worker): new jobs need it.
+    assert worker_bundle_sha256() != LEGACY_WORKER_BUNDLE_SHA256[v16]
+    # Section 18 (deployment configuration) changed only Modal-side modules: v17 jobs, paused ones included, keep
+    # the same bundle and therefore run on the new worker.
+    v17 = "a01c373270ec10fa35060b4af32f8c4c1d0bf3f5903c97bd57d2fd19c7b6947a"  # Deployed L4 Fast V2 (deployment 17).
+    v17_bundle = "4b96da487a9a5a1cc4d82520c4ae5bac544fdd71eed809b874ab3920cd198aa3"
+    assert v17 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[v17] == v17_bundle
+    # v18 (deployment 18, the proven section-19 baseline) shares the v17 job bundle and stays identifiable.
+    v18 = "c88b4c152c93d1f6f0fc5b70f1978b767d33fef3c760a9912876ede28c3322c4"
+    assert v18 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[v18] == v17_bundle
+    # Section 19 changed bundle modules (fast_v2 engine/batching): jobs prepared on v18, paused ones included, run
+    # only on a v18 deployment; finish or abandon them before Update AI.
+    assert worker_bundle_sha256() != v17_bundle
+    # v19 (deployment 19, the measured release baseline of section 20) shares the current job bundle: jobs prepared or
+    # paused on v19 keep resuming on v19 and on a worker updated from this release (only deploy_config.py changed).
+    v19 = "72e3b2e8f1f5eed4a98f82400e9eabf1165e0605ec0af8909037f252c0c6dd9a"
+    assert v19 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[v19] == worker_bundle_sha256()
 
 
 def test_job_bundle_fingerprint_requires_updated_worker_for_new_jobs():
     """A streaming transport changes both hashes. Older workers remain identifiable for history."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    assert worker_bundle_sha256() == "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
+    assert worker_bundle_sha256() == "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118"
     v7 = "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c"
     assert LEGACY_WORKER_BUNDLE_SHA256[v7] == "e7a4a04c8784d22a7222c43f8b3d74ce488d1e2999d9e972dfae5dcad045b80f"
     assert set(LEGACY_WORKER_BUNDLE_SHA256) == set(LEGACY_WORKER_SHA256)
     rc20 = "b7ed3f86a0035fab524c168b95d20d11856af1539c2afc334d9e8f1cdc532603"
-    assert LEGACY_WORKER_BUNDLE_SHA256[rc20] == worker_bundle_sha256()
+    assert LEGACY_WORKER_BUNDLE_SHA256[rc20] == "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
     assert verify_scope_and_worker(Probe(v7), "s" * 64, worker_compatibility_candidates()) == v7

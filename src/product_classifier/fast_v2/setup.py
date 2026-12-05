@@ -1,0 +1,191 @@
+"""Faster worker model initialization (opt-in with PC_ENGINE=fast). Same checks, overlapped instead of serial.
+
+Original order: dependency check -> Hub round trips -> verify every weight hash -> load Qwen -> load helpers.
+Here the weight-hash verification and the helper load run while Qwen loads; nothing is used before every
+check has passed (``fast_load`` raises before returning a runtime), and a first run with no cached weights
+falls back to the normal download path.
+"""
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+from ..config import CLIP_ID, MODEL_ID
+from ..runtime_v2 import CLIP_REV, QWEN_REV, QwenV2Adapter, Runtime, _load_qwen, load_helpers, select_devices
+from .precision import load_qwen
+from .staged import blocks_reader, start_deferred
+
+QWEN_PATTERNS = ["*.json", "*.jinja", "*.txt", "*.safetensors"]
+CLIP_PATTERNS = ["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"]
+
+
+def _timer(timings):
+    @contextmanager
+    def stage(name):
+        tick = time.perf_counter()
+        try:
+            yield
+        finally:
+            timings[name] = timings.get(name, 0.0) + time.perf_counter() - tick
+    return stage
+
+
+def load_runtime_parallel(config, timings=None, *, precision="nf4"):
+    """``runtime_v2.load_runtime`` with the (CPU) helper load overlapped with the Qwen load.
+
+    ``precision`` other than ``nf4`` loads the same pinned snapshot unquantized (see precision.py)."""
+    import torch
+    from transformers import (  # noqa: F401  Import once here so two threads never race on lazy imports.
+        AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig, CLIPModel, CLIPProcessor,
+    )
+
+    timings = timings if timings is not None else {}
+    stage = _timer(timings)
+    devices = select_devices(config, torch.cuda.device_count() if torch.cuda.is_available() else 0)
+    for helper in (config.rapidocr_device, config.yunet_device, config.clip_device):
+        if helper != "cpu" and int(helper.split(":")[1]) >= torch.cuda.device_count():
+            raise RuntimeError("Requested helper device is unavailable")
+
+    def helpers():
+        with stage("helpers_load"):
+            return load_helpers(config, torch)
+
+    with ThreadPoolExecutor(1, thread_name_prefix="helpers") as pool:
+        pending = pool.submit(helpers)
+        workers, fallback = [], "device_unavailable" if devices != config.qwen_devices else None
+        try:
+            for device in devices:
+                try:
+                    with stage("qwen_load"):
+                        workers.append(_load_qwen(torch, device, QwenV2Adapter) if precision == "nf4"
+                                       else load_qwen(torch, device, precision, QwenV2Adapter))
+                except torch.cuda.OutOfMemoryError:
+                    if not workers or not config.allow_single_fallback:
+                        raise
+                    fallback = "secondary_oom"
+                    break
+            if fallback == "secondary_oom":
+                with torch.cuda.device(devices[1]):
+                    torch.cuda.empty_cache()
+        finally:
+            helper_set = pending.result()  # Always join so no thread outlives a failed load.
+    actual = devices[:len(workers)]
+    for device in actual:
+        torch.cuda.synchronize(device)
+    return Runtime(tuple(workers), helper_set, actual, fallback)
+
+
+def _cached(hub, repo, revision):
+    return (Path(hub) / f"models--{repo.replace('/', '--')}" / "snapshots" / revision).is_dir()
+
+
+def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4", readers=0, staged=False,
+              before_ready=(), on_ready=None):
+    """Return (dependency report, Runtime). Raises before returning if any integrity check fails.
+
+    ``readers`` > 0 (PC_FAST_VERIFY_READERS): hash with parallel read-ahead and, when the weights are cached,
+    start hashing before the dependency preparation. ``staged`` (PC_FAST_EARLY_FEATURES): return as soon as the
+    helpers are loaded and their weights verified; the runtime's Qwen worker is then a ``DeferredQwen`` that becomes
+    usable only after Qwen loaded, every weight hash passed and each ``before_ready`` callable returned. Same
+    checks in every mode; only their scheduling differs."""
+    from huggingface_hub import constants, snapshot_download
+
+    from ..production_worker import YUNET_REV, _verify_hf_snapshot, prepare_runtime
+
+    timings = timings if timings is not None else {}
+    stage = _timer(timings)
+    began = time.perf_counter()
+    hub = constants.HF_HUB_CACHE
+    offline = (_cached(hub, MODEL_ID, QWEN_REV) and _cached(hub, CLIP_ID, CLIP_REV)
+               and _cached(hub, "opencv/opencv_zoo", YUNET_REV))
+    modern = bool(readers) or staged
+    blocks = blocks_reader(readers)
+    clip_verified = threading.Event()
+
+    def verify(paths):
+        with stage("verify_overlapped"):
+            if modern:  # CLIP (0.6 GB) first: CPU features may start once it passed; Qwen is used only later.
+                _verify_hf_snapshot(paths[1], CLIP_REV, workers=2, blocks=blocks)
+                clip_verified.set()
+                _verify_hf_snapshot(paths[0], QWEN_REV, workers=2, blocks=blocks)
+            else:
+                _verify_hf_snapshot(paths[0], QWEN_REV, workers=2)
+                _verify_hf_snapshot(paths[1], CLIP_REV, workers=2)
+
+    def snapshot_paths():
+        return (snapshot_download(MODEL_ID, revision=QWEN_REV, allow_patterns=QWEN_PATTERNS),
+                snapshot_download(CLIP_ID, revision=CLIP_REV, allow_patterns=CLIP_PATTERNS))
+
+    verifier = ThreadPoolExecutor(1, thread_name_prefix="verify")
+    check = None
+    previous = constants.HF_HUB_OFFLINE
+    if offline:  # Everything is already in the weights Volume: skip the Hub round trips, never download.
+        constants.HF_HUB_OFFLINE = True
+    try:
+        if offline and modern:  # Local paths only: hash while the dependencies are prepared.
+            check = verifier.submit(verify, snapshot_paths())
+        with stage("prepare"):
+            deps = prepare_runtime(work, job, helper_cache=helper_cache, verify_hf_cache=False, stage=stage)
+        if check is None:
+            check = verifier.submit(verify, snapshot_paths())
+    finally:
+        constants.HF_HUB_OFFLINE = previous
+        verifier.shutdown(wait=False)  # A submitted check still runs to completion; it is always joined below.
+    timings["offline_from_cache"] = float(offline)
+    runtime_config = config.runtime if hasattr(config, "runtime") else config
+    if staged:
+        runtime = _staged_runtime(runtime_config, timings, precision, check, clip_verified, before_ready,
+                                  on_ready, began)
+        if runtime is not None:
+            return deps, runtime
+    try:
+        runtime = load_runtime_parallel(runtime_config, timings, precision=precision)
+    finally:
+        check.result()  # A hash mismatch raises here, before any inference can use the weights.
+    for hook in before_ready:
+        hook()
+    if on_ready is not None:
+        on_ready(timings)
+    return deps, runtime
+
+
+def _staged_runtime(config, timings, precision, check, clip_verified, before_ready, on_ready, began):
+    """Helpers now, Qwen later (see ``fast_load``). None for a two-GPU runtime, which keeps the joint load."""
+    import torch
+    from transformers import (  # noqa: F401  Import once here so two threads never race on lazy imports.
+        AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig, CLIPModel, CLIPProcessor,
+    )
+
+    stage = _timer(timings)
+    devices = select_devices(config, torch.cuda.device_count() if torch.cuda.is_available() else 0)
+    if len(devices) != 1:
+        return None
+    for helper in (config.rapidocr_device, config.yunet_device, config.clip_device):
+        if helper != "cpu" and int(helper.split(":")[1]) >= torch.cuda.device_count():
+            raise RuntimeError("Requested helper device is unavailable")
+    device = devices[0]
+
+    def load():
+        with stage("qwen_load"):
+            return (_load_qwen(torch, device, QwenV2Adapter) if precision == "nf4"
+                    else load_qwen(torch, device, precision, QwenV2Adapter))
+
+    def report():
+        timings["qwen_ready"] = time.perf_counter() - began
+        if on_ready is not None:
+            on_ready(timings)
+
+    deferred = start_deferred(load, torch.cuda.OutOfMemoryError, after=(
+        check.result,  # Every pinned weight hash, Qwen included.
+        lambda: torch.cuda.synchronize(device),
+        *before_ready, report))
+    with stage("helpers_load"):
+        helpers = load_helpers(config, torch)
+    while not clip_verified.wait(0.05):  # Features use CLIP: never before its pinned hash passed.
+        if check.done():
+            check.result()  # Raises the mismatch; a passed check has always set the event first.
+            break
+    timings["helpers_ready"] = time.perf_counter() - began
+    return Runtime((deferred,), helpers, (device,), "device_unavailable" if devices != config.qwen_devices else None)

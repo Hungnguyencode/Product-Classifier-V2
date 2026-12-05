@@ -15,6 +15,7 @@ import ssl
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from threading import local
 
 from .config import V1Config
@@ -38,6 +39,14 @@ SOURCE_PIXELS = 240_000_000
 DECODE_PIXELS = 120_000_000
 LARGE_PDF_PAGES = 4
 _LARGE_MEDIA_SLOT = threading.Lock()
+
+
+class RecoveryBudgetExhausted(MediaAccessError):
+    """The Recovery pass time budget is spent (same handling as before; named so accounting can tell it apart)."""
+
+
+class RecoveryBudgetTimeout(TimeoutError):
+    """The Recovery pass time budget ran out during a back-off or a stream (handled exactly like a timeout)."""
 
 
 class DecodeLimit(ValueError):
@@ -65,6 +74,17 @@ def _error_code(exc, *, decode=False):
     if isinstance(exc, ssl.SSLError):
         return "TLS_ERROR"
     return "FETCH_ERROR"
+
+
+def _tracked_code(exc):
+    """``_error_code`` plus the two causes accounting must not confuse with network or scope failures."""
+    from .fast_v2.recovery import RecoveryDeferred
+
+    if isinstance(exc, RecoveryDeferred):
+        return "RECOVERY_DEFERRED"
+    if isinstance(exc, (RecoveryBudgetExhausted, RecoveryBudgetTimeout)):
+        return "RECOVERY_BUDGET"
+    return _error_code(exc)
 
 
 def _retryable(exc):
@@ -127,6 +147,12 @@ class RecoveryMedia:
         self._deadline = None
         self._lock = threading.Lock()
         self._seconds = seconds
+        self.large_download_slot = None  # None: download + decode under one lock (V2). Callable(url) -> context.
+        # Opt-in fast-engine hooks (None keeps the frozen V2 behaviour): per-row/per-source accounting and policy
+        # (fast_v2/recovery.py) and job-scoped reuse of decoded oversized media (fast_v2/media.py).
+        self.ledger = None
+        self.large_reuse = None
+        self.causes = {}  # Row -> {source ref: initial failure code}, for eligible rows only. No URLs.
 
     def _fetch(self, url):
         ref = sha256(url.encode("utf-8"))
@@ -142,6 +168,7 @@ class RecoveryMedia:
                     self._local.large.add(ref)
                     self._local.transient.add(ref)
                 self._local.codes.add(_error_code(exc))
+                self._local.causes[ref] = _error_code(exc)
                 raise
         if ref not in self._local.approved:
             raise MediaAccessError("Media reference was not selected for Recovery")
@@ -149,29 +176,43 @@ class RecoveryMedia:
         try:
             if ref in getattr(self._local, "approved_large", ()):
                 self._local.used_large = True
-                return self._recover(url, fetch=self._stream_decode), ""
-            return self._recover(url)
+                return self._recover(url, fetch=self._stream_decode, ref=ref), ""
+            return self._recover(url, ref=ref)
         except Exception as exc:
             if hasattr(self._local, "codes"):
-                self._local.codes.add(_error_code(exc))
+                self._local.codes.add(_error_code(exc) if self.ledger is None else _tracked_code(exc))
             raise
 
-    def _recover(self, url, *, fetch=None):
+    def _recover(self, url, *, fetch=None, ref=None):
         with self._lock:
             if self._deadline is None:
                 self._deadline = self._clock() + self._seconds
-        for delay in (0, *RECOVERY_DELAYS):
+        ledger, index = self.ledger, getattr(self._local, "index", None)
+        tracked = ledger is not None and ref is not None and index is not None
+        delays = RECOVERY_DELAYS
+        if tracked:
+            ledger.check(index, ref, url)  # May raise RecoveryDeferred (adaptive policy only); never retried.
+            delays = ledger.delays(index, ref)
+        for attempt, delay in enumerate((0, *delays)):
             if self._clock() >= self._deadline:
-                raise MediaAccessError("Recovery time budget is exhausted")
+                raise RecoveryBudgetExhausted("Recovery time budget is exhausted")
             if delay:
                 self._sleep(delay + self._jitter() * 0.5)
                 if self._clock() >= self._deadline:
-                    raise TimeoutError("Recovery time budget is exhausted")
+                    raise RecoveryBudgetTimeout("Recovery time budget is exhausted")
+            self._local.shared = False
             try:
-                return (fetch or self.transport.fetch)(url)
+                value = (fetch or self.transport.fetch)(url)
             except Exception as exc:
-                if not _retryable(exc) or delay == RECOVERY_DELAYS[-1]:
+                if tracked:
+                    ledger.attempt(index, ref, url, strategy="stream" if fetch else "fetch",
+                                   code=_tracked_code(exc), shared=self._local.shared)
+                if not _retryable(exc) or attempt == len(delays):
                     raise
+            else:
+                if tracked:
+                    ledger.attempt(index, ref, url, strategy="stream" if fetch else "fetch", shared=self._local.shared)
+                return value
 
     def _decode_bytes(self, data, ctype):
         if isinstance(data, tuple):  # The streamed path already decoded the local file.
@@ -183,13 +224,28 @@ class RecoveryMedia:
             raise
 
     def _stream_decode(self, url):
-        # Bound disk and full-size decode to one file at a time per worker.
-        with _LARGE_MEDIA_SLOT:
-            deadline = min(self._deadline, self._clock() + STREAM_SECONDS)
-            if self._clock() >= deadline:
-                raise TimeoutError("Recovery stream time budget exhausted")
-            with tempfile.TemporaryDirectory(prefix="c05-large-media-") as folder:
-                path = Path(folder) / "media.bin"
+        if self.large_reuse is not None:  # Fast engine, opt-in: identical approved URL inside this job only.
+            value, self._local.shared = self.large_reuse(url, self._stream_decode_once)
+            return value
+        return self._stream_decode_once(url)
+
+    def _stream_decode_once(self, url):
+        # Bound disk and full-size decode to one file at a time per worker. ``large_download_slot`` (opt-in, set
+        # only by the fast engine) bounds concurrent downloads instead; the full-size decode then still runs one
+        # file at a time under the same process-wide lock, so peak decode memory is unchanged.
+        if self.large_download_slot is None:
+            with _LARGE_MEDIA_SLOT:
+                return self._stream_then_decode(url, nullcontext(), nullcontext())
+        return self._stream_then_decode(url, self.large_download_slot(url), _LARGE_MEDIA_SLOT)
+
+    def _stream_then_decode(self, url, download_slot, decode_slot):
+        with tempfile.TemporaryDirectory(prefix="c05-large-media-") as folder:
+            path = Path(folder) / "media.bin"
+            with download_slot:
+                deadline = min(self._deadline, self._clock() + STREAM_SECONDS)
+                expired = RecoveryBudgetTimeout if deadline == self._deadline else TimeoutError
+                if self._clock() >= deadline:
+                    raise expired("Recovery stream time budget exhausted")
                 with self.transport.open_response(url) as response, path.open("xb") as target:
                     expected = response.getheader("Content-Length", "")
                     if expected.isascii() and expected.isdecimal():
@@ -204,10 +260,10 @@ class RecoveryMedia:
                     size = 0
                     while True:
                         if self._clock() >= deadline:
-                            raise TimeoutError("Recovery stream time budget exhausted")
+                            raise expired("Recovery stream time budget exhausted")
                         chunk = response.read1(min(STREAM_CHUNK, LARGE_BYTE_LIMIT - size + 1))
                         if self._clock() >= deadline:
-                            raise TimeoutError("Recovery stream time budget exhausted")
+                            raise expired("Recovery stream time budget exhausted")
                         if not chunk:
                             break
                         size += len(chunk)
@@ -218,6 +274,7 @@ class RecoveryMedia:
                         raise MediaResponseError("empty", "Media response is empty")
                     if expected is not None and expected != size:
                         raise http.client.IncompleteRead(b"")
+            with decode_slot:
                 try:
                     return self._decode_file(path, mime)
                 except DecodeLimit:
@@ -280,21 +337,30 @@ class RecoveryMedia:
         self._local.transient = set()
         self._local.large = set()
         self._local.codes = set()
+        self._local.causes = {}
         self._local.used_large = False
+        self._local.index = index if self.source_indices is None else self.source_indices[index]
         if self.retry_sources is not None:
             self._local.approved = self.retry_sources[index]
             self._local.approved_large = self.large_sources[index] if self.large_sources is not None else ()
         loaded = self.media.load_row(index, row)
         if self._local.transient and not loaded["artworks"]:
             self.eligible[index] = sorted(self._local.transient)
+            self.causes[index] = {ref: self._local.causes.get(ref, "UNKNOWN") for ref in self.eligible[index]}
             if self._local.large:
                 self.oversized[index] = sorted(self._local.large)
-        if self._local.codes or self._local.used_large:
-            print("RECOVERY_MEDIA " + json.dumps({"row_index": (
-                  index if self.source_indices is None else self.source_indices[index]),
+        record = None
+        if self.ledger is not None and self.retry_sources is not None:
+            entry = self.ledger.finish(self._local.index, decoded=bool(loaded["artworks"]), codes=self._local.codes)
+            record = {"cause": entry["cause"], "strategy": entry["strategy"], "outcome": entry["outcome"],
+                      "reason": entry["reason"],
+                      "attempts": sum(source["attempts"] for source in entry["sources"].values()),
+                      "shared": sum(source["shared"] for source in entry["sources"].values())}
+        if self._local.codes or self._local.used_large or record is not None:
+            print("RECOVERY_MEDIA " + json.dumps({"row_index": self._local.index,
                   "phase": "initial" if self.retry_sources is None else "recovery",
                   "decoded": bool(loaded["artworks"]), "streamed": self._local.used_large,
-                  "codes": sorted(self._local.codes)}), flush=True)
+                  "codes": sorted(self._local.codes), **(record or {})}), flush=True)
         return loaded
 
 

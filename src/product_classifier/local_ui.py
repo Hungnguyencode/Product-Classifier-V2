@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from . import user_messages
 from .io import (
     ExportSummary,
     source_trace,
@@ -364,6 +365,8 @@ class EngineManagedJob:
             "remote_state": self.status_snapshot.get("remote_state"),
             "coordinator_active": self.active,
             "can_resume_verified_parent": self.status_snapshot.get("can_resume_verified_parent", False),
+            "abandoned": self.status_snapshot.get("abandoned") is True,
+            "abandoned_at": self.status_snapshot.get("abandoned_at"),
             "pause_requested": self.pause_requested,
             "recovering": self.recovering,
             "remote_background": self.status_snapshot.get("remote_background", False),
@@ -864,6 +867,8 @@ class LocalUIApp:
                     f"Duplicate submission blocked: job {job_id} is currently active. Monitor it instead."
                 )
             cur_state = managed.status_snapshot.get("state")
+            if managed.status_snapshot.get("abandoned"):
+                raise ResultValidationError(user_messages.JOB_ABANDONED)
             if cur_state in ("STARTING", "RUNNING", "UNKNOWN"):
                 raise RuntimeError(
                     f"Duplicate submission blocked: job {job_id} is {cur_state}. Monitor existing attempt first."
@@ -944,6 +949,25 @@ class LocalUIApp:
         self._set_engine_policy(job, job.auto_resume is not False, job.max_rows, paused=True)
         return job
 
+    def abandon_engine_job(self, job_id, *, confirm_job_id, reopen=False):
+        """Explicit, confirmed, local and non-destructive: keeps every result and export of the job (see
+        ``ProductionBackend.abandon``). Only a job that no lifecycle thread is driving can be changed."""
+        engine = self._classification_engine
+        if not isinstance(engine, C05ProductionEngineAdapter):
+            raise ValueError("Abandoning a job is supported for production Modal jobs only.")
+        managed = self.get_engine_job(job_id)
+        with self._lock:
+            if managed.active:
+                raise RuntimeError(f"Duplicate submission blocked: job {job_id} is currently active. "
+                                   "Monitor it until it stops first.")
+        snap = (engine.reopen if reopen else engine.abandon)(job_id, confirm_job_id=confirm_job_id)
+        with self._lock:
+            managed.observe(snap)
+            managed.error_message = None
+        # An abandoned job is never picked up by the restart coordinator; a reopened one waits for an explicit action.
+        self._set_engine_policy(managed, managed.auto_resume is not False, managed.max_rows, paused=True)
+        return managed
+
     def restore_modal_session(self):
         """After a restart, reconnect the saved valid profile and resume reconciling existing attempts."""
         if not self._is_managed_modal():
@@ -959,6 +983,8 @@ class LocalUIApp:
             return
         for item in self.list_engine_jobs():
             job = self.get_engine_job(item["job_id"])
+            if job.status_snapshot.get("abandoned"):
+                continue
             if (item["state"] in ("STARTING", "RUNNING", "UNKNOWN")
                     or not active_only and item["state"] == "INTERRUPTED" and job.auto_resume and not job.pause_requested):
                 try:
@@ -1325,6 +1351,7 @@ def create_server(
                 raise PayloadTooLargeError(
                     f"Request body exceeds limit ({MAX_BODY_BYTES // (1024 * 1024)} MiB)."
                 )
+            self._body_consumed = True
             raw = self.rfile.read(length) if length > 0 else b"{}"
             payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, dict):
@@ -1509,7 +1536,39 @@ def create_server(
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
 
+        def _discard_unread_body(self) -> None:
+            """Read and drop a request body the handler answered without reading (403/404/... rejections).
+
+            Closing a socket with unread received data makes Windows send RST instead of FIN, so the client
+            could get WinError 10053/10054 instead of the error response it was sent. Bounded by MAX_BODY_BYTES
+            and a short timeout; an oversized or truncated body is simply left unread.
+            """
+            if getattr(self, "_body_consumed", True):
+                return
+            try:
+                remaining = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return
+            if remaining <= 0 or remaining > MAX_BODY_BYTES:
+                return
+            try:
+                self.connection.settimeout(5)
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 1 << 16))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass
+
         def do_POST(self) -> None:
+            self._body_consumed = False
+            try:
+                self._handle_post()
+            finally:
+                self._discard_unread_body()
+
+        def _handle_post(self) -> None:
             if not self._validate_local_request():
                 return
             path = urlparse(self.path).path
@@ -1659,7 +1718,7 @@ def create_server(
                     conflict_codes = ("JOB_ACTIVE_OR_UNKNOWN", "PROFILE_IN_USE", "SETUP_BUSY", "PROFILE_ALREADY_EXISTS")
                     status = HTTPStatus.CONFLICT if exc.code in conflict_codes else HTTPStatus.BAD_REQUEST
                     self._send_json(status, {"error": exc.code, **({"error_detail": exc.detail}
-                                    if exc.stage == "update_guard" and exc.detail else {})})
+                                    if exc.stage in ("update_guard", "deploy_config") and exc.detail else {})})
                 except RuntimeError:
                     self._send_json(HTTPStatus.CONFLICT, {"error": "CONNECTION_BUSY"})
                 except (ValueError, OSError):
@@ -1740,6 +1799,32 @@ def create_server(
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Could not persist safe pause"})
                 except (PermissionError, RuntimeError):
                     self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Remote pause was not confirmed"})
+                return
+
+            if path.startswith(("/api/engine/abandon/", "/api/engine/reopen/")):
+                reopen = path.startswith("/api/engine/reopen/")
+                job_id = path.rsplit("/", 1)[1]
+                try:
+                    body = self._read_json_body()
+                    if body.keys() - {"confirm_job_id"}:
+                        raise ValueError("Only confirm_job_id is accepted.")
+                    managed = app.abandon_engine_job(job_id, confirm_job_id=str(body.get("confirm_job_id", "")),
+                                                     reopen=reopen)
+                except KeyError:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown job"})
+                    return
+                except PermissionError:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Job belongs to a different or unverified Modal connection"})
+                    return
+                except RuntimeError as exc:  # Includes RemoteError: not abandonable / not abandoned / job active.
+                    msg = str(exc)
+                    self._send_json(HTTPStatus.CONFLICT, {"error": msg, "user_message_vi": humanize_error_vi(msg)})
+                    return
+                except ValueError as exc:
+                    msg = str(exc)
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": msg, "user_message_vi": humanize_error_vi(msg)})
+                    return
+                self._send_json(HTTPStatus.OK, managed.to_dict())
                 return
 
             if path.startswith("/api/engine/monitor/"):
@@ -1859,7 +1944,21 @@ def main(argv: list[str] | None = None) -> None:
         default=Path("runtime/local_ui/admin_config.json"),
         help="Optional one-time administrator remote authorization JSON file",
     )
+    from . import deploy_profiles
+
+    parser.add_argument("--deploy-profile", default=None, metavar="NAME", choices=sorted(deploy_profiles.PROFILES),
+                        help="Deployment profile for 'Cập nhật AI' (default: <admin-config dir>/deploy-profile.json, "
+                             f"else {deploy_profiles.RELEASE_PROFILE}); ignored when PC_* deployment variables are set")
     args = parser.parse_args(argv)
+    # Same start-up rule as the Desktop (section 20): without it this entry point expressed no configuration, so an
+    # offered "Cập nhật AI" would have redeployed the production worker with the default (non-fast) image.
+    import os
+
+    resolution = deploy_profiles.apply_desktop_profile(os.environ, requested=args.deploy_profile,
+                                                       config_dir=args.admin_config.parent)
+    print(f"Deploy profile: {resolution['profile'] or 'none'} (source={resolution['source']}) "
+          f"deploy_config={resolution['sha256'] or 'none'}"
+          + (f" ERROR: {resolution['error']}" if resolution["error"] else ""))
 
     admin_cfg = AdminRemoteConfig.load(args.admin_config)
     c05_engine = build_c05_engine_if_authorized(admin_cfg, args.work_dir)

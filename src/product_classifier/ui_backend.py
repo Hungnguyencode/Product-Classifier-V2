@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from . import user_messages
 from .engine_v2 import _lease
 from .io import ExportSummary, export_results
 from .production import ProductionBackend, ProductionConfig
@@ -46,6 +47,8 @@ def humanize_error_vi(error_text: str | None) -> str:
     """Translate technical backend/auth/quota errors into clear Vietnamese guidance for employees."""
     if not error_text:
         return ""
+    if user_messages.is_user_facing(error_text):
+        return error_text.strip()  # Already an actionable Vietnamese instruction authored by this client.
     low = error_text.lower()
     if any(tok in low for tok in ("modal", "deployment", "function", "sdk")):
         if any(tok in low for tok in ("could not be confirmed", "monitor this existing attempt", "unknown")):
@@ -322,6 +325,7 @@ def _format_c05_status(
 ) -> dict[str, Any]:
     remote_state = str(snap.get("state", "UNKNOWN"))
     last_known = snap.get("last_known_state")
+    abandoned = backend.abandonment() if hasattr(backend, "abandonment") else None
 
     if remote_state == "PREPARED" and snap.get("modal_connection") is not None and snap.get("attempt") == 0:
         # Managed Modal verifies scope before reserving an attempt. An abandoned
@@ -382,8 +386,10 @@ def _format_c05_status(
         "state": ui_state,
         "remote_state": remote_state,
         "last_known_state": last_known,
-        "can_resume_verified_parent": bool(snap.get("provider") == "modal" and
+        "can_resume_verified_parent": bool(snap.get("provider") == "modal" and abandoned is None and
                                             remote_state in ("FAILED", "CANCELLED") and snap.get("resume_from")),
+        "abandoned": abandoned is not None,
+        "abandoned_at": abandoned.get("abandoned_at") if abandoned else None,
         "provider": snap.get("provider") or "kaggle",
         "modal_connection": _public_binding(snap.get("modal_connection")),
         "attempt": snap.get("attempt", 0),
@@ -647,7 +653,11 @@ class C05ProductionEngineAdapter:
                         (job.get("state") == "PARTIAL" or job.get("resume_from")) and
                         (binding.get("workspace"), binding.get("app"), binding.get("environment")) ==
                         (profile.workspace, expected_app, expected_environment)):
-                    raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED")
+                    if backend.abandonment() is not None:
+                        continue  # Explicitly abandoned by the operator: kept as history, no longer resumable.
+                    raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED", stage="update_guard", detail=(
+                        f"Phiên {job['job_id']} đang tạm dừng: Tiếp tục hoặc Bỏ phiên (giữ nguyên kết quả đã lưu)."
+                        if re.fullmatch(r"[0-9a-f]{16}", str(job.get("job_id"))) else None))
             credentials = self.profiles.credentials(profile)
             previous = self._connection
             if previous and previous[0].id == profile_id:
@@ -676,7 +686,8 @@ class C05ProductionEngineAdapter:
                             close_client(previous[1].client)
                     try:
                         return update_existing_worker(saved, pair, expected_deployment=identity,
-                                                      on_verified=adopt_transport)
+                                                      on_verified=adopt_transport,
+                                                      abandoned=self._abandoned_attempts())
                     except Exception:
                         # Keep the old client unless its deployment, profile or scope is no longer valid.
                         if previous is not None:
@@ -721,6 +732,16 @@ class C05ProductionEngineAdapter:
             raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
                                   detail=f"Local job {active[0]} remains {active[1]}."
                                   if re.fullmatch(r"[0-9a-f]{16}", active[0]) else None)
+
+    def _abandoned_attempts(self):
+        """{job_id: (attempt, input_sha256)} of paused jobs the operator explicitly abandoned. The remote update
+        guard still checks each entry against the provider's own receipt before it lets the update proceed."""
+        found = {}
+        for backend in self._backends.values():
+            record = backend.abandonment()
+            if record is not None:
+                found[record["job_id"]] = (record["attempt"], record["input_sha256"])
+        return found
 
     def _setup_busy(self):
         return self._setup_manager is not None and self._setup_manager.busy()
@@ -1192,6 +1213,21 @@ class C05ProductionEngineAdapter:
 
     def pause(self, job_id: str) -> None:
         self.require_remote_job(job_id).pause()
+
+    def abandon(self, job_id: str, *, confirm_job_id: str) -> dict[str, Any]:
+        """Local, confirmed and non-destructive. Deliberately does not need a matching connection: an old job must
+        stay abandonable after the deployment it was bound to has been replaced."""
+        with _submission_lock(self.jobs_root):
+            if self._setup_busy():
+                raise RuntimeError("Modal setup is still running")
+            self._get_backend(job_id).abandon(confirm_job_id)
+            self._last_observed_remote_state.pop(job_id, None)
+        return self.local_status(job_id)
+
+    def reopen(self, job_id: str, *, confirm_job_id: str) -> dict[str, Any]:
+        with _submission_lock(self.jobs_root):
+            self._get_backend(job_id).reopen(confirm_job_id)
+        return self.local_status(job_id)
 
     def resume(self, job_id: str, *, max_rows: int | None = None, auto_resume=None) -> str:
         with _submission_lock(self.jobs_root):

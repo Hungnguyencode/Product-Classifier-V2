@@ -25,6 +25,8 @@ from tests.ui.test_modal_onboarding import _approved_scope
 @pytest.mark.parametrize(("scenario", "failure"), [
     ("stale_running", None), ("volume_receipt", None), ("local_stale", None),
     ("queue", "JOB_ACTIVE_OR_UNKNOWN"), ("partial", "JOB_ACTIVE_OR_UNKNOWN"),
+    ("paused_not_abandoned", "RESUMABLE_JOB_SCOPE_LOCKED"), ("paused_abandoned", None),
+    ("paused_abandoned_but_resumed_remotely", "JOB_ACTIVE_OR_UNKNOWN"),
     ("unknown_call", "JOB_ACTIVE_OR_UNKNOWN"), ("conflicting_receipt", "JOB_ACTIVE_OR_UNKNOWN"),
     ("stuck_container", "JOB_ACTIVE_OR_UNKNOWN"), ("deploy_error", "DEPLOY_FAILED"), ("wrong_bundle", "WORKER_BUNDLE_MISMATCH"),
 ])
@@ -48,6 +50,7 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
     started = dict(key=key, state="RUNNING", input_sha256="b" * 64, call_id="fc-old", function_id="fu-old")
     entries = {f"submit:{key}": started["input_sha256"], f"run:{key}": started}
     remote_files = {f"/{key}/started.json": started}
+    paused = scenario.startswith("paused_")
     if scenario in ("volume_receipt", "partial", "conflicting_receipt"):
         remote_files[f"/{key}/receipt.json"] = dict(
             started, state="OUTPUT_READY", artifact_sha256="c" * 64,
@@ -142,6 +145,21 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
     engine._inspections[profile.id] = dict(inspect(), readiness_state="WORKER_VERSION_MISMATCH",
                                           worker_update_available=True)
     old_client = engine._connection[1].client
+    if paused:
+        # Section 16: the incident. A job paused with a verified PARTIAL result (here 0 rows) on the connected
+        # deployment; the provider's own receipt agrees. Only an explicit abandon may stop it blocking the update.
+        backend = ProductionBackend(engine.jobs_root / "c05_fixture", cfg, transport=engine._connection[1])
+        job = backend.prepare_rows(products())
+        backend._save(dict(job, state="PARTIAL", attempt=1))
+        paused_key = f"{job['job_id']}/a1"
+        remote_input = job["input_sha256"] if scenario != "paused_abandoned_but_resumed_remotely" else "e" * 64
+        started = dict(key=paused_key, state="OUTPUT_READY", input_sha256=remote_input, call_id="fc-old",
+                       function_id="fu-old", artifact_sha256="c" * 64, outcome="PARTIAL")
+        entries.clear()
+        entries.update({f"submit:{paused_key}": remote_input, f"run:{paused_key}": started})
+        engine._scan_persisted_jobs()
+        if scenario != "paused_not_abandoned":
+            engine.abandon(job["job_id"], confirm_job_id=job["job_id"])
     if scenario == "local_stale":
         backend = ProductionBackend(engine.jobs_root / "c05_fixture", cfg, transport=engine._connection[1])
         job = backend.prepare_rows(products())
@@ -166,6 +184,10 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
                 "app": cfg.modal_app, "environment": cfg.modal_environment, "upload_job_id": None,
                 "hosts": [], "acknowledge_cost_and_permissions": True,
             }, headers={"Origin": url})
+            if scenario == "paused_not_abandoned":  # Refused before any setup starts, with an actionable detail.
+                assert status == 400 and setup["error"] == "RESUMABLE_JOB_SCOPE_LOCKED", setup
+                assert "Bỏ phiên" in setup["error_detail"] and not deploys and not submissions
+                return
             assert status == 200, setup
             end = time.monotonic() + 5
             while setup["state"] not in ("COMPLETED", "FAILED") and time.monotonic() < end:
@@ -173,6 +195,9 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
                 time.sleep(0.02)
             _, connection = _get_json(url + "/api/modal/connection")
             assert "PRIVATE-SECRET" not in json.dumps([setup, connection])
+            if scenario == "paused_abandoned":
+                assert backend.status()["state"] == "PARTIAL" and backend.abandonment() is not None
+                assert (backend.root / "job.json").is_file()  # History kept; nothing was deleted.
             if failure:
                 assert setup["state"] == "FAILED" and setup["error"] == failure
                 assert connection["state"] == ("INVALID" if scenario == "wrong_bundle" else "CONNECTED")

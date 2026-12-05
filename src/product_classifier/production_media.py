@@ -46,9 +46,15 @@ class MediaAccessError(ValueError):
 
 
 class MediaResponseError(OSError):
-    def __init__(self, reason, message):
+    def __init__(self, reason, message, *, retry_after=None):
         super().__init__(message)
         self.reason = reason
+        self.retry_after = retry_after  # Seconds from a 429/503 Retry-After header (bounded), else None.
+
+
+def _retry_after(response):
+    value = (response.getheader("Retry-After", "") or "").strip()
+    return min(int(value), 120) if value.isascii() and value.isdecimal() and len(value) <= 4 else None
 
 
 def approved_target(url, hosts):
@@ -143,7 +149,8 @@ class ApprovedMedia:
                 if response.status != 200:
                     reason = {401: "access_denied", 403: "access_denied", 404: "not_found",
                               410: "not_found", 429: "rate_limited"}.get(response.status, "server_unavailable" if response.status in (500, 502, 503, 504) else "http_error")
-                    raise MediaResponseError(reason, "Media server returned a non-success status")
+                    raise MediaResponseError(reason, "Media server returned a non-success status",
+                                             retry_after=_retry_after(response) if response.status in (429, 503) else None)
                 yield response
                 return
             finally:

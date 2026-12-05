@@ -1,0 +1,160 @@
+"""Ephemeral Modal app for the A/B benchmark (NOT the production app, never deployed).
+
+Reuses the production worker image and the existing weights Volume. HF/Transformers run offline, so a missing
+weight raises an error instead of downloading. One container runs every arm on identical frozen media.
+"""
+
+import base64
+import gc
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from threading import Event, Thread
+
+import modal
+
+from product_classifier import modal_app_entry as entry
+
+TIMEOUT_MIN = int(os.environ.get("PC_BENCH_TIMEOUT_MIN", "20"))
+CACHE = Path("/c05-models")
+_HERE = Path(__file__).resolve().parent
+image = (entry.image
+         .env({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+         .add_local_file(_HERE / "arms.py", "/root/verification/perf/arms.py")
+         .add_local_file(_HERE / "metrics.py", "/root/verification/perf/metrics.py"))  # Namespace packages: no __init__.
+app = modal.App(f"{entry.NAME}-bench")
+
+
+def _sampler(stop, samples, start):
+    while not stop.is_set():
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=5, check=True).stdout.split(",")
+            samples.append({"seconds": time.perf_counter() - start, "utilization_pct": int(out[0]),
+                            "device_memory_mib": int(out[1])})
+        except Exception:
+            return
+        stop.wait(1)
+
+
+def _require_cached_weights():
+    from product_classifier.runtime_v2 import CLIP_REV, OCR_FILES, QWEN_REV
+
+    hub = CACHE / "hf" / "hub"
+    missing = [name for name, rev in (("models--Qwen--Qwen3.5-4B", QWEN_REV), ("models--openai--clip-vit-base-patch32", CLIP_REV))
+               if not (hub / name / "snapshots" / rev).is_dir()]
+    missing += [name for name, _ in OCR_FILES.values() if not (CACHE / "helpers" / name).is_file()]
+    if missing:
+        raise RuntimeError("Weights are not in the Volume (no download is attempted): " + ", ".join(missing))
+
+
+@app.function(image=image, gpu="T4", cpu=2.0, memory=8192, timeout=TIMEOUT_MIN * 60, startup_timeout=600,
+              retries=0, max_containers=1, min_containers=0, scaledown_window=2, single_use_containers=True,
+              volumes={CACHE.as_posix(): entry.cache})
+def bench(payload: bytes, plan: dict) -> str:
+    """plan = {"setup": "sequential"|"parallel", "arms": [{"name", "kind": v2|fast, "batch_size", "batch_wait_ms",
+    "max_new_tokens", "clip_gpu", "router": "off"|"shadow", "cache_from": name}]}"""
+    import resource
+    import torch
+    from product_classifier.fast_v2.batching import TOKEN_STATS, reset_token_stats
+    from product_classifier.fast_v2.router import RouterConfig
+    from product_classifier.runtime_v2 import MODEL_REVISIONS, Runtime, RuntimeConfig, load_helpers, load_runtime
+    from verification.perf.arms import run_arm
+
+    began = time.perf_counter()
+    _require_cached_weights()
+    sha = hashlib.sha256(payload).hexdigest()
+    frozen = json.loads(payload)
+    rows = frozen["rows"]
+    assets = {k: (base64.b64decode(raw, validate=True), mime) for k, (raw, mime) in frozen["assets"].items()}
+
+    def fetch(alias):
+        if alias not in assets:
+            raise FileNotFoundError("Frozen media missing")
+        return assets[alias]
+
+    work = Path(tempfile.mkdtemp(prefix="pc-bench-"))
+    job = {"qwen_devices": [0], "input_sha256": sha, "resume_runtime": None}
+    config = RuntimeConfig(str(work / "models"), (0,), allow_single_fallback=False)
+    timings = {"container_entry_to_function": time.perf_counter() - began}
+    tick = time.perf_counter()
+    if plan["setup"] == "parallel":
+        from product_classifier.fast_v2.setup import fast_load
+        deps, runtime = fast_load(work, job, config, helper_cache=CACHE / "helpers", timings=timings)
+    else:  # Production sequential order, every stage timed (weight hash verification included).
+        from contextlib import contextmanager
+        from product_classifier import runtime_v2
+        from product_classifier.production_worker import prepare_runtime
+
+        @contextmanager
+        def stage(name):
+            t = time.perf_counter()
+            try:
+                yield
+            finally:
+                timings[name] = timings.get(name, 0.0) + time.perf_counter() - t
+
+        with stage("prepare_total"):
+            deps = prepare_runtime(work, job, helper_cache=CACHE / "helpers", verify_hf_cache=True, stage=stage)
+        original_qwen, original_helpers = runtime_v2._load_qwen, runtime_v2.load_helpers
+
+        def timed(name, function):
+            def wrapper(*a, **k):
+                with stage(name):
+                    return function(*a, **k)
+            return wrapper
+
+        runtime_v2._load_qwen, runtime_v2.load_helpers = timed("qwen_load", original_qwen), timed("helpers_load", original_helpers)
+        try:
+            runtime = load_runtime(config)
+        finally:
+            runtime_v2._load_qwen, runtime_v2.load_helpers = original_qwen, original_helpers
+    timings["setup_total"] = time.perf_counter() - tick
+    factory = lambda _config: runtime
+    gpu_helpers = None
+    run_arm("v2", rows[:1], fetch, factory, work / "warm", dataset_sha=sha)  # Untimed CUDA/kernel warm-up.
+    reports, caches = {}, {}
+    for spec in plan["arms"]:
+        name, kind = spec["name"], spec["kind"]
+        helpers = runtime.helpers
+        if spec.get("clip_gpu"):
+            if gpu_helpers is None:
+                gpu_helpers = load_helpers(RuntimeConfig(str(work / "models"), (0,), clip_device="cuda:0"), torch)
+            helpers = gpu_helpers
+        arm_runtime = Runtime(runtime.workers, helpers, runtime.devices)
+        options = {k: spec[k] for k in ("batch_size", "batch_wait_ms", "max_new_tokens", "arrival_wait_ms") if k in spec}
+        options.pop("batch_size", None)
+        if spec.get("router") == "shadow":
+            options["router"] = RouterConfig(mode="shadow")
+        cache = caches.get(spec.get("cache_from"))
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        reset_token_stats()
+        torch.cuda.reset_peak_memory_stats(0)
+        report = run_arm(kind, rows, fetch, lambda _c, r=arm_runtime: r, work / name, dataset_sha=sha,
+                         batch_size=spec.get("batch_size", 8), sample_gpu=_sampler,
+                         fast_options=options, cache_path=cache)
+        after = resource.getrusage(resource.RUSAGE_SELF)
+        report.update(spec=spec, tokens=dict(TOKEN_STATS), cpu_seconds=(after.ru_utime + after.ru_stime) - (usage.ru_utime + usage.ru_stime),
+                      peak_rss_mib=after.ru_maxrss / 1024,
+                      vram_peak_bytes={"allocated": torch.cuda.max_memory_allocated(0), "reserved": torch.cuda.max_memory_reserved(0)})
+        caches[name] = str(work / name / "fast" / "features.sqlite3") if kind == "fast" else None
+        reports[name] = report
+        gc.collect()
+        torch.cuda.empty_cache()
+    def cgroup(name):  # The container's real memory limit/peak (cgroup v2, then v1), not ru_maxrss.
+        for base in ("/sys/fs/cgroup/", "/sys/fs/cgroup/memory/"):
+            for file in (name, {"memory.max": "memory.limit_in_bytes", "memory.peak": "memory.max_usage_in_bytes"}[name]):
+                try:
+                    return (Path(base) / file).read_text().strip()
+                except OSError:
+                    continue
+        return "unavailable"
+
+    return json.dumps({"cgroup_memory_max": cgroup("memory.max"), "cgroup_memory_peak": cgroup("memory.peak"),
+                       "input_sha256": sha, "timings": timings, "container_seconds": time.perf_counter() - began,
+                       "gpu": torch.cuda.get_device_name(0), "packages": deps, "model_revisions": MODEL_REVISIONS,
+                       "arms": reports}, default=str)

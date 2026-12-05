@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Python,
     [Parameter(Mandatory)][string]$MakeNsis,
-    [string]$Version = '0.4.0-rc.1',
+    [string]$Version = '0.4.0-rc.26',
     # RC.25: also open the frozen Desktop window once on synthetic Demo data (needs an interactive desktop).
     [switch]$DesktopSmoke
 )
@@ -40,13 +40,16 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=($tuple), prodvers=($tuple), mask=0x3f,
 "@
 [System.IO.File]::WriteAllText($resource, $versionContent, $utf8NoBom)
 
-$workerFiles = & $Python -c "import sys; sys.path.insert(0,r'$root/src'); from product_classifier.production import WORKER_MODULES; extra = ('__init__','modal_app_entry','modal_backend','modal_background','modal_connection','modal_response','modal_worker','production','production_artifacts','production_media','production_recovery','production_worker','linux_worker','remote','remote_artifacts','io','input_selection','evidence'); mods = sorted(set(WORKER_MODULES) | set(extra)); print(' '.join(x+'.py' for x in mods))"
+$workerFiles = & $Python -c "import sys; sys.path.insert(0,r'$root/src'); from product_classifier.production import WORKER_MODULES; extra = ('__init__','modal_app_entry','modal_backend','modal_background','modal_connection','modal_response','modal_worker','production','production_artifacts','production_media','production_recovery','production_worker','linux_worker','remote','remote_artifacts','io','input_selection','evidence','deploy_config','user_messages'); fast = tuple('fast_v2/' + p.stem for p in __import__('pathlib').Path(r'$root/src/product_classifier/fast_v2').glob('*.py')); mods = sorted(set(WORKER_MODULES) | set(extra) | set(fast)); print(' '.join(x+'.py' for x in mods))"
 if ($LASTEXITCODE -or !$workerFiles) { throw 'Could not enumerate pinned worker sources' }
 $dataArgs = @(
     '--add-data', "$root/src/product_classifier/ui_assets:product_classifier/ui_assets"
 )
 foreach ($file in $workerFiles.Split(' ')) {
-    $dataArgs += @('--add-data', "$root/src/product_classifier/${file}:product_classifier")
+    # Keep each source in its package folder (fast_v2/*.py must not land flat in product_classifier/): the
+    # Modal image is built from this folder, and the worker fingerprint covers deploy_config and fast_v2.
+    $dest = 'product_classifier/' + (Split-Path -Parent $file)
+    $dataArgs += @('--add-data', "$root/src/product_classifier/${file}:$($dest.TrimEnd('/'))")
 }
 $prevPyPath = $env:PYTHONPATH
 $env:PYTHONPATH = "$root/src"
@@ -64,6 +67,22 @@ try {
     $env:PYTHONPATH = $prevPyPath
 }
 $payload = "$stage/dist/ProductClassifierV2"
+
+# Third-party notices next to the executable (internal use only; all bundled licenses are permissive).
+& $Python "$PSScriptRoot/notices.py" "$PSScriptRoot/requirements-build.txt" "$payload/THIRD_PARTY_NOTICES.txt"
+if ($LASTEXITCODE) { throw 'Failed to write third-party notices' }
+# Update AI builds the Modal image from these bundled sources: each must be byte-identical to the release tree.
+foreach ($file in $workerFiles.Split(' ')) {
+    $bundled = "$payload/_internal/product_classifier/$file"
+    if (!(Test-Path -LiteralPath $bundled) -or (Get-FileHash -LiteralPath $bundled).Hash -ne
+            (Get-FileHash -LiteralPath "$root/src/product_classifier/$file").Hash) {
+        throw "Bundled worker source missing or different: $file"
+    }
+}
+# PyMuPDF (AGPL) belongs to the remote worker image only; it must never ship in the Windows payload.
+if (Get-ChildItem -LiteralPath $payload -Recurse | Where-Object { $_.Name -match '^(fitz|pymupdf|PyMuPDF)' }) {
+    throw 'PyMuPDF must not be bundled in the Desktop payload'
+}
 
 # Verify bundled UI assets, Modal SDK builder data files, zero leaked private files, and frozen runtime self-check.
 foreach ($asset in @('index.html', 'styles.css', 'app.js')) {

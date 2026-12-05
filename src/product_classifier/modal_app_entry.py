@@ -15,6 +15,7 @@ from pathlib import Path
 
 import modal
 
+from product_classifier import deploy_config
 from product_classifier.modal_backend import BACKGROUND_INTERRUPTED, EXECUTION_LIMIT, STARTUP_LIMIT
 from product_classifier.modal_background import CALL_SECONDS, JOB_SECONDS, execute_background
 from product_classifier.modal_connection import scope_sha
@@ -52,7 +53,27 @@ cache = modal.Volume.from_name(f"{NAME}-models", create_if_missing=True, environ
 ledger = modal.Dict.from_name(f"{NAME}-attempts", create_if_missing=True, environment_name=ENVIRONMENT)
 
 _SOURCE_DIR = resolve_package_source_dir()
-image = (
+# Opt-in fast-engine deployment choices (read at "Cập nhật AI" time; validated, ignored unless PC_ENGINE=fast).
+# The rules live in deploy_config.py so the Desktop computes the same digest of what is baked into the image.
+_FAST = deploy_config.wants_fast(os.environ)
+_FAST_CHOICES = deploy_config.CHOICES
+_FAST_ENV = deploy_config.choices(os.environ)
+GPU = _FAST_ENV.get("PC_MODAL_GPU", "T4")
+# Background worker only. Defaults are the released values (2 CPU, 10 s scaledown); a longer window is billed idle
+# GPU time, bounded by the chosen value, and only useful together with PC_FAST_WARM_REUSE=1.
+BACKGROUND_CPU = float(_FAST_ENV.get("PC_MODAL_CPU", "2"))
+BACKGROUND_SCALEDOWN = int(_FAST_ENV.get("PC_MODAL_WARM_SECONDS", "10"))
+if _FAST_ENV.get("PC_FAST_PRECISION") == "bf16" and GPU != "L4":
+    raise RuntimeError("PC_FAST_PRECISION=bf16 requires PC_MODAL_GPU=L4 (T4 has no bf16 support)")
+if _FAST_ENV.get("PC_FAST_TRITON_CACHE") == "1" and _FAST_ENV.get("PC_FAST_KERNELS") != "fla":
+    raise RuntimeError("PC_FAST_TRITON_CACHE=1 requires PC_FAST_KERNELS=fla (it only caches the fla Triton kernels)")
+# flash-linear-attention: MIT, pinned and hash-checked wheels (pure Python + Triton, no CUDA build).
+FLA_REQUIREMENTS = (
+    "flash-linear-attention==0.6.1 --hash=sha256:9857672d954e3ac6e496b23c310a23bb9485eafecdcd66300962085a2dcc6633",
+    "fla-core==0.6.1 --hash=sha256:e8834fdee5f7886e9bc71923916d0e6c3bb2a3ff8ce4538dcc16d1f4190f2dd7",
+    "einops==0.8.1 --hash=sha256:919387eb55330f5757c6bea9165c5ff5cfe63a642682ea788a6d472576d81737",
+)
+_packages = (
     modal.Image.debian_slim(python_version="3.13.16")
     .apt_install("libgl1", "libglib2.0-0")
     .pip_install(
@@ -67,12 +88,29 @@ image = (
         extra_options="--constraint /c05-constraints.txt",
     )
     .run_commands("python -m pip check")
+)
+if _FAST_ENV.get("PC_FAST_KERNELS") == "fla":  # Default images keep exactly the layers above.
+    _packages = _packages.run_commands(
+        r"printf '%s\n' " + " ".join(f"'{line}'" for line in FLA_REQUIREMENTS) + " > /c05-fla.txt",
+        "python -m pip install --no-deps --require-hashes -r /c05-fla.txt",
+        "python -m pip check",
+    )
+# Opt-in at deploy time (PC_ENGINE=fast). Unset leaves the image environment unchanged (frozen V2).
+FAST_IMAGE_ENV = deploy_config.image_environment(os.environ)
+# Digest of FAST_IMAGE_ENV, so the Desktop can tell whether the deployed image carries the configuration it expects
+# (the code fingerprint alone cannot). Default deployments bake nothing and keep exactly their former image.
+_DEPLOY_CONFIG = deploy_config.config_sha256(FAST_IMAGE_ENV)
+CONFIG_IMAGE_ENV = {deploy_config.CONFIG_ENV: _DEPLOY_CONFIG} if _DEPLOY_CONFIG else {}
+image = (
+    _packages
     .env(
         {
             "HF_HOME": (CACHE / "hf").as_posix(),
             "CUDA_VISIBLE_DEVICES": "0",
             "PC_MODAL_APP": NAME,
             "PC_MODAL_ENVIRONMENT": ENVIRONMENT,
+            **FAST_IMAGE_ENV,
+            **CONFIG_IMAGE_ENV,
         }
     )
     .add_local_dir(
@@ -103,7 +141,8 @@ def _scope_is_current(config):
 
 @app.function(image=image, timeout=20, retries=0, max_containers=1, single_use_containers=True,
               secrets=[scope], include_source=False)
-def check_connection_scope(expected_sha256, expected_worker_sha256=None, expected_bundle_sha256=None):
+def check_connection_scope(expected_sha256, expected_worker_sha256=None, expected_bundle_sha256=None,
+                           expected_config_sha256=None):
     """Read-only CPU check; return no Secret contents and mount no customer data."""
     try:
         cfg = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
@@ -119,13 +158,16 @@ def check_connection_scope(expected_sha256, expected_worker_sha256=None, expecte
         if not scope_ok:
             return False
         if expected_worker_sha256 is None:
-            return expected_bundle_sha256 is None
+            return expected_bundle_sha256 is None and expected_config_sha256 is None
         return (
             type(expected_worker_sha256) is str
             and len(expected_worker_sha256) == 64
             and compare_digest(worker_compatibility_sha256(), expected_worker_sha256)
             and (expected_bundle_sha256 is None or type(expected_bundle_sha256) is str
                  and compare_digest(worker_bundle_sha256(), expected_bundle_sha256))
+            # The image's baked configuration (None-valued on a default image): only checked when asked for.
+            and (expected_config_sha256 is None or type(expected_config_sha256) is str
+                 and compare_digest(os.environ.get(deploy_config.CONFIG_ENV, ""), expected_config_sha256))
         )
     except (KeyError, TypeError, ValueError):
         return False
@@ -167,8 +209,8 @@ def run_gpu(key):
 
 
 @app.function(
-    image=image, gpu="T4", cpu=2.0, memory=8192, min_containers=0, max_containers=1,
-    buffer_containers=0, scaledown_window=10, retries=modal.Retries(max_retries=3, max_delay=30),
+    image=image, gpu=GPU, cpu=BACKGROUND_CPU, memory=8192, min_containers=0, max_containers=1,
+    buffer_containers=0, scaledown_window=BACKGROUND_SCALEDOWN, retries=modal.Retries(max_retries=3, max_delay=30),
     timeout=CALL_SECONDS, startup_timeout=STARTUP_LIMIT, include_source=False,
     volumes={JOB_ROOT.as_posix(): jobs, CACHE.as_posix(): cache}, secrets=[scope],
 )
