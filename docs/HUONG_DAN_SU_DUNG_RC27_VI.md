@@ -1,21 +1,35 @@
-# Hướng dẫn sử dụng RC.27: những điểm khác RC.26
+# Hướng dẫn sử dụng RC.27
 
-Thao tác nhập CSV/Excel, chạy, Tạm dừng/Tiếp tục, Recovery và xuất file **không đổi**.
+Thao tác nhập CSV/Excel, chạy, Tạm dừng/Tiếp tục, Recovery và xuất file **không đổi** so với RC.26. Tài liệu này chỉ ghi các điểm cần làm hoặc cần hiểu khác đi.
 
-## Lần đầu sau khi cài
-1. Hoàn tất hoặc bỏ các phiên RC.26 đang tạm dừng.
-2. Cài đè bằng Setup (dữ liệu, tài khoản và lịch sử được giữ).
-3. Vào kết nối Modal, bấm **Cập nhật AI**. Chưa cập nhật thì không tạo được phiên mới.
+## 1. Cài đặt hoặc cập nhật từ RC.26
+1. Trong RC.26, hoàn tất hoặc bỏ các phiên đang chạy hay tạm dừng; chúng không tiếp tục được trên worker RC.27.
+2. Đối chiếu SHA256 của tệp tải về với `SHA256.json`: `Get-FileHash .\<tên tệp> -Algorithm SHA256`.
+3. Đóng ứng dụng, chạy `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe`. Bộ cài dành cho người dùng hiện tại, không cần quyền admin. Dữ liệu, tài khoản Modal, phiên và tệp xuất ở `%LOCALAPPDATA%\ProductClassifierV2` được giữ nguyên. Dùng Portable thì giải nén và chạy `ProductClassifierV2.exe`.
+4. Bộ cài chưa ký số, nên Windows SmartScreen có thể cảnh báo.
 
-## Cách hiểu nhãn
-- **FIX:** thiết kế bán lại nguyên trạng, kể cả đồ lưu niệm vận động viên, người nổi tiếng và fan art.
-- **PER:** có nội dung làm riêng cho một khách: ảnh, tên, monogram, lời nhắn, số áo.
+## 2. Cập nhật AI (bắt buộc một lần)
+Vào **Cài đặt & Kết nối** → **Cập nhật AI**. Chưa cập nhật thì ứng dụng báo phiên bản worker không khớp và không tạo được phiên mới. Chỉ bấm khi không có job đang chạy hoặc tạm dừng.
+
+## 3. Chạy job
+- Nhập tệp → kiểm tra → **Chạy**. Có thể đóng máy; job chạy nền trên cloud.
+- **Tạm dừng / Tiếp tục** và **Recovery** như RC.26.
+- Xuất 5 tệp: `Personalized.csv`, `Fixed.csv`, `Failed.csv`, `Combined.csv`, `Combined.xlsx`.
+
+## 4. Cách hiểu nhãn
+- **FIX:** thiết kế bán lại nguyên trạng, kể cả đồ lưu niệm vận động viên (hình, tên, số áo nằm trong bố cục merchandise), người nổi tiếng và fan art.
+- **PER:** có nội dung làm riêng cho một khách: ảnh riêng, tên người nhận, monogram, lời nhắn, số áo đặt riêng. Cùng một loại sản phẩm (ví dụ Key Fob) có thể là FIX hoặc PER tùy nội dung thiết kế.
 - **FAILED:** lỗi tải/giải mã hoặc mô hình trả kết quả không hợp lệ. Không phải PER hay FIX.
 
-## Rà soát
+## 5. Rà soát
 Vẫn rà soát toàn bộ kết quả. Nên xem theo thứ tự:
-1. Bộ lọc **Cần rà soát** (`needs_review`), nhất là PER chỉ dựa vào tên: hãy xem đó là merchandise bán đại trà hay hàng đặt riêng.
+1. Bộ lọc **Cần rà soát** (`needs_review`). Cờ này **bắt được rất ít lỗi** (3/18 trên mẫu nghiệm thu), nên không dùng thay cho rà soát.
 2. Teamwear/đồ thể thao có tên và số được gán FIX: lỗi này **thường không bị gắn cờ**.
 3. FAILED.
 
 Confidence tối đa 60% ở dòng cần rà soát chỉ là mức trần để nhắc kiểm tra, không phải xác suất đúng.
+
+## 6. Quay lui về RC.26
+1. Hoàn tất hoặc bỏ job RC.27 đang chạy hay tạm dừng.
+2. Cài lại `ProductClassifierV2-0.4.0-rc.26-x64-Setup.exe` (GitHub Releases `v0.4.0-rc.26`).
+3. **Cập nhật AI** để đưa worker về RC.26. Dữ liệu và tài khoản được giữ.

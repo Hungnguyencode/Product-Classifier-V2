@@ -33,3 +33,7 @@ Các fixture là kỳ vọng policy, không phải phép đo model. FN78 chỉ �
 
 ## RC.27: `v2-rc27-qa-refined-3` (Experiment C), policy hiện hành của V2
 Nguyên văn nằm trong `policy_v2.SYSTEM_PROMPT` (SHA256 `5c304bc3…f0d8`, khóa bằng `tests/parity/test_policy_rc27.py`). Tiêu chí nghiệp vụ: FIX là artwork làm sẵn, bán nguyên trạng cho nhiều người (gồm athlete/celebrity merch, fan art); PER có nội dung làm riêng cho một khách. Tên hoặc số nằm trong bố cục merchandise công khai không tự thành PER. Điều này thay cho quy tắc "tên riêng luôn là PER" ở trên, vốn của RC.26 trở về trước. Cờ rà soát và trần confidence (`classifier_v2.hard_case`) không đổi nhãn. FAILED không có nhãn.
+
+### Làm rõ ranh giới athlete merchandise (PO, 10/12/2026)
+Không đổi policy C. Thiết kế hình vận động viên kèm tên và số áo, bán nguyên trạng cho nhiều người (ví dụ 7 dòng Key Fob trong mẫu nghiệm thu) là **FIX**. Quyết định theo **nội dung thiết kế**, không theo loại sản phẩm: Key Fob hay sản phẩm khác có nội dung làm riêng cho khách vẫn là **PER**. Không được thêm quy tắc theo `product_type`, `title`, `provider`, `row_index` hoặc URL; nhãn do mô hình tự phân tích.
+

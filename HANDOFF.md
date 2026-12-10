@@ -1,5 +1,29 @@
 # HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
-> **RC.27 (10/12/2026): đạt benchmark L4 160 dòng (ép JSON, Pillow 13); CVE Pillow/PyMuPDF/requests đã vá; Cập nhật AI, job thật và quay lui đã chạy trên Modal environment thử nghiệm riêng. CHƯA phát hành, release chưa PASS:** chưa thử cài trên máy sạch, PO chưa quyết nhãn Key Fob. Nhánh `claude/rc27-policy-c`. Xem [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md) mục 7, 7b. Bản bàn giao đã nghiệm thu vẫn là RC.26 bên dưới.
+> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Còn chặn: thử cài Setup trên máy sạch. Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
+
+## RC.27: bàn giao ứng viên
+| Mục | Giá trị |
+|---|---|
+| Nhánh / commit build | `claude/rc27-policy-c` (local, chưa push), build từ `73b08dc7ebbb5f8a3bbd7123868c97d134c9cf52`; các commit sau chỉ sửa tài liệu. `source_dirty=false`, `signed=false` |
+| Thư mục bộ cài (ngoài Git) | `runtime/r04-dist/0.4.0-rc.27/`: Setup, Portable, `SHA256.json` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.835.038 byte, sha256 `f4a395b69ba08979ba4c8ba21bb18c2719ca32e6c3ad54a3786157645d2624ad` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.941.268 byte, sha256 `d64682a2e80bf71038cc746baac0072188f0bb48f901803572a8c8fa5f64a0c2` |
+| `ProductClassifierV2.exe` (trong gói) | sha256 `05bdf722c36e42a5d12bee13113dafdca30e04a54f925bbbd49c2640dc91fd66` |
+| Fingerprint worker / bundle job | `997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109` / `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` |
+| Policy | `v2-rc27-qa-refined-3` (SHA256 `5c304bc3…f0d8`), 4 mô hình, BF16 + FLA, ép đầu JSON, `fast_v2`, profile `l4-v19` |
+| Benchmark L4 160 dòng (ĐO) | 16,9 s/20 sản phẩm; 0 `QWEN_INVALID_OUTPUT`; đúng 105/140 nhãn gốc, 112/140 sau quyết định PO Key Fob (RC.26: 89 và 84) |
+| Kiểm thử | 785 passed; self-check, smoke Desktop, quét gói; Cập nhật AI, job, quay lui trên Modal environment thử nghiệm |
+| Chi phí Modal nghiên cứu và nghiệm thu | $0,663 (trần $0,82) |
+| Quay lui | Cài lại Setup RC.26 rồi Cập nhật AI (mục 5 bên dưới; đã kiểm) |
+
+Tài liệu: [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md) (đầy đủ: benchmark, audit 7b, chưa kiểm chứng mục 10), [CHANGELOG.md](CHANGELOG.md), [hướng dẫn sử dụng RC.27](docs/HUONG_DAN_SU_DUNG_RC27_VI.md).
+
+**Hạn chế RC.27:** `needs_review` chỉ bắt 3/18 lỗi trên mẫu; teamwear đặt riêng bị FIX thường không có cờ; CVE còn lại mức thấp (accelerate chưa có bản vá, torch cần nâng nền tảng); tốc độ production và profile T4/NF4 chưa đo.
+
+**Bước tiếp theo:** (1) IT chạy checklist máy sạch; (2) PO nghiệm thu; (3) phát hành theo RELEASE_NOTES_RC27 mục 13. Checklist máy sạch: mục 12.
+
+---
+
 
 Cập nhật 05/12/2026. **RC.26 (`0.4.0-rc.26`) là bản ứng viên bàn giao hiện hành.** RC.26 = RC.25 Desktop Edition + engine nhanh `fast_v2` trên **một GPU L4** (profile `l4-v19`) + Recovery thích ứng. Bản này đã chạy production trên toàn bộ 4.409 sản phẩm, và phần tối ưu hiệu năng đã đóng.
 - Ghi chú phát hành: [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md)

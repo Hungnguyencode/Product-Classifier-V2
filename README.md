@@ -21,8 +21,11 @@ kết hợp bốn mô hình AI với quy trình xử lý dữ liệu có thể t
  · [Chạy demo từ mã nguồn](RUN_DEMO.md)
  · [Tài liệu kỹ thuật](docs/README.md)
  · [Trạng thái bàn giao](HANDOFF.md)
+ · [Changelog](CHANGELOG.md)
 
 </div>
+
+> **RC.27 (`0.4.0-rc.27`) là ứng viên bàn giao, chưa phát hành.** Policy C, ép đầu câu trả lời JSON, vá CVE worker; benchmark L4 nhanh hơn và đúng hơn RC.26 trên mẫu 160 dòng. Còn chờ kiểm thử cài trên máy sạch. Bản tải chính thức vẫn là RC.26. Xem [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md).
 
 ---
 
@@ -146,6 +149,8 @@ flowchart TD
 
 *Sơ đồ logic cấp cao, không thể hiện thứ tự gọi mô hình nội bộ hoặc tất cả nhánh lỗi.*
 
+**Logic PER/FIX.** CLIP, RapidOCR và YuNet trích tín hiệu (đặc trưng ảnh, chữ, số khuôn mặt) đưa vào ngữ cảnh. **Qwen3.5-4B** nhìn artwork và tự quyết nhãn theo policy, trả một đối tượng JSON (`classification`, `confidence`, `needs_review`, `evidence`). Từ RC.27, câu trả lời được ép bắt đầu bằng `{"classification":"`, nhưng PER/FIX vẫn do mô hình sinh. Khi sản phẩm có nhiều artwork, một artwork PER làm cả dòng là PER. Quy tắc ca khó chỉ bật cờ rà soát, không đổi nhãn. Không có quy tắc theo loại sản phẩm, tiêu đề, nhà cung cấp hay URL. Lỗi tải, giải mã hoặc JSON không hợp lệ là FAILED, không bao giờ bị tự gán nhãn.
+
 | Thành phần | Vai trò |
 | --- | --- |
 | **Qwen3.5-4B** | Phân tích ngữ cảnh và nội dung artwork bằng mô hình đa phương thức; RC.26 chạy bf16 theo lô trên L4 (RC.25: NF4 trên T4) |
@@ -223,7 +228,29 @@ RC.26 vẫn thấp hơn V1 Final 150 sản phẩm xử lý thành công. Giá tr
 - Trên tập kiểm tra theo nhóm (208 mẫu), recall PER chỉ 58,3% và Macro-F1 79,4%. **Recall PER thấp là hạn chế đã biết**: hệ thống bỏ sót khoảng một phần tư số PER, nên rà soát của con người là bắt buộc.
 - Phương pháp và đường cơ sở: [BENCHMARK_BASELINE.md](BENCHMARK_BASELINE.md). Confidence do hệ thống xuất không nên được hiểu mặc định là xác suất đã hiệu chỉnh.
 
+### 6.5. RC.27 · Policy C (thí nghiệm 11.965 sản phẩm và mẫu nhãn người)
+
+| Nguồn | Kết quả | Ghi chú |
+| --- | --- | --- |
+| Thí nghiệm C, 11.965 sản phẩm (notebook GPU NF4, ngoài ứng dụng) | 1.933 PER / 7.933 FIX / 2.099 FAILED (coverage 82,5%) | Bộ dữ liệu khác bộ 4.409 ở mục 6.1; không so trực tiếp |
+| QA-84: 74 dòng hai policy bất đồng | Policy C đúng 57, RC.26 đúng 50 | **AI-assisted QA**, mẫu chọn lọc, không phải ground truth |
+| QA-544: 520 dòng đổi FIX→PER | Cờ rà soát mới bắt 149/154 dòng QA không đồng ý | AI-assisted QA |
+| **Mẫu 160 dòng nhãn người, L4 (ĐO)** | RC.27 đúng **112/140**, RC.26 84/140 | Sau quyết định PO về 7 dòng Key Fob (athlete merch = FIX); nhãn gốc: 105 so với 89. Mẫu chọn có chủ đích |
+
+Trên mẫu 160 dòng, recall PER tăng từ 0,43 lên 0,75 với precision PER 0,98. Cờ `needs_review` chỉ bắt 3/18 lỗi, nên rà soát của con người vẫn bắt buộc.
+
 ## 07 · Benchmark GPU
+
+### RC.27 · A/B 160 dòng trên L4 (ĐO, benchmark)
+
+| Chỉ số | RC.26 | **RC.27** |
+| --- | ---: | ---: |
+| Giây mỗi 20 sản phẩm | 19,0 | **16,9** |
+| `QWEN_INVALID_OUTPUT` | 1 | **0** |
+| Token ra mỗi lượt | 53 | 24 |
+| VRAM đỉnh | 13,9 GiB | 14,1 GiB |
+
+Cùng container, cùng media đóng băng, 4 luồng giải mã, không có độ trễ mạng. **Không phải tốc độ production**; tốc độ production của RC.27 chưa đo (RC.26 production ≈ 23 s/20 sản phẩm).
 
 ### RC.26 · L4 với engine `fast_v2` (ĐO)
 
@@ -266,6 +293,8 @@ Bài thử 21 sản phẩm (600–620): T4 2m17s, L4 2m33s, cùng 0 / 20 / 1. Gi
 | Khởi động lượt chính | 45m53s | 61 s | ĐO |
 
 Chi phí quan sát được ước tính từ biến động credit của workspace Modal, không phải hóa đơn tách riêng theo job hay giá niêm yết hiện hành. Chưa tính nhân sự, máy tính và các dịch vụ khác.
+
+Chi phí Modal cho nghiên cứu và nghiệm thu RC.27 (benchmark, chẩn đoán, môi trường thử nghiệm): **$0,663** theo billing (ĐO).
 
 ### Dự toán lô sản phẩm mới (ƯỚC TÍNH)
 
@@ -338,6 +367,8 @@ Dữ liệu khách hàng, notebook gốc, model weights, checkpoint, môi trư�
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Thiết kế hệ thống |
 | [BENCHMARK_BASELINE.md](BENCHMARK_BASELINE.md) | Đường cơ sở nghiên cứu |
 | [ACCEPTANCE_CRITERIA.md](ACCEPTANCE_CRITERIA.md) | Tiêu chí nghiệm thu |
+| [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md) | RC.27 (ứng viên): benchmark, audit, checklist máy sạch, chuẩn bị phát hành |
+| [CHANGELOG.md](CHANGELOG.md) | Thay đổi theo phiên bản |
 | [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md) | Ghi chú phát hành, cài đặt, cập nhật, quay lui |
 | [RELEASE_ACCEPTANCE_RC26.md](RELEASE_ACCEPTANCE_RC26.md) | Biên bản nghiệm thu RC.26 |
 | [FINAL_QA_REPORT.md](FINAL_QA_REPORT.md) | Báo cáo QA, phát hiện và trạng thái |
@@ -356,6 +387,8 @@ Dữ liệu khách hàng, notebook gốc, model weights, checkpoint, môi trư�
 | Khởi chạy Portable | giao diện sẵn sàng sau **1,6–2,1 s**; `--self-check` pass; Demo + xuất tệp pass |
 | Cài đè lên RC.25 đang dùng | pass; mở lại bằng shortcut sau **2,2 s**; giữ nguyên **845/845** tệp dữ liệu người dùng và **46** phiên |
 | Máy sạch · ký số · mở `Combined.xlsx` bằng Excel | **Chưa thực hiện** |
+
+**RC.27 (ứng viên, ĐO trên máy phát triển):** 785 passed, 0 failed; build `source_dirty=false`, self-check, smoke Desktop, quét gói đạt; Cập nhật AI, job thật và quay lui đạt trên môi trường Modal thử nghiệm riêng. **Chưa thực hiện:** cài trên máy sạch, ký số.
 
 Kết quả trên đo trên máy phát triển, không phải CI. Danh sách việc còn lại trên máy sạch: [RELEASE_ACCEPTANCE_RC26.md](RELEASE_ACCEPTANCE_RC26.md) mục 7.
 
@@ -386,6 +419,7 @@ RC.25 được phát hành dưới nhãn Pre-release ngày 04/12/2026 và vẫn 
 | RC.24 | Benchmark T4/L4, lựa chọn GPU triển khai |
 | RC.25 | Desktop WebView2, đóng gói Windows và phát hành GitHub |
 | **RC.26** | **Engine `fast_v2` trên L4, Recovery thích ứng: 4.409 sản phẩm từ 430 phút xuống 69 phút** |
+| RC.27 (ứng viên) | Policy C, ép đầu JSON, vá CVE worker; benchmark 16,9 s/20 sản phẩm, 0 output lỗi |
 
 ---
 

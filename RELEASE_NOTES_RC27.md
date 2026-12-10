@@ -1,6 +1,6 @@
 # RC.27 (`0.4.0-rc.27`): Policy C và cờ rà soát cho ca khó
 
-**Trạng thái: đạt benchmark 160 dòng (mục 4c, 4d); Cập nhật AI, job thật và quay lui đã chạy trên môi trường Modal thử nghiệm riêng (mục 4e). CHƯA phát hành, chưa deploy production. Release chưa PASS.** Còn mở (mục 7, 7b): thử cài trên máy sạch, PO quyết định nhãn Key Fob, `needs_review` chưa tách được lỗi. Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
+**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f). Còn chặn phát hành: **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
 
 ## 1. Thay đổi
 
@@ -33,7 +33,7 @@ Mọi dòng `needs_review` hiển thị confidence **tối đa 0,6**. Đây là 
 ## 3. Chất lượng: điều đã biết và chưa biết
 - Đo trên **74 dòng bất đồng do AI gán nhãn** (QA-84): C đúng 57, RC.26 đúng 50. Mẫu nhỏ, chọn lọc, không đại diện.
 - Đo trên nhãn người: mới có mẫu 160 dòng chọn có chủ đích ở mục 4. **Không** suy ra precision/recall cho toàn bộ dữ liệu.
-- Lỗi còn lại do chính policy/mô hình, RC.27 chỉ gắn cờ chứ không sửa nhãn: merchandise kiểu catalogue (ví dụ trên Key Fob) bị PER; một phần teamwear đặt riêng bị FIX. Sửa nhãn cần đổi prompt và đo lại trên GPU; việc đó cần PO duyệt.
+- Lỗi còn lại do chính policy/mô hình, RC.27 chỉ gắn cờ chứ không sửa nhãn: một phần teamwear đặt riêng bị FIX và thường không bị gắn cờ. Ranh giới merch vận động viên đã được PO chốt (mục 4f). Sửa nhãn cần đổi prompt và đo lại trên GPU; việc đó cần PO duyệt.
 
 ## 4. Benchmark lượt 1, trước khi sửa (10/12/2026, KHÔNG ĐẠT)
 
@@ -160,7 +160,7 @@ Như mục 4c nhưng worker image dùng Pillow 13.0.0, PyMuPDF 1.26.7, requests 
 - Hồi quy so với RC.26: 7 dòng (6 Key Fob PER→FIX, 1 FIX); cải thiện 23 dòng.
 - **Xác suất token nhãn làm cờ rà soát (chỉ đo, không áp dụng):** trên 130 dòng có nhãn và có trả lời, AUC tách lỗi 0,68. Ngưỡng p < 0,8 bật 41 cờ, bắt 14/25 lỗi (cờ hiện tại: 42 cờ, bắt 3/25). Ngưỡng được chọn trên chính mẫu này, một lượt, nên **chưa phải bằng chứng đáng tin**; `needs_review` giữ nguyên (mục 7b, #4). Key Fob: xác suất FIX 0,62–0,91.
 - **RSS:** mức nền cuối nhánh tăng khoảng 0,9 GiB mỗi nhánh 160 dòng (12,9 → 13,9 → 14,7 GiB); đỉnh không tăng giữa nhánh 2 và 3 (18,0 / 18,1 GiB). RC.26 có cùng mẫu hình, nên không phải hồi quy của RC.27.
-- **Chi phí:** billing $0,170 cho lượt này (trần $0,25; sổ cận trên $0,249). Container 628 s. Không còn container.
+- **Chi phí:** billing $0,171 cho lượt này (trần $0,25; sổ cận trên $0,249). Container 628 s. Không còn container.
 
 ## 4e. Cập nhật AI, job thật và quay lui trên môi trường thử nghiệm (10/12/2026)
 
@@ -176,6 +176,27 @@ Chạy trong Modal environment riêng `rc27-staging` (app `pc-rc27-staging`, Vol
 
 Chi phí theo billing: $0,026 (trần $0,10). Giới hạn: không đo tốc độ production; không chạy qua `ProductClassifierV2.exe`; không thử job tạm dừng trước khi cập nhật.
 
+## 4f. Quyết định nghiệp vụ Key Fob (PO, 10/12/2026) và chỉ số tính lại
+
+**Quyết định.** 7 dòng Key Fob trong mẫu 160 dòng (cùng một tiêu đề, hình vận động viên kèm tên và số, mỗi biến thể một tên) là **athlete merchandise bán lại nguyên trạng → FIX**. Nguyên tắc giữ nguyên: FIX là thiết kế bán lại nguyên trạng; PER là thiết kế cá nhân hóa riêng cho khách. **Không** áp cho cả loại sản phẩm: Key Fob có nội dung làm riêng cho khách vẫn là PER. 18 dòng cùng tiêu đề mà thí nghiệm C trả PER (trong 265 dòng; 247 FIX) **không** bị ép nhãn; kết quả thực nghiệm gốc không sửa.
+
+**Không hardcode (đã kiểm mã nguồn).** Nhãn production là `classification` mà Qwen sinh ra sau prefix, được `policy_v2.parse_assessment` kiểm schema. `classifier_v2` chỉ chọn giữa các ứng viên của chính mô hình (ưu tiên PER khi nhiều artwork). `hard_case` chỉ bật `needs_review` và hạ trần confidence, không đổi nhãn. Không có quy tắc nào theo `product_type`, `title`, `provider`, `row_index` hay URL. Prompt cũng ghi "Do not use product type or prior predicted labels as decision rules". Mã, policy C và bộ cài **không đổi** vì quyết định này.
+
+**Nhãn tham chiếu.** Tệp nhãn gốc của mẫu giữ nguyên. Bản mới nằm cạnh nó, ngoài repo (dữ liệu khách), có cột `previous_label` và `decision` cho 7 dòng đổi PER → FIX. Mẫu sau quyết định: 73 PER, 67 FIX.
+
+| Trên 140 dòng có nhãn (FAILED tính là sai) | RC.26 | RC.27 | RC.26 lặp |
+|---|---|---|---|
+| Đúng, nhãn **gốc**, lượt Pillow 12.3 (mục 4c) | 91 | 104 | 93 |
+| Đúng, nhãn **gốc**, lượt Pillow 13 (mục 4d) | 89 | 105 | 89 |
+| **Đúng, nhãn sau quyết định PO**, lượt Pillow 12.3 | 84 | **111** | 86 |
+| **Đúng, nhãn sau quyết định PO**, lượt Pillow 13 | 84 | **112 (80,0%)** | 84 |
+| PER precision / recall, Pillow 13, nhãn PO | 0,81 / 0,43 | **0,98 / 0,75** | 0,81 / 0,43 |
+| FIX precision / recall, Pillow 13, nhãn PO | 0,59 / 0,89 | **0,78 / 0,98** | 0,59 / 0,89 |
+
+- Hồi quy RC.27 so với RC.26 theo nhãn PO: **1 dòng** (Body Pillow FIX→PER, có cờ); cải thiện 29 dòng (trước: 7 hồi quy, 23 cải thiện).
+- `needs_review` theo nhãn PO (Pillow 13): 42 cờ trên 130 dòng có trả lời, bắt **3/18** lỗi, 39 cờ báo nhầm. Xác suất token nhãn: AUC 0,64. Giữ nguyên cờ hiện tại.
+- Số benchmark ban đầu (mục 4c, 4d) giữ nguyên làm hồ sơ; các con số "nhãn PO" là tính lại trên cùng output, **không** chạy lại GPU.
+
 ## 5. Đã sửa
 Nguyên nhân (mục 4b): trên BF16, mô hình viết văn xuôi trước JSON.
 
@@ -189,7 +210,6 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 ## 7. Rủi ro còn tồn tại
 **Phải xử lý trước khi phát hành:**
 - Chưa thử cài mới và cài đè bằng Setup trên máy sạch (không có máy hoặc sandbox cách ly; máy build đang dùng RC.26 thật).
-- PO quyết định nhãn Key Fob (mục 7b, #5).
 
 **Lỗ hổng đã công bố trong worker image** (pip-audit, 10/12/2026, sau khi nâng):
 
@@ -215,7 +235,7 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 | 2 | P0: bộ cài RC.27 build trước bản sửa prefix | **FIXED** | Build lại từ commit cuối (mục 8) |
 | 3 | P0: cài mới, cài đè, Cập nhật AI, quay lui chưa kiểm chứng | **VERIFIED** (Cập nhật AI, job, quay lui) + **DEFERRED** (cài trên máy sạch) | Mục 4e: Modal environment riêng, production không bị chạm. Chưa thử Setup cài mới/cài đè: không có máy hoặc Windows Sandbox cách ly; bộ cài ghi đè khóa HKCU và shortcut của RC.26 đang dùng. Đã kiểm: self-check, smoke cửa sổ Desktop, quét gói |
 | 4 | P1: `needs_review` gắn cờ sai chỗ | **DEFERRED** + **PO_DECISION** | Đã đo xác suất token nhãn (mục 4d): AUC 0,68; ngưỡng tốt nhất chọn trên cùng mẫu, một lượt, nên chưa đủ tin để thay quy tắc. Giữ nguyên. Áp dụng cần: tập có nhãn độc lập để chốt ngưỡng, và đưa xác suất vào runtime production |
-| 5 | P1: 7 dòng Key Fob (một tiêu đề) PER→FIX | **PO_DECISION** | Lặp lại ở mục 4d (7/7 FIX, không cờ). Policy C ghi merch vận động viên có tên và số là FIX; nhãn người là PER. Contact sheet cho PO: `C:\Users\Admin\RC27_RESEARCH\bench_rc27\po\keyfob_contact_sheet.png` và `keyfob_po_decision.csv` (ngoài repo, dữ liệu khách). Không sửa nhãn, không hardcode |
+| 5 | P1: 7 dòng Key Fob (một tiêu đề) PER→FIX | **PO_DECISION → đã chốt FIX** | PO quyết định 10/12/2026 (mục 4f): athlete merchandise bán lại nguyên trạng là FIX; mô hình đã trả đúng. Chỉ cập nhật nhãn tham chiếu QA (giữ nhãn cũ để truy vết); không sửa mã, prompt, nhãn production hay kết quả thực nghiệm. Contact sheet và bảng quyết định nằm trong thư mục nghiên cứu ngoài repo |
 | 6 | P1: 17,4 s/20 là số benchmark, không phải production | **FIXED** (tài liệu) | Ghi rõ ở mục 4c. Tốc độ production RC.27 vẫn chưa đo |
 | 7 | P2: prefix không nằm trong `engine_signature` | **DEFERRED** | Lợi ích thấp: hash bundle worker đã chặn trộn phiên bản (kiểm ở mục 4e) |
 | 8 | P2: prompt thử nghiệm không được ép prefix | **FIXED** (tài liệu) | Hành vi chủ ý, ghi ở mục 5 |
@@ -248,3 +268,66 @@ Build từ commit `73b08dc7ebbb5f8a3bbd7123868c97d134c9cf52` (`source_dirty=fals
 | Prefix trên T4/NF4 và engine tuần tự | **NOT RUN** |
 
 Chi phí Modal theo billing, cộng dồn: **$0,663** (benchmark và chẩn đoán $0,637; môi trường thử nghiệm $0,026), trong trần $0,82 đã duyệt.
+
+## 9. Vận hành: cài đặt, Cập nhật AI, chạy job, quay lui
+
+Hướng dẫn người dùng: [docs/HUONG_DAN_SU_DUNG_RC27_VI.md](docs/HUONG_DAN_SU_DUNG_RC27_VI.md). Tóm tắt:
+1. **Trước khi cài:** hoàn tất hoặc bỏ các job RC.26 đang chạy hay tạm dừng (không tiếp tục được trên worker RC.27). Đối chiếu SHA256 với `SHA256.json`.
+2. **Cài:** chạy `Setup.exe` (cài cho người dùng hiện tại, không cần admin) hoặc giải nén Portable. Cài đè giữ dữ liệu ở `%LOCALAPPDATA%\ProductClassifierV2`.
+3. **Cập nhật AI:** Cài đặt & Kết nối → **Cập nhật AI**. Chưa cập nhật thì Desktop RC.27 từ chối worker RC.26 và không tạo phiên mới.
+4. **Chạy job, Tạm dừng/Tiếp tục, Recovery, xuất 5 tệp:** không đổi so với RC.26.
+5. **Quay lui:** cài lại Setup RC.26 (GitHub Releases `v0.4.0-rc.26`), rồi Cập nhật AI khi không còn job đang chạy hoặc tạm dừng. Đã kiểm ở mục 4e.
+
+## 10. Benchmark khác production; cấu hình chưa kiểm chứng
+
+- 16,9 s/20 sản phẩm là **benchmark** (media đóng băng, không có mạng, 4 luồng giải mã). Production RC.26 đo khoảng 23 s/20 sản phẩm (115 s/100 dòng). Tốc độ production của RC.27 **chưa đo**. Chi phí RC.27 trên production chưa đo; ước tính theo benchmark không thấp hơn RC.26.
+- Chất lượng đo trên **mẫu 160 dòng chọn có chủ đích**, không suy ra precision/recall cho toàn bộ dữ liệu.
+- **Chưa kiểm chứng:**
+  - cài mới và cài đè bằng Setup trên máy sạch;
+  - Cập nhật AI chạy qua `ProductClassifierV2.exe` (mục 4e chạy từ mã nguồn);
+  - prefix với profile T4/NF4 (`t4-v13`), `l4-v18` và engine tuần tự;
+  - job tạm dừng xuyên qua lần Cập nhật AI;
+  - ký số; mở `Combined.xlsx` bằng Excel.
+
+## 11. Chi phí Modal của RC.27
+
+| Lượt | Billing |
+|---|---|
+| Benchmark lượt 1 + bài thử guard (mục 4) | $0,225 |
+| Chẩn đoán (mục 4b) | $0,082 |
+| Benchmark sau sửa (mục 4c) | $0,159 |
+| Benchmark Pillow 13 (mục 4d) | $0,171 |
+| Môi trường thử nghiệm: chép trọng số, Cập nhật AI, job, quay lui (mục 4e) | $0,026 |
+| **Tổng nghiên cứu và nghiệm thu RC.27** | **$0,663** (trần đã duyệt $0,82) |
+
+Thí nghiệm C trên 11.965 sản phẩm chạy ngoài Modal (notebook GPU riêng), không nằm trong số này.
+
+## 12. Checklist máy sạch (bắt buộc trước khi release PASS)
+
+Máy Windows 10/11 x64 hoặc VM/Windows Sandbox **chưa từng cài** Product Classifier, Python hay biến `PC_*`. Không làm trên máy đang dùng RC.26 thật.
+
+| # | Bước | Kỳ vọng |
+|---|---|---|
+| 1 | `Get-FileHash` Setup, Portable; so với `SHA256.json` | Khớp |
+| 2 | Chạy Setup (không quyền admin) | Cài vào `%LOCALAPPDATA%\Programs\ProductClassifierV2`; có shortcut Desktop và Start Menu; SmartScreen có thể cảnh báo vì chưa ký |
+| 3 | Mở ứng dụng | Cửa sổ Desktop hiện trong vài giây; không có WebView2 thì mở bằng trình duyệt |
+| 4 | `ProductClassifierV2.exe --self-check` (Portable giải nén) | Exit 0 |
+| 5 | Chế độ Demo: nhập CSV mẫu, chạy, xuất 5 tệp, mở `Combined.xlsx` bằng Excel | Hoàn tất; mở được |
+| 6 | Kết nối tài khoản Modal được cấp quyền → Thiết lập AI | Thành công (chi phí GPU cần duyệt riêng) |
+| 7 | Job thật 5–10 dòng có quyền xử lý; Tạm dừng, Tiếp tục, xuất | `COMPLETED`; 5 tệp |
+| 8 | Cài đè RC.26 → RC.27 trên máy thử: Cập nhật AI, chạy job | Dữ liệu và phiên cũ còn nguyên; job chạy |
+| 9 | Quay lui: cài lại RC.26, Cập nhật AI | RC.26 mở được dữ liệu, worker RC.26 nhận job |
+| 10 | Gỡ cài đặt | Xóa chương trình; dữ liệu người dùng ở `%LOCALAPPDATA%\ProductClassifierV2` vẫn còn |
+
+Ghi lại phiên bản Windows, thời gian từng bước, ảnh chụp màn hình và mọi lỗi vào biên bản nghiệm thu.
+
+## 13. Chuẩn bị phát hành GitHub (chưa thực hiện, cần PO duyệt)
+
+1. **Chỉ phát hành sau khi** checklist mục 12 đạt và PO nghiệm thu.
+2. **Nhánh:** `claude/rc27-policy-c` được cắt từ `main` công khai (`dd27822`). Không bao giờ push nhánh hay commit nội bộ RC.25/RC.26 (`claude/rc25-desktop-edition`, `36eb2fe`, các nhánh `archive/*`, `rollback/*`). Không dùng `git push --all`, `--tags`, `--mirror` hay force-push.
+3. **Rà trước khi push:** `git log -p origin/main..HEAD` không chứa token (`ak-`, `as-`, `hf_`, `ghp_`), email cá nhân, đường dẫn máy (`C:\Users\…`), App ID/job ID Modal, URL media hay dữ liệu khách. `git ls-files` không có `.csv`, `.xlsx`, `.zip`, `.exe`, `.env`, `admin.json`, notebook gốc. Tác giả commit dùng địa chỉ `noreply`.
+4. **Ngoài repo, không công bố:** thư mục nghiên cứu (snapshot, nhãn, contact sheet, kết quả GPU), `%LOCALAPPDATA%\ProductClassifierV2`, `~/.modal.toml`, `runtime/`.
+5. **Push** đúng một nhánh bằng refspec, mở PR vào `main`; PO duyệt và merge.
+6. **Tag** có chú thích `v0.4.0-rc.27` trỏ vào commit build `73b08dc` (trùng `source_commit` trong `SHA256.json`), push riêng tag đó.
+7. **Release** (Pre-release) qua giao diện web GitHub: tải lên đúng 3 tệp `Setup.exe`, `Portable.zip`, `SHA256.json` từ `runtime/r04-dist/0.4.0-rc.27/`; ghi chú lấy từ tài liệu này. Kiểm lại SHA256 sau khi tải lên.
+8. Sau phát hành mới cập nhật badge và liên kết tải trong `README.md` sang RC.27.
