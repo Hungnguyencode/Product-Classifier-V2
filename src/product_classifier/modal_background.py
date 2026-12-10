@@ -58,6 +58,19 @@ def _restore_triton(triton):
         time.perf_counter() - tick, 2), **extra), sort_keys=True), flush=True)
 
 
+def _reload_models(cache):
+    """Reload the models Volume. Modal refuses a reload while files of the Volume are open, which is the case in a
+    container that keeps a warm runtime (PC_FAST_WARM_REUSE: its weights were loaded and hash-verified here). Then
+    the call continues with this container's current view of the Volume (RC.28 staging: every warm call failed on
+    this reload before). Without a warm runtime the error is raised, as before."""
+    try:
+        cache.reload()
+    except RuntimeError:
+        if not _WARM:
+            raise
+        print("PC_FAST_WARM", json.dumps({"models_reload": "skipped_open_files"}), flush=True)
+
+
 def _warm_key(job, config):
     env = {name: value for name, value in sorted(os.environ.items()) if name.startswith("PC_")}
     return json.dumps({"bundle": job.get("bundle_sha256"), "env": env, "runtime": repr(config)}, sort_keys=True)
@@ -687,7 +700,7 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
         else:
             data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
             validate_attempt(job, data, config, target=TARGET)
-            cache.reload()
+            _reload_models(cache)
             _print_effective_config()
             with tempfile.TemporaryDirectory(prefix="c05-background-") as folder_name:
                 run = Run(folder, job, data, Path(folder_name), jobs=jobs, cache=cache_root, ledger=ledger,
