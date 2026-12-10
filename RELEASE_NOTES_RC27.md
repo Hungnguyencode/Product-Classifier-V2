@@ -1,6 +1,6 @@
 # RC.27 (`0.4.0-rc.27`): Policy C và cờ rà soát cho ca khó
 
-**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f), đã sửa lỗi Kết nối khi phê duyệt hết hạn (mục 4g), Thiết lập AI gộp một luồng (mục 4h), job production 21 dòng đạt (mục 4i), vòng đời job RC.25/RC.26 được giữ nguyên (mục 4j), 809/809 test PASS, bộ cài chốt từ `febc667` (mục 8). Còn chặn phát hành: nghiệm thu luồng Thiết lập AI mới trên bản đóng gói (PO) và **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
+**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f), đã sửa lỗi Kết nối khi phê duyệt hết hạn (mục 4g), Thiết lập AI gộp một luồng (mục 4h), job production 21 dòng đạt (mục 4i), vòng đời job RC.25/RC.26 được giữ nguyên (mục 4j), đã sửa rủi ro phê duyệt hết hạn khi job Cloud còn chạy (mục 4k), 827/827 test PASS, bộ cài chốt từ `219f256` (mục 8). Còn chặn phát hành: nghiệm thu luồng Thiết lập AI và luồng hết hạn trên bản đóng gói (PO) và **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
 
 ## 1. Thay đổi
 
@@ -264,14 +264,48 @@ Hai job cùng tệp (`input_sha256` `c5c3b933…`, 21 dòng), cùng app `pc-c05-
 | Không hỏi lại token hay Thiết lập AI khi phê duyệt và host scope còn hợp lệ | Giữ nguyên | Khởi động lại chỉ dùng tệp chứng thực cục bộ, không tạo audit (**test mới**) |
 | Xác nhận nguồn ảnh không ảnh hưởng job, checkpoint, kết nối | Đạt | Có job chạy: `JOB_ACTIVE_OR_UNKNOWN`. Có job tạm dừng: `RESUMABLE_JOB_SCOPE_LOCKED`. Cả hai giữ kết nối và checkpoint (**test mới**). Bị từ chối thì giữ kết nối (mục 4h) |
 
-**Rủi ro có từ trước (RC.26 y hệt, không sửa vì không phải hồi quy):** nếu phê duyệt 7 ngày hết hạn khi job còn chạy, Cloud worker tự dừng (`AUTHORIZATION_ENDED`, checkpoint giữ nguyên). Khi đó:
+**Rủi ro có từ trước (RC.26 y hệt) — ĐÃ SỬA ở mục 4k theo duyệt của PO:** nếu phê duyệt 7 ngày hết hạn khi job còn chạy, Cloud worker tự dừng (`AUTHORIZATION_ENDED`, checkpoint giữ nguyên). Khi đó:
 - app mở lại không tự kết nối hồ sơ hết hạn, và Kết nối thủ công bị từ chối (`APPROVAL_EXPIRED`);
 - gia hạn bị chặn vì job local vẫn ở trạng thái chạy (`JOB_ACTIVE_OR_UNKNOWN`);
 - kết quả đã lưu trên Modal chưa tải về được cho tới khi có bản sửa.
 
 Đã tái hiện bằng mock trên cả RC.26 và RC.27; chưa thử trên Cloud thật. **Cách tránh:** trước job dài, xem "Hạn phê duyệt" trong Cài đặt & Kết nối; còn dưới 1 ngày thì Thiết lập AI để gia hạn trước. Từ RC.27, việc này làm được ngay khi đang kết nối. **Bản sửa đề xuất** (cần PO duyệt): cho kết nối chỉ-theo-dõi với hồ sơ hết hạn khi có job trên đúng binding, như chế độ `reconcile_only` hiện có cho worker cũ.
 
-**Test phụ thuộc thứ tự (có từ trước):** `test_lost_ack_background…` fail nếu chạy ngay sau `test_rc25_desktop_edition`. RC.26 cũng vậy. Theo thứ tự mặc định của suite thì PASS. Đây là cách ly test, không phải lỗi sản phẩm.
+**Test phụ thuộc thứ tự (có từ trước) — ĐÃ SỬA (`d388291`):** `test_lost_ack_background…` fail nếu chạy ngay sau `test_rc25_desktop_edition`, vì `desktop.main()` ghi biến môi trường deploy (`PC_ENGINE`, `PC_FAST_*`, `PC_RECOVERY_POLICY`) vào tiến trình test. RC.26 cũng vậy. Sửa trong test: chạy `main()` trên bản sao môi trường. Không đổi mã sản phẩm.
+
+## 4k. Phê duyệt hết hạn khi job Cloud còn chạy (11/12/2026, bản sửa ổn định cuối, PO duyệt)
+
+**Nguyên nhân (mục 4j):** có 3 chỗ chặn cùng lúc.
+- Khởi động lại bỏ qua hồ sơ hết hạn.
+- `connect()` từ chối mọi hồ sơ hết hạn (`APPROVAL_EXPIRED`).
+- Thiết lập AI bị chặn khi job còn chạy (`JOB_ACTIVE_OR_UNKNOWN`), và sau khi job dừng thì bị chặn tiếp vì có phiên tạm dừng (`RESUMABLE_JOB_SCOPE_LOCKED`).
+
+Gia hạn kiểu cũ còn tạo mã phê duyệt mới, nên đổi `scope_sha256`. Job cũ ghi binding với hash cũ, và cả Desktop lẫn worker trên Modal đều từ chối tiếp tục khi binding khác. Kết quả: job không đồng bộ được và cũng không tiếp tục được.
+
+**Sửa (`219f256`, chỉ mã Desktop; worker giữ nguyên `997bf661…`, bundle `0b9e1d33…`):**
+
+| Yêu cầu | Cách làm |
+|---|---|
+| Kết nối giới hạn để theo dõi và đồng bộ | `connect(reconcile_only=True, observe_expired=True)`. Vẫn kiểm token, workspace, deployment, volume, dict và function id. Chỉ bỏ lệnh kiểm scope từ xa (lệnh này luôn trả False khi đã hết hạn). Engine chỉ mở kiểu kết nối này khi có job đang chạy, và binding phải **trùng khớp** binding job đã ghi. Khởi động lại tự chọn đúng hồ sơ của job đó. Phiên thường hết hạn trong lúc mở app được thay bằng kết nối giới hạn khi bấm Kết nối |
+| Không gửi job mới, không tiếp tục, không mở rộng host | Transport `reconcile_only` từ chối `submit_attempt`. Bắt đầu và Tiếp tục bị chặn với thông báo `APPROVAL_EXPIRED_OBSERVE_ONLY`. Thiết lập AI với nguồn ảnh khác, Cập nhật AI, hoặc khi job còn chạy đều bị từ chối |
+| Owner/Manager gia hạn an toàn, giữ checkpoint, không tạo job trùng | Khi có phiên tạm dừng, Thiết lập AI **giữ nguyên scope**: cùng mã phê duyệt, cùng nguồn ảnh, cùng deployment. Chỉ lùi hạn thêm 7 ngày, và ghi audit mới (`renews` = mã cũ, có role). Vì binding không đổi, Tiếp tục chạy chính job đó từ checkpoint (attempt kế tiếp, không job mới). Mọi tình huống cần deploy, đổi worker, thiếu storage hoặc model cache, hay phê duyệt ngoài Thiết lập AI đều bị từ chối **trước khi ghi audit** |
+| Hạn mới áp cho attempt tiếp theo | Tiếp tục ghi `modal_authorization_expires_at` theo kết nối vừa xác minh (hạn mới). Trước bản sửa, giá trị này cố định từ lần gửi đầu, nên attempt tiếp theo sẽ dừng ngay |
+| Không tự gia hạn, giữ 7 ngày | Không có đường nào tự gia hạn. Kết nối giới hạn không ghi hồ sơ hay audit (có test) |
+
+Giao diện:
+- Huy hiệu hiển thị "Modal · Chỉ theo dõi", kèm thông báo giải thích.
+- Hộp thoại gia hạn liệt kê phiên tạm dừng và nguồn ảnh được giữ.
+- Thông báo `JOB_ACTIVE_OR_UNKNOWN` và `RESUMABLE_JOB_SCOPE_LOCKED` nói rõ bước tiếp theo.
+
+**Test mới (18):**
+- `tests/ui/test_expired_job_recovery.py` (14): `connect()` thật với SDK giả, khởi động lại, Kết nối, chặn Bắt đầu/Tiếp tục, gia hạn giữ scope, chính sách tự động, từ chối trước audit.
+- `tests/parity/test_renewed_scope_resume.py` (4): worker local dừng ở `AUTHORIZATION_ENDED`, gia hạn rồi chạy tiếp cùng job tới `COMPLETED`, giữ nguyên các dòng đã xong, đúng 2 attempt; binding khác thì bị từ chối; không gia hạn thì dừng lại ngay.
+- 1 test UI Node.
+
+**Giới hạn:**
+- Chưa thử trên Modal thật, vì cần chờ 7 ngày hết hạn hoặc sửa hạn trên môi trường thử nghiệm, có chi phí GPU và cần PO duyệt.
+- Nếu gia hạn giữ scope thất bại ở bước xác minh worker cuối (worker trên Modal không thuộc bản phát hành nào của Desktop), secret trên Modal đã được lùi hạn nhưng hồ sơ local chưa lưu. Khi đó app vẫn coi là hết hạn và chặn mọi thao tác; thử lại an toàn.
+- Gia hạn khi có nhiều phiên tạm dừng với nguồn ảnh khác nhau vẫn bị chặn: cần Tiếp tục hoặc Bỏ bớt phiên trước.
 
 ## 5. Đã sửa
 Nguyên nhân (mục 4b): trên BF16, mô hình viết văn xuôi trước JSON.
@@ -287,8 +321,7 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 **Phải xử lý trước khi phát hành:**
 - Chưa thử cài mới và cài đè bằng Setup trên máy sạch (không có máy hoặc sandbox cách ly; máy build đang dùng RC.26 thật).
 
-**Có từ trước, cần PO quyết định:**
-- Phê duyệt hết hạn khi job còn chạy thì kết quả kẹt trên Modal cho tới khi có bản sửa (mục 4j). Vận hành: gia hạn trước job dài.
+**Đã sửa:** phê duyệt hết hạn khi job còn chạy (mục 4k). Còn lại: luồng này chưa thử trên Modal thật; vẫn nên gia hạn trước job dài.
 
 **Lỗ hổng đã công bố trong worker image** (pip-audit, 10/12/2026, sau khi nâng):
 
@@ -322,31 +355,34 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 
 ## 8. Bản đóng gói và kiểm thử
 
-Build từ commit `febc667a418d33db567cf75ae9e4217fad367bd0` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git). Các commit sau đó chỉ sửa tài liệu. Chứa bản sửa prefix (mục 5), giới hạn decoder, worker Pillow 13.0.0 / PyMuPDF 1.26.7 / requests 2.33.0 (mục 7b), bản sửa Kết nối (mục 4g) và Thiết lập AI một luồng (mục 4h). Các bộ cài cũ, **không dùng**: `0.4.0-rc.27-stale-1996b4d/` (bản trước khi gộp Thiết lập AI), `-stale-73b08dc/`, `-stale-bfdf044/`, `-stale-7d5efa7/`.
+Build từ commit `219f25664ba4940f64f4b629c75fad6e80e0a1bd` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git). Các commit sau đó chỉ sửa tài liệu. Chứa bản sửa prefix (mục 5), giới hạn decoder, worker Pillow 13.0.0 / PyMuPDF 1.26.7 / requests 2.33.0 (mục 7b), bản sửa Kết nối (mục 4g), Thiết lập AI một luồng (mục 4h) và bản sửa phê duyệt hết hạn khi job chạy (mục 4k). Các bộ cài cũ, **không dùng**: `0.4.0-rc.27-stale-febc667/` (trước bản sửa 4k), `-stale-1996b4d/`, `-stale-73b08dc/`, `-stale-bfdf044/`, `-stale-7d5efa7/`.
 
 | Tệp | Byte | SHA256 |
 |---|---|---|
-| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.835.819 | `6b773d92cd4b258809e40bd3da6b3d56b7b6e80abc6cc753aacfc5041abb21f0` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.944.869 | `3f0358d9200cbe050369814b47972244dae4cb9923441d1255030d1f00984c52` |
-| `ProductClassifierV2.exe` | 12.135.716 | `790c77dd5eaf7c501b700ab59d297ea4bfb8b0f4b219c306f04b7253e3a3e240` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.841.944 | `4020e3edf1a878020f91a249bcf31a1c15305758b4a5e59ea5e3a3078bb0a70a` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.949.687 | `8cf8fc4ad36ec915e48c0c0e9b467bd091e671031486bc8f83bd003307c5d71d` |
+| `ProductClassifierV2.exe` | 12.138.969 | `2a2a6d95a3523364d4372dbb7cab2f239ed2ee2cc53b1a0f1ac05f131c06fe6c` |
 
 | Kiểm thử | Kết quả |
 |---|---|
-| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`, gồm bộ test UI Node), mã `1996b4d` | **PASS 809 / FAIL 0** (11/12/2026, sau khi đóng app; gồm 4 test `desktop.main` và 5 test vòng đời mới, mục 4j). Mã nguồn và packaging không đổi từ commit build `febc667` |
+| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`), mã `219f256` | **PASS 827 / FAIL 0** (11/12/2026, app đã đóng; gồm 4 test `desktop.main`, 5 test vòng đời (mục 4j), 18 test mới cho mục 4k). Cặp test từng phụ thuộc thứ tự chạy (`test_rc25_desktop_edition` + `test_modal_background`): PASS 23/23 |
+| Test UI Node (`final_ui_cloud_connection.cjs`, `r03_browser_races.cjs`) | **PASS 18 / FAIL 0** |
+| Hash worker và bundle sau bản sửa 4k | Không đổi: `997bf661…`, `0b9e1d33…` (không cần Cập nhật AI) |
 | Test backend và UI cho lỗi Kết nối (mục 4g) và Thiết lập AI một luồng (mục 4h) | PASS; fail trên mã cũ |
 | Prefix với tokenizer, template, processor thật của Qwen3.5 (CPU, trọng số ngẫu nhiên nhỏ) | PASS |
 | Giới hạn decoder: định dạng được phép giải mã như cũ, định dạng cũ bị từ chối (test) | PASS |
 | pip-audit worker image | Pillow, PyMuPDF, requests sạch; còn accelerate, torch (mức thấp, mục 7) |
 | pip-audit môi trường build Desktop (Pillow 13.0.0) | Không có lỗ hổng |
 | Build: không có tệp cấm, self-check | PASS |
-| Smoke cửa sổ Desktop của bản build `febc667` (Portable giải nén, data-dir riêng): Edge WebView2, UI sẵn sàng 3,6 s và 2,6 s (chạy lại 11/12), nhập 2 dòng, Demo `COMPLETED`, 5 tệp xuất, tải tệp HTTP 200 | **PASS** (2 lần) |
+| Smoke cửa sổ Desktop của bản build `219f256` (Portable giải nén, data-dir riêng): Edge WebView2, UI sẵn sàng 2,2 s, nhập 2 dòng, Demo `COMPLETED`, 5 tệp xuất, tải tệp HTTP 200 | **PASS** |
 | Hash `SHA256.json` khớp tính lại; Portable giải nén chạy self-check | PASS |
-| Quét Portable: không có `.env`, `admin.json`, hồ sơ/chứng thực Modal, CSV/XLSX/SQLite, Pillow; 48 tệp mã đóng gói trùng commit build | PASS |
+| Quét Portable: không có `.env`, `admin.json`, hồ sơ/chứng thực Modal, CSV/XLSX/SQLite, Pillow; 50 tệp mã đóng gói trùng commit build `219f256` (bỏ qua CR) | PASS |
 | Benchmark GPU A/B lượt 1 (mục 4) | Chạy xong; không đạt |
 | Benchmark GPU A/B sau khi sửa prefix (mục 4c) và với Pillow 13 (mục 4d) | **ĐẠT** (bản sửa Kết nối không đổi mã worker) |
 | Cập nhật AI, job thật và quay lui trên Modal environment thử nghiệm (mục 4e) | **PASS** (chạy từ mã nguồn, không qua exe) |
 | Kết nối, gia hạn, Cập nhật AI trên bản `1996b4d` (PO) | **PASS**: job production 600–620, 21 FIX, 0 FAILED (mục 4i) |
-| Thiết lập AI một luồng trên bản `febc667` | **CHƯA CHẠY** (nghiệm thu của PO) |
+| Thiết lập AI một luồng và luồng hết hạn (mục 4k) trên bản `219f256` | **CHƯA CHẠY** (nghiệm thu của PO) |
+| Phê duyệt hết hạn khi job chạy trên Modal thật | **NOT TESTED** (cần môi trường thử nghiệm, chi phí GPU, PO duyệt) |
 | Cài mới, cài đè bằng Setup trên máy sạch | **NOT TESTED** (không có máy hoặc sandbox cách ly) |
 | Prefix trên T4/NF4 và engine tuần tự | **NOT RUN** |
 

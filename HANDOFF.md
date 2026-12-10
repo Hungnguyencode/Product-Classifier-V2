@@ -1,18 +1,18 @@
 # HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
-> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Bộ cài chốt từ `febc667`. Còn chặn: nghiệm thu Thiết lập AI một luồng trên bản đóng gói, thử cài Setup trên máy sạch. Rủi ro có từ trước cần PO quyết định: phê duyệt hết hạn khi job còn chạy (RELEASE_NOTES mục 4j). Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
+> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Bộ cài chốt từ `219f256`. Còn chặn: nghiệm thu Thiết lập AI một luồng và luồng phê duyệt hết hạn trên bản đóng gói, thử cài Setup trên máy sạch. Rủi ro phê duyệt hết hạn khi job còn chạy đã sửa (RELEASE_NOTES mục 4k), chưa thử trên Modal thật. Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
 
 ## RC.27: bàn giao ứng viên
 | Mục | Giá trị |
 |---|---|
-| Nhánh / commit build | `claude/rc27-policy-c` (local, chưa push), build từ `febc667a418d33db567cf75ae9e4217fad367bd0` (gồm bản sửa Kết nối khi phê duyệt hết hạn và Thiết lập AI một luồng); các commit sau chỉ sửa tài liệu. `source_dirty=false`, `signed=false` |
+| Nhánh / commit build | `claude/rc27-policy-c` (local, chưa push), build từ `219f25664ba4940f64f4b629c75fad6e80e0a1bd` (gồm bản sửa Kết nối khi phê duyệt hết hạn, Thiết lập AI một luồng và bản sửa phê duyệt hết hạn khi job chạy, mục 4k); các commit sau chỉ sửa tài liệu. `source_dirty=false`, `signed=false` |
 | Thư mục bộ cài (ngoài Git) | `runtime/r04-dist/0.4.0-rc.27/`: Setup, Portable, `SHA256.json` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.835.819 byte, sha256 `6b773d92cd4b258809e40bd3da6b3d56b7b6e80abc6cc753aacfc5041abb21f0` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.944.869 byte, sha256 `3f0358d9200cbe050369814b47972244dae4cb9923441d1255030d1f00984c52` |
-| `ProductClassifierV2.exe` (trong gói) | sha256 `790c77dd5eaf7c501b700ab59d297ea4bfb8b0f4b219c306f04b7253e3a3e240` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.841.944 byte, sha256 `4020e3edf1a878020f91a249bcf31a1c15305758b4a5e59ea5e3a3078bb0a70a` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.949.687 byte, sha256 `8cf8fc4ad36ec915e48c0c0e9b467bd091e671031486bc8f83bd003307c5d71d` |
+| `ProductClassifierV2.exe` (trong gói) | sha256 `2a2a6d95a3523364d4372dbb7cab2f239ed2ee2cc53b1a0f1ac05f131c06fe6c` |
 | Fingerprint worker / bundle job | `997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109` / `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` |
 | Policy | `v2-rc27-qa-refined-3` (SHA256 `5c304bc3…f0d8`), 4 mô hình, BF16 + FLA, ép đầu JSON, `fast_v2`, profile `l4-v19` |
 | Benchmark L4 160 dòng (ĐO) | 16,9 s/20 sản phẩm; 0 `QWEN_INVALID_OUTPUT`; đúng 105/140 nhãn gốc, 112/140 sau quyết định PO Key Fob (RC.26: 89 và 84) |
-| Kiểm thử | 809 passed, 0 failed; self-check, smoke Desktop (2 lần), quét gói trên bản build cuối; vòng đời job RC.25/RC.26 đối chiếu và có test (mục 4j); job production 600–620 trên bản `1996b4d` đạt (21 FIX, 0 FAILED) |
+| Kiểm thử | 827 passed, 0 failed (gồm 18 test mục 4k); UI Node 18/18; self-check, smoke Desktop, quét gói trên bản build cuối; vòng đời job RC.25/RC.26 đối chiếu và có test (mục 4j); job production 600–620 trên bản `1996b4d` đạt (21 FIX, 0 FAILED) |
 | Chi phí Modal nghiên cứu và nghiệm thu | $0,663 (trần $0,82) |
 | Quay lui | Cài lại Setup RC.26 rồi Cập nhật AI (mục 5 bên dưới; đã kiểm) |
 

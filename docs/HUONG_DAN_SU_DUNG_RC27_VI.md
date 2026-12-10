@@ -16,6 +16,15 @@ Mỗi lần Owner/Manager xác nhận trong Thiết lập AI có hiệu lực **
 1. Chọn hồ sơ, bấm **Thiết lập AI** (không cần nhập tệp).
 2. Owner/Manager tick xác nhận. Ứng dụng gia hạn thêm 7 ngày; nếu worker còn là bản cũ thì cập nhật luôn (không tải lại model).
 
+### Khi phê duyệt hết hạn trong lúc job Cloud đang chạy
+Worker trên Modal tự dừng ở checkpoint khi hết hạn. Kết quả đã xong được giữ lại; không mất dòng nào.
+1. Mở ứng dụng (hoặc bấm **Kết nối**). Ứng dụng tự kết nối ở chế độ **"Modal · Chỉ theo dõi"**: chỉ theo dõi và tải kết quả của phiên đã gửi. Không gửi được phiên mới, không Tiếp tục được, không đổi nguồn ảnh.
+2. Chờ phiên đồng bộ xong. Phiên chuyển sang **Tạm dừng** (một phần), kết quả đã xong xem được ngay.
+3. Owner/Manager bấm **Thiết lập AI**. Hộp xác nhận liệt kê phiên tạm dừng và nguồn ảnh được giữ nguyên. Không cần nhập tệp, không thêm được nguồn ảnh mới ở bước này. Tick xác nhận để gia hạn 7 ngày.
+4. Bấm **Tiếp tục** trên phiên đó. Phiên chạy tiếp từ checkpoint, không tạo phiên mới, không chạy lại dòng đã xong.
+
+Nếu Thiết lập AI báo "Đang có phiên hoạt động", phiên chưa đồng bộ xong: đợi rồi thử lại. Nếu báo có phiên tạm dừng và muốn dùng nguồn ảnh khác, hãy Tiếp tục hoặc Bỏ phiên đó trước. Cách tránh: trước job dài, xem "Hạn phê duyệt" và gia hạn sớm.
+
 ### Khi tệp có nguồn ảnh mới
 Hồ sơ được duyệt qua Thiết lập AI chỉ tải ảnh từ các host HTTPS đã được xác nhận.
 1. Nhập tệp, bấm chạy. Nếu tệp có host chưa xác nhận, ứng dụng mở hộp **Xác nhận nguồn ảnh** và liệt kê các host. Khi đang kết nối và đã nhập tệp, panel Cài đặt & Kết nối cũng có sẵn nút này.

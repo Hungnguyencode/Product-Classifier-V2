@@ -12,6 +12,10 @@ Chi tiết: [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md).
 - Cập nhật AI, job thật và quay lui đã kiểm trên môi trường Modal thử nghiệm riêng.
 - **Kết nối:** hồ sơ hết hạn phê duyệt báo rõ "Hết hạn phê duyệt" và cho gia hạn bằng Thiết lập AI mà không cần nhập tệp; tách lỗi token bị từ chối, lỗi mạng và worker khác phiên bản; thông báo lỗi không còn bị xóa sau 1 giây.
 - **Thiết lập AI một luồng:** tệp có nguồn ảnh mới được xác nhận ngay khi bấm chạy (hộp Xác nhận nguồn ảnh); app tự nhả và kết nối lại, không còn phải Ngắt kết nối → Thiết lập AI → Kết nối.
+- **Phê duyệt hết hạn khi job Cloud còn chạy** (có từ RC.26):
+  - Kết nối giới hạn "Chỉ theo dõi" để đồng bộ job đã gửi; không gửi phiên mới, không tiếp tục, không mở rộng nguồn ảnh.
+  - Owner/Manager gia hạn bằng Thiết lập AI: giữ nguyên scope của phiên tạm dừng, rồi Tiếp tục chạy chính phiên đó từ checkpoint.
+  - Không tự gia hạn; giữ giới hạn 7 ngày. Worker không đổi, không cần Cập nhật AI.
 - Không đổi: 4 mô hình, BF16 + FLA, engine `fast_v2`, profile `l4-v19`, Recovery, checkpoint, Pause/Resume, 5 tệp xuất.
 - Chưa kiểm: cài trên máy sạch, tốc độ production, profile T4/NF4.
 
