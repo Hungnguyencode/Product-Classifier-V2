@@ -1,4 +1,4 @@
-# RC.28: nghiên cứu hiệu suất, giai đoạn 1 (11/12/2026, $0)
+# RC.28: nghiên cứu hiệu suất — giai đoạn 1 ($0) và giai đoạn 2 (A/B trên GPU, $0,637), 11/12/2026
 
 Nhánh `claude/rc28-perf-research` tách từ `f43c559` (RC.27), chỉ ở máy local. Baseline để quay lui: bộ cài `219f256` và production deployment v21, cả hai giữ nguyên. Giai đoạn này không deploy, không gọi GPU. Lần gọi Modal duy nhất là đọc log của hai lệnh gọi RC.27 (chỉ đọc, $0).
 
@@ -148,3 +148,145 @@ Tiêu chí:
 - Tốc độ đọc Volume dao động 4 lần giữa các lần chạy. Không kiểm soát được, nên cần lặp lại và báo dải giá trị.
 - P2 nạp model trước khi biết kết quả kiểm scope. Nếu job dừng ngay, phần nạp bị bỏ (tốn GPU vài chục giây).
 - Đổi fingerprint worker cần Cập nhật AI. Bundle job không đổi, nên phiên đang tạm dừng vẫn chạy tiếp được.
+
+---
+
+# Giai đoạn 2: thực nghiệm A/B trên GPU (11/12/2026, PO duyệt trần $1,00)
+
+## 8. Điều kiện
+
+- **Môi trường:** environment Modal riêng `rc28-bench` (app `pc-rc28-bench`, Volume, Dict, Secret riêng). Trọng số, helper và Triton cache được chép từ Volume production ở chế độ chỉ đọc (CPU, 10,09 GB, 66 s). Production `pc-c05-r03-v1` giữ nguyên deployment v21 trước và sau thử nghiệm. Đã xóa toàn bộ environment khi xong và xác nhận không còn container nào.
+- **Cố định giữa các arm:** L4, BF16, FLA, batch 12, 4 model, policy C, JSON prefix, Fast V2, cùng dữ liệu, cùng trọng số và cùng Triton cache. Mỗi job được gửi đúng như Desktop gửi (`connect` và `ProductionBackend`): kiểm worker, scope, host scope và phê duyệt như production.
+- **Các arm:**
+
+| Arm | Mã worker | Cấu hình | Worker |
+|---|---|---|---|
+| A | RC.27 (`219f256`) | profile `l4-v19` | `997bf661…` |
+| B | nhánh này | `l4-v19` + `PC_FAST_PARALLEL_SCOPE=1`, `PC_FAST_PREWARM=1`, `PC_MODAL_CPU=4` | `e2fba0df…` |
+| C | nhánh này (sửa warm reuse) | B + `PC_FAST_WARM_REUSE=1`, `PC_MODAL_WARM_SECONDS=120` | `13869db2…` |
+
+- **Dữ liệu:**
+  - R21 là các dòng 600–620 của job production RC.27.
+  - Bộ 160 dòng là bộ đóng băng của RC.27 (140 dòng có nhãn người). Với bộ này, Desktop nạp tệp ở chế độ `auto_https_fallback` (như với phê duyệt `audit-`), vì 2 dòng có URL `http`. A và B dùng chế độ giống nhau.
+  - Media được worker tải trực tiếp, không đóng băng.
+- **Cold start:** mỗi lần chạy lạnh chỉ bắt đầu khi environment không còn container nào. Ba lần A chạy trên ba container khác nhau.
+- **Không cache kết quả:** cache đặc trưng nằm trong thư mục riêng của từng job. Warm reuse chỉ giữ model.
+
+## 9. Kết quả R21 (ĐO, median [min–max] giây)
+
+| Đoạn | A lạnh (n=3) | B lạnh (n=3) | C lạnh (n=1) | C container ấm (n=3) |
+|---|---|---|---|---|
+| Bấm gửi tới spawn (phía Desktop) | 18,2 [17,4–19,3] | 20,4 [17,8–33,8] | 17,5 | 17,7 [17,3–17,8] |
+| Spawn tới worker bắt đầu (cấp GPU, khởi động container) | 11,9 [8,6–12,1] | 24,2 [13,4–37,5] | 23,9 | 3,5 [3,2–3,8] |
+| Setup (`setup_seconds`) | 28,4 [28,4–37,0] | 36,5 [32,1–37,0] | 35,0 | 14,9 [14,5–15,2] |
+| Qwen sẵn sàng (`qwen_ready`) | 25,7 [25,5–33,2] | 37,9 [36,2–38,5] | 36,3 | 18,8 [18,3–19,4] |
+| Kiểm phê duyệt (song song ở B và C) | tuần tự, ≈ 4–5 | 4,6 [3,8–5,5] | 4,1 | 4,3 |
+| Prewarm | n/a | 23,9 [22,9–25,4] | 23,0 | 4,0 [3,5–4,1] |
+| Batch đầu | 17,4 [17,4–17,9], 7 launcher | 7,4 [7,2–7,5], 0 launcher | 7,5 | 6,0 [6,0–7,4] |
+| Batch cuối xong (tính từ lúc batcher bắt đầu) | 31,2 [30,5–31,3] | 31,0 [30,6–33,4] | 30,9 | 25,6 [25,3–27,3] |
+| Inference (elapsed − setup) | 22,3 [22,2–22,7] | 12,3 [12,1–12,4] | 12,3 | 10,9 [10,8–12,5] |
+| Worker elapsed | 50,7 [50,6–59,7] | 48,8 [44,1–49,3] | 47,3 | 26,0 [25,3–27,3] |
+| Worker wall | 59,3 [57,1–72,7] | 55,6 [53,5–56,3] | 54,5 | 32,4 [31,6–33,3] |
+| Worker xong tới COMPLETED | 8,0 [7,9–12,9] | 7,4 [7,4–7,5] | 5,4 | 7,0 [5,8–7,2] |
+| **Spawn tới COMPLETED** | **79,3 [73,7–97,6]** | **87,3 [77,1–98,4]** | 83,9 | **43,4 [40,9–43,5]** |
+| **Bấm gửi tới COMPLETED** | **98,6 [91,1–115,8]** | **111,0 [105,1–118,9]** | 101,4 | **61,2 [58,2–61,2]** |
+
+Kết luận (ĐO, trừ khi ghi khác):
+
+1. **Kiểm phê duyệt song song (P2) có hiệu quả thật:** 3,8–5,5 s kiểm phê duyệt được giấu sau lúc nạp model. Worker wall giảm khoảng 4 s (median 59,3 → 55,6). Engine và mọi yêu cầu media vẫn chờ kết quả kiểm.
+2. **Build sẵn launcher (P3) chỉ dời thời gian, không giảm đường găng:**
+   - Batch đầu bỏ được 7 launcher, nhanh hơn khoảng 10 s (17,4 → 7,4 s).
+   - Nhưng bản thân prewarm mất 23–25 s. Nó chỉ bắt đầu được sau khi transformers đã import và Triton cache đã khôi phục (khoảng 15–17 s), và gcc phải tranh CPU với lúc nạp Qwen. Vì job phải đợi prewarm xong, `qwen_ready` trễ thêm khoảng 11–12 s.
+   - Batch cuối kết thúc gần như cùng thời điểm ở A và B (31,2 so với 31,0 s).
+   - **Không đề xuất P3.**
+3. **CPU 4 (P4):** không tách riêng được lợi ích. Spawn tới worker của B chậm hơn A (median 24,2 so với 11,9 s, n=3). Có thể do container 4 CPU khó cấp hơn, nhưng cũng có thể chỉ là dao động; chưa đủ mẫu (SUY RA). **Không đề xuất** nếu chưa có thêm bằng chứng.
+4. **Từ phía người dùng, B lạnh không nhanh hơn A lạnh:** từ bấm gửi tới COMPLETED, median là 111,0 so với 98,6 s. Phần chờ trước worker dao động lớn hơn phần tiết kiệm được trong worker.
+5. **Container ấm nhanh gấp khoảng 2 lần:** từ spawn tới COMPLETED mất 43 s so với 79–87 s; worker 26 s so với 47–51 s. **Nhưng lợi ích này không đến từ warm reuse (xem mục 11).**
+6. **Phát hiện mới:**
+   - **Trước spawn mất 17–20 s ở phía Desktop** (từ lúc gọi `submit` tới lúc spawn: lấy function, ghi ledger, tải input lên Volume). Đây là khoảng 20% thời gian chờ của một job nhỏ và chưa từng được đo. Cần đo chi tiết từng bước (chỉ cần CPU, không cần GPU).
+   - Trên staging hôm nay, chờ từ spawn tới worker chỉ 9–38 s, so với 66–117 s ở production hôm qua. Điều này khẳng định đoạn chờ đó chủ yếu do hạ tầng dao động.
+
+## 10. Chất lượng (ĐO)
+
+- **R21, so từng dòng với A1:** mọi lần A, B, C lạnh và hai lần C ấm đầu tiên cho **cùng nhãn, cùng confidence (chênh 0,0) và cùng `needs_review`**, 21 FIX và 0 FAILED. **Ngoại lệ là lần C ấm thứ ba: 21/21 FAILED** (xem mục 11).
+- **Bộ 160 dòng:**
+
+| Chỉ số | A | B |
+|---|---|---|
+| Nhãn | 50 PER / 96 FIX / 14 failed | 51 PER / 95 FIX / 14 failed |
+| `needs_review` | 56 | 57 |
+| PER precision / recall / F1 (trên nhãn người) | 0,980 / 0,645 / 0,778 | 0,980 / 0,658 / 0,787 |
+| Accuracy (136 dòng có kết quả) | 0,794 | 0,801 |
+| Inference / 20 dòng | 16,69 s | 15,60 s |
+| Elapsed / 20 dòng (gồm setup) | 20,41 s | 19,87 s |
+
+- Khác biệt duy nhất là 1 dòng: FIX ở A, PER ở B, nhãn người là PER. Trên các dòng cùng nhãn, confidence chênh nhiều nhất 0,1.
+- Prewarm chỉ chạy trên dữ liệu ngẫu nhiên và không chạm model thật, còn kiểm phê duyệt song song không chạm suy luận. Chênh 1 dòng vì vậy nằm trong mức không tất định đã ghi nhận ở RC.27 (RC.26 hai lượt cùng ngày cũng lệch 2/160).
+- Chất lượng không giảm. Throughput đạt mục tiêu ≥ 16,9 s/20 dòng: inference 16,7 s ở A và 15,6 s ở B.
+
+## 11. Warm reuse (`PC_FAST_WARM_REUSE`): ba lỗi sẵn có, không an toàn để bật
+
+Tính năng này có từ RC.25 nhưng chưa từng chạy trên GPU.
+
+1. **Volume reload bị từ chối (ĐO, đã sửa trên nhánh).** Lần đầu chạy C, cả ba job ấm FAILED ngay khi bắt đầu, mỗi job sau 4 lần thử của Modal (`Background worker interrupted (RuntimeError)`), trước cả `PC_FAST_CONFIG`.
+   - Nguyên nhân gần như chắc chắn: Modal SDK ném `RuntimeError` khi `Volume.reload()` gặp file đang mở, mà runtime được giữ ấm thì vẫn mở trọng số.
+   - Lỗi xảy ra trước khối dọn `_WARM`, nên container hỏng tiếp tục làm hỏng mọi job tới trong cửa sổ ấm.
+   - Bản sửa (`_reload_models`): chỉ khi container đang giữ runtime đã kiểm hash, worker bỏ qua lần reload đó và ghi `PC_FAST_WARM`. Không giữ runtime ấm thì lỗi vẫn được ném ra như cũ.
+2. **Khóa warm không bao giờ khớp (ĐO).** Sau bản sửa, không lần ấm nào có `warm_reuse: 1.0`. Cả ba đều nạp và kiểm hash lại toàn bộ trong cùng tiến trình (prepare 0,3 s, qwen_load 7–8 s nhờ page cache, verify 18–19 s). Suy ra (chưa kiểm chứng): `_warm_key` chứa `repr(config)`, mà trong đó có đường dẫn thư mục tạm riêng của từng lời gọi.
+3. **Lần ấm thứ ba hỏng 21/21 dòng nhưng job vẫn COMPLETED (ĐO).** Các dòng gặp `QWEN_ERROR`/`QWEN_RETRY_ERROR`/`NO_VALID_INFERENCE`. Suy ra: mỗi lần nạp lại trong cùng tiến trình chất thêm một bản Qwen lên GPU trong khi `_WARM` vẫn giữ bản trước, và tới lần thứ ba thì hết bộ nhớ.
+
+Hệ quả:
+- Không bật warm reuse.
+- Lợi ích "container ấm" ở mục 9 có thật, nhưng phải làm lại tính năng này (khóa không phụ thuộc đường dẫn tạm, giải phóng runtime cũ trước khi nạp, kiểm bộ nhớ GPU) và chạy lại trên GPU. Việc đó cần duyệt riêng.
+- Với cấu hình production hiện tại (không bật warm reuse, cửa sổ 10 s), hai job liên tiếp có thể rơi vào cùng một container. Trong các lần chạy A hôm nay điều đó không xảy ra. Rủi ro bộ nhớ tương tự chưa được kiểm.
+
+## 12. Tương thích checkpoint RC.27 và fingerprint (ĐO)
+
+- Job 96 dòng tạo bằng client RC.27 trên worker RC.27, được tạm dừng giữa chừng: PARTIAL, pha Recovery chưa chạy, 19 dòng failed chờ Recovery.
+- **Cập nhật AI bị từ chối** (`JOB_ACTIVE_OR_UNKNOWN`: "phiên có checkpoint, Tiếp tục để hoàn tất hoặc Bỏ phiên"). Đây là chốt chặn có chủ đích; tôi giữ nguyên, không vượt qua.
+- **Client RC.28 chạy tiếp phiên RC.27 trên worker RC.27:** attempt 2 COMPLETED, Recovery khôi phục thêm 5 dòng (failed 19 → 14), bundle `0b9e1d33` giữ nguyên.
+- Sau đó Cập nhật AI sang worker mới thành công.
+- Client RC.27 từ chối worker mới (`WORKER_VERSION_MISMATCH`), đúng thiết kế: quay lui cần Cập nhật AI từ RC.27.
+- **Phát hành fingerprint có chủ đích (trên nhánh, chưa phát hành RC.28):**
+  - `997bf661…` (RC.27, v21) được thêm vào `LEGACY_WORKER_SHA256` cùng bundle `0b9e1d33…`.
+  - Pin test cập nhật sang `13869db2…`.
+  - Test chốt chặn vẫn hoạt động và kiểm cả hai điều trên; không bị tắt.
+- Telemetry Desktop mới đã bắt được nguyên nhân của trạng thái UNKNOWN tạm thời: `CALL_DONE_NO_RECEIPT`. Modal đã báo lệnh gọi kết thúc nhưng biên nhận chưa hiển thị; 2,5 s sau trạng thái chuyển sang OUTPUT_READY. Đây là một race vô hại, khớp với UNKNOWN trong job production RC.27.
+
+## 13. Chi phí (billing Modal, environment `rc28-bench`)
+
+- **Tổng: $0,637** (trần $1,00), gồm $0,636 cho app thử nghiệm (mọi lần chạy GPU, deploy và cửa sổ ấm/rảnh) và $0,001 cho bước sao chép trọng số. Đọc lúc 19:59 UTC; giờ cuối có thể được cộng thêm một chút.
+- **Các lần chạy GPU:**
+  - R21: 3 × A, 3 × B, 4 + 4 × C (lần đầu C có 3 job hỏng, mỗi job thử 4 lần);
+  - 160 dòng: 1 × A, 1 × B;
+  - tương thích: 1 × 48 dòng, 1 × 96 dòng + 1 lần chạy tiếp.
+- **Ước tính theo thời gian container**, với giá L4 $0,74/h, CPU $0,0473/core/h, RAM $0,008/GiB/h:
+
+| Job | Chi phí ước tính | Mỗi sản phẩm |
+|---|---|---|
+| R21, A lạnh | ≈ $0,020 | ≈ $0,0010 |
+| R21, B lạnh (4 CPU) | ≈ $0,025 | ≈ $0,0012 |
+| R21, C ấm (gồm cửa sổ rảnh 120 s sau job cuối, ≈ $0,033) | ≈ $0,01 | |
+| 160 dòng, A | ≈ $0,07 | ≈ $0,00045 |
+| 160 dòng, B | ≈ $0,055 | ≈ $0,00034 |
+
+- **Giới hạn:** billing chỉ chia theo giờ và theo app, nên không tách được chính xác chi phí từng arm.
+
+## 14. Giới hạn của đợt đo
+
+- n=3 mỗi arm lạnh; thời gian chờ hạ tầng dao động mạnh.
+- Không lấy được dòng `PC_CONTAINER` của các lần chạy thành công qua bộ lọc `--function-call`; nó chỉ có ở các lời gọi lỗi. Vì vậy chưa tách được thời gian cấp GPU với thời gian khởi động tiến trình. Environment đã xóa nên không lấy lại được.
+- Bộ 160 dòng chỉ chạy 1 lần mỗi arm.
+- Không chạy qua `ProductClassifierV2.exe`.
+- Không đo T4/A10.
+- GPU Memory Snapshot chưa được duyệt nên không thử.
+
+## 15. Đề xuất cấu hình cuối (chờ PO duyệt; chưa phát hành RC.28)
+
+1. **Giữ profile `l4-v19`, thêm `PC_FAST_PARALLEL_SCOPE=1`.** Đã đo giảm khoảng 4 s worker, nhãn giống hệt, bảo mật giữ nguyên, chi phí không đổi. Đây là thay đổi duy nhất có lợi đã được chứng minh.
+2. **Giữ telemetry** (stage `_at`, `PC_SCOPE_CHECK`, timeline và nguyên nhân UNKNOWN phía Desktop) để đo tiếp ở production.
+3. **Không bật** `PC_FAST_PREWARM` (chỉ dời thời gian), `PC_MODAL_CPU=4` (chưa có lợi ích tách riêng) và `PC_FAST_WARM_REUSE` (ba lỗi ở mục 11; một lỗi mới sửa trên nhánh).
+4. **Việc tiếp theo có lợi lớn nhất, cần duyệt riêng:**
+   - đo và rút ngắn 17–20 s trước spawn ở phía Desktop (không cần GPU);
+   - làm lại warm reuse cho đúng (khóa, giải phóng bộ nhớ) rồi chạy lại trên GPU. Đây là cách duy nhất đã đo được tới mức worker khoảng 26 s và từ spawn tới COMPLETED khoảng 43 s.
+5. Phát hành cần: chốt cấu hình, cập nhật pin fingerprint lần cuối, chạy lại toàn bộ suite, build bộ cài mới (không ghi đè bộ `219f256`) và Cập nhật AI ở production sau khi người dùng hoàn tất các phiên đang tạm dừng.

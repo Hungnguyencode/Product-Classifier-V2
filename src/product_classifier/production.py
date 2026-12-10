@@ -135,6 +135,9 @@ LEGACY_WORKER_SHA256 = (
     "72e3b2e8f1f5eed4a98f82400e9eabf1165e0605ec0af8909037f252c0c6dd9a",
     # RC.26 ("v20", policy v2-po-direction-1). Its jobs cannot continue on the RC.27 worker: finish them first.
     "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b",
+    # RC.27 (deployment v21, policy C). RC.28 research changed only Modal-side modules (telemetry, opt-in parallel
+    # scope check and kernel prewarm): RC.27 jobs, paused ones included, keep their bundle and resume on the new worker.
+    "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109",
 )
 
 
@@ -174,6 +177,8 @@ LEGACY_WORKER_BUNDLE_SHA256 = {
         "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118",
     "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b":
         "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118",
+    "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109":
+        "0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a",
 }
 
 
