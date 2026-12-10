@@ -69,7 +69,13 @@ def gpu_summary(samples):
     memory = [s["device_memory_mib"] for s in samples if s.get("device_memory_mib") is not None]
     return {"samples": len(values), "mean_pct": sum(values) / len(values), "p95_pct": values[(len(values) * 95 + 99) // 100 - 1],
             "max_pct": values[-1], "share_ge_50pct": sum(v >= 50 for v in values) / len(values),
-            "peak_memory_mib": max(memory) if memory else None}
+            "peak_memory_mib": max(memory) if memory else None, "rss_mib": _rss(samples)}
+
+
+def _rss(samples):
+    """Process RSS during the arm: a leak shows as a rising first -> last across arms, not only a higher max."""
+    rss = [s["rss_mib"] for s in samples if s.get("rss_mib") is not None]
+    return {"first": rss[0], "last": rss[-1], "max": max(rss)} if rss else None
 
 
 def cost_report(worker_seconds, rows, usd_per_hour):

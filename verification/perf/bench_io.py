@@ -87,8 +87,37 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+class _FirstStep:
+    """Logits processor that keeps the probabilities of the label tokens at the first generated step, unchanged."""
+
+    def __init__(self, ids):
+        self.ids, self.seen = ids, None
+
+    def __call__(self, input_ids, scores):
+        if self.seen is None:
+            self.seen = scores.float().softmax(-1)[:, list(self.ids)].tolist()
+        return scores
+
+
+def label_token_ids(tokenizer):
+    """``(PER, FIX)`` token ids as the model writes them right after the forced prefix."""
+    from product_classifier.runtime_v2 import RESPONSE_PREFIX
+
+    prefix = tokenizer(RESPONSE_PREFIX, add_special_tokens=False)["input_ids"]
+    ids = []
+    for label in ("PER", "FIX"):
+        whole = tokenizer(RESPONSE_PREFIX + label + '","', add_special_tokens=False)["input_ids"]
+        if whole[:len(prefix)] != prefix:
+            raise ValueError("The prefix does not end on a token boundary")
+        ids.append(whole[len(prefix)])
+    return tuple(ids)
+
+
 class Recorder:
     """Wraps (never changes) the engine to keep each raw output with its rows, tokens, stop reason and batch latency.
+
+    With the forced JSON prefix, the next token is the label: its probabilities (PER, FIX) are kept as well. Greedy
+    decoding reads the same logits, so outputs are unchanged.
 
     The records hold model text about customer products: keep them outside the repository.
     """
@@ -97,7 +126,7 @@ class Recorder:
         self._targets = ((batching, "_record_tokens"), (batching.BatchingQwen, "generate"),
                          (adapter_cls, "generate_batch"), (classifier_cls, "classify"))
         self._saved, self._records, self._rows = [], [], {}
-        self._local, self._lock, self._batches = threading.local(), threading.Lock(), 0
+        self._local, self._lock, self._batches, self._label_ids = threading.local(), threading.Lock(), 0, None
 
     def __enter__(self):
         recorder = self
@@ -122,11 +151,24 @@ class Recorder:
         def batch(self, images, contexts, **kwargs):
             frames = recorder._local.__dict__.setdefault("frames", [])
             frames.append({})
+            capture, model_generate = None, None
+            if recorder._label_ids is None:
+                try:  # A measurement problem must never fail a row: the capture is then simply off.
+                    recorder._label_ids = label_token_ids(self.processor.tokenizer)
+                except Exception:
+                    recorder._label_ids = ()
+            if self.forced_start() and recorder._label_ids and "generate" not in vars(self.model):  # Not nested.
+                from transformers import LogitsProcessorList
+
+                capture, model_generate = _FirstStep(recorder._label_ids), self.model.generate
+                self.model.generate = lambda **kw: model_generate(**kw, logits_processor=LogitsProcessorList([capture]))
             tick = time.perf_counter()
             try:
                 texts = generate_batch(self, images, contexts, **kwargs)
             finally:
                 frame = frames.pop()
+                if model_generate is not None:
+                    del self.model.generate  # Back to the class method.
             seconds = time.perf_counter() - tick
             ends = self._end_tokens(self.processor.tokenizer)
             with recorder._lock:
@@ -140,6 +182,8 @@ class Recorder:
                         "prompt_tokens": int(frame["prompt"][i]),
                         "output_tokens": len(new) if end is None else end + 1,
                         "stop": "max_new_tokens" if end is None else "end_token",
+                        "label_probability": dict(zip(("PER", "FIX"), capture.seen[i])) if capture and capture.seen
+                        else None,
                     })
             return texts
 

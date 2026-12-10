@@ -35,13 +35,21 @@ image = (entry.image
 app = modal.App(f"{entry.NAME}-bench")
 
 
+def _rss_mib():
+    try:
+        line = next(l for l in Path("/proc/self/status").read_text().splitlines() if l.startswith("VmRSS:"))
+        return int(line.split()[1]) / 1024
+    except (OSError, StopIteration, ValueError):
+        return None
+
+
 def _sampler(stop, samples, start):
     while not stop.is_set():
         try:
             out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"],
                                  capture_output=True, text=True, timeout=5, check=True).stdout.split(",")
             samples.append({"seconds": time.perf_counter() - start, "utilization_pct": int(out[0]),
-                            "device_memory_mib": int(out[1])})
+                            "device_memory_mib": int(out[1]), "rss_mib": _rss_mib()})
         except Exception:
             return
         stop.wait(1)

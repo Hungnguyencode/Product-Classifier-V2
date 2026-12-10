@@ -18,6 +18,18 @@ from .test_integration import finish
 from .test_response_prefix import PREFIX_IDS, Processor, torch
 
 
+@pytest.fixture(autouse=True)
+def transformers_stub(monkeypatch):
+    """The capture imports transformers' processor list; the CPU test environment has no transformers."""
+    import importlib.util
+    import sys
+    from types import ModuleType
+
+    if importlib.util.find_spec("transformers") is None:
+        monkeypatch.setitem(sys.modules, "transformers", ModuleType("transformers"))
+        sys.modules["transformers"].LogitsProcessorList = list
+
+
 class Queue:
     def __init__(self):
         self.parts = {}
@@ -99,8 +111,69 @@ def test_recorder_links_every_output_to_its_rows_without_changing_results(tmp_pa
 
 def test_earlier_charges_count_against_the_total_cap(tmp_path):
     worst = rc27_bench.worst_case_usd(rc27_bench.STARTUP_SECONDS, rc27_bench.TIMEOUT_MINUTES)
-    assert worst <= rc27_bench.MAX_BUDGET_USD == 0.25 and 0.3073 + worst <= rc27_bench.TOTAL_CAP_USD
+    assert worst <= rc27_bench.MAX_BUDGET_USD == 0.25 and 0.4667 + worst <= rc27_bench.TOTAL_CAP_USD
     with pytest.raises(SystemExit, match="STOP"):
-        rc27_bench.main([str(tmp_path / "s.json"), str(tmp_path / "work"), "--prior-usd", "0.35", "--yes"])
+        rc27_bench.main([str(tmp_path / "s.json"), str(tmp_path / "work"), "--prior-usd", "0.50", "--yes"])
     with pytest.raises(SystemExit, match="outside the repository"):
         rc27_bench.main([str(tmp_path / "s.json"), "runtime/work", "--prior-usd", "0.3", "--yes"])
+
+
+class Scores:
+    """Logits stand-in: ``float().softmax(-1)[:, ids].tolist()`` as the capture uses it."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def float(self):
+        return self
+
+    def softmax(self, _dim):
+        return self
+
+    def __getitem__(self, key):
+        _, columns = key
+        return Scores([[row[c] for c in columns] for row in self.rows])
+
+    def tolist(self):
+        return self.rows
+
+
+class ScoringModel(Model):
+    def generate(self, **kwargs):
+        for processor in kwargs.get("logits_processor", []):
+            processor(kwargs["input_ids"], Scores([[0.7, 0.2, 0.1]] * len(kwargs["input_ids"])))
+        return super().generate(**kwargs)
+
+
+def test_label_probabilities_are_kept_without_changing_outputs(tmp_path):
+    completion = 'PER","confidence":0.9,"needs_review":false,"evidence":["personal_text"]}'
+    cuda = SimpleNamespace(device=lambda _d: nullcontext(), OutOfMemoryError=MemoryError, empty_cache=lambda: None)
+    model = ScoringModel()
+    adapter = Adapter(Processor(completion), model, SimpleNamespace(**{**vars(torch), "cuda": cuda}), 0)
+    recorder = bench_io.Recorder(batching, batching.BatchedQwenV2Adapter, FastClassifierV2)
+    recorder._label_ids = (0, 1)
+    with recorder:
+        engine = FastClassificationEngine(tmp_path, load_row=media, config=EngineConfig(media_revision="sha"),
+                                          fast=FastConfig(batch_size=4),
+                                          runtime_factory=lambda _: Runtime((adapter,), helpers(), (0,)))
+        job = engine.start([row(f"per {i}") for i in range(3)])
+        finish(engine, job)
+        records = recorder.take()
+    assert records and all(r["label_probability"] == {"PER": 0.7, "FIX": 0.2} for r in records)
+    assert all(r["raw"] == RESPONSE_PREFIX + completion for r in records)
+    assert "generate" not in vars(model)  # The model is back to its own method.
+
+
+def test_label_token_ids_follow_the_prefix_boundary():
+    vocabulary = {RESPONSE_PREFIX: [11, 12, 13], "PER": [21], "FIX": [22], '","': [31]}
+
+    class Tokenizer:
+        def __call__(self, text, add_special_tokens):
+            ids = []
+            while text:
+                piece = next(p for p in sorted(vocabulary, key=len, reverse=True) if text.startswith(p))
+                ids += vocabulary[piece]
+                text = text[len(piece):]
+            return {"input_ids": ids}
+
+    assert bench_io.label_token_ids(Tokenizer()) == (21, 22)

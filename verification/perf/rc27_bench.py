@@ -26,7 +26,7 @@ from pathlib import Path
 from verification.perf.bench_io import send_media, stream_snapshot
 from verification.perf.metrics import score
 
-MAX_BUDGET_USD, TOTAL_CAP_USD = 0.25, 0.56  # This run; all three RC.27 runs together.
+MAX_BUDGET_USD, TOTAL_CAP_USD = 0.25, 0.72  # This run; all RC.27 runs (the $0.82 cap keeps $0.10 for a deploy test).
 # `modal billing rates`, 2026-12-10, USD per hour. Re-check before another run.
 GPU_L4, CPU_CORE, GIB = 0.74, 0.0473, 0.008
 CPU_LIMIT, MEMORY_LIMIT_GIB = 4, 24  # Must equal modal_bench_app.CPU_CORES / MEMORY_MIB.
