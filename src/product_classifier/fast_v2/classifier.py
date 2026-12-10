@@ -9,7 +9,7 @@ import time
 from threading import Lock
 
 from ..classifier import image_key
-from ..classifier_v2 import ClassifierV2
+from ..classifier_v2 import ClassifierV2, hard_case, reported_confidence
 from ..policy_v2 import context
 from ..profile_v2 import trace_span
 from ..quality_v21 import RECOVERY_CODES
@@ -68,6 +68,7 @@ class FastClassifierV2(ClassifierV2):
         chosen = None
         chosen_source = "none"
         review = False
+        hard = set()
         metrics = {"features_seconds": 0.0, "inference_seconds": 0.0}
         for artwork_index, artwork in enumerate(loaded["artworks"]):
             image, source = artwork["image"], artwork["source"]
@@ -93,17 +94,21 @@ class FastClassifierV2(ClassifierV2):
             if candidate is None:
                 continue
             review = review or candidate.needs_review
+            if hard_case(candidate, source, ocr, faces, margin):
+                hard.add(candidate.classification)
             if chosen is None or candidate.classification == "PER":
                 chosen, chosen_source = candidate, source
             if candidate.classification == "PER":
                 break
         if chosen is None:
             errors.append("NO_VALID_INFERENCE" if loaded["artworks"] else "NO_DECODABLE_MEDIA")
+        needs_review = (chosen is None or review or chosen.classification in hard
+                        or bool(set(errors) - RECOVERY_CODES))
         result = {
             "row_index": index, "status": "completed" if chosen else "failed",
             "classification": chosen.classification if chosen else None,
-            "confidence": chosen.confidence if chosen else None,
-            "needs_review": chosen is None or review or bool(set(errors) - RECOVERY_CODES),
+            "confidence": reported_confidence(chosen, needs_review),
+            "needs_review": needs_review,
             "reason": ", ".join(chosen.evidence) if chosen and chosen.evidence else "",
             "source_used": chosen_source, "errors": list(dict.fromkeys(errors)),
         }
