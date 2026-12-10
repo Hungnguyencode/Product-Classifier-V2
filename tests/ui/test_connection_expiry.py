@@ -197,7 +197,7 @@ def _wait(engine, setup_id):
 def guided(workspace, monkeypatch):
     runs = []
 
-    def fake_guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sha256=None):
+    def fake_guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sha256=None, keep_deployment=False):
         # The real guided_setup checks the Owner/Manager role, writes the audit, updates the scope secret and redeploys
         # the worker only on a fingerprint mismatch (tests/ui/test_modal_onboarding.py). Here: what the engine does.
         runs.append({"profile": profile.id, "action": action, "hosts": hosts,

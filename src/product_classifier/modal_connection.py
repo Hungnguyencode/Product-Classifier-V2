@@ -276,15 +276,24 @@ def connect(
     expected_worker_sha256=...,
     reconcile_only=False,
     expected_config_sha256=...,
+    observe_expired=False,
 ):
     """Open a verified connection.
 
     ``reconcile_only`` is used only to observe and download attempts that already exist on a worker that is not
     current. The scope, workspace and deployment checks are unchanged, but the transport refuses new attempts.
+
+    ``observe_expired`` (only with ``reconcile_only``) opens that same observe-only connection for a profile whose
+    7-day approval has ended, so an attempt authorized before the end can still be watched and downloaded. The
+    deployed scope check answers False for an ended approval, so it is skipped; the caller must then require the
+    connection's binding (workspace, deployment, storage and function ids, local scope hash) to equal the binding
+    recorded by that attempt. Nothing can be submitted or resumed on it, and the approval itself is never extended.
     """
+    if observe_expired and not reconcile_only:
+        raise ValueError("observe_expired requires reconcile_only")
     if not is_profile_approved_for_ai(profile):
         raise ConnectionError("APPROVAL_REQUIRED")
-    if profile.expires_at <= datetime.now(timezone.utc):
+    if profile.expires_at <= datetime.now(timezone.utc) and not observe_expired:
         raise ConnectionError("APPROVAL_EXPIRED")
     use_real_sdk = sdk is None
     if expected_worker_sha256 is ...:
@@ -354,7 +363,7 @@ def connect(
         def check(initial=False):
             if not is_profile_approved_for_ai(profile):
                 raise ConnectionError("APPROVAL_REQUIRED")
-            if profile.expires_at <= datetime.now(timezone.utc):
+            if profile.expires_at <= datetime.now(timezone.utc) and not observe_expired:
                 raise ConnectionError("APPROVAL_EXPIRED")
             try:
                 if initial:
@@ -376,8 +385,8 @@ def connect(
                     current.hydrate()
                 if current.object_id != transport.binding["scope_function_id"]:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
-                matched = verify_scope_and_worker(current, transport.binding["scope_sha256"],
-                                                  pinned_worker[0] or expected_worker_sha256)
+                matched = None if observe_expired else verify_scope_and_worker(
+                    current, transport.binding["scope_sha256"], pinned_worker[0] or expected_worker_sha256)
                 pinned_worker[0] = matched or pinned_worker[0]
                 if (expected_config_sha256 is not None and not reconcile_only and matched
                         and matched == current_worker_sha256
@@ -418,6 +427,7 @@ def connect(
                 raise ConnectionError("DEPLOYMENT_CHANGED")
             transport.authorization_expires_at = profile.expires_at.timestamp()
         transport.reconcile_only = bool(reconcile_only)
+        transport.observe_expired = bool(observe_expired)
         return transport
     except BaseException:
         if client is not None:

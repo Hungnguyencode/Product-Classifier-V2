@@ -471,6 +471,7 @@ class C05ProductionEngineAdapter:
         try:
             loaded = self.profiles.profiles()
             profiles = []
+            stopped = self._stopped_jobs()
             for profile in loaded.values():
                 pub = profile.public()
                 pub["has_credentials"] = has_credentials_file(self.profiles.directory, profile.id)
@@ -479,13 +480,16 @@ class C05ProductionEngineAdapter:
                 pub["kaggle_owner"] = profile.config.kaggle_owner
                 pub["approval"] = profile_approval_summary(profile)
                 pub["last_inspection"] = self._inspections.get(profile.id)
+                pub["paused_jobs"] = self._paused_jobs(profile, stopped)
                 profiles.append(pub)
             error = None
         except ConnectionError as exc:
             profiles, error = [], exc.code
         session = self._connection
         error = error or self._connection_error
-        if session and session[0].expires_at <= datetime.now(timezone.utc):
+        approval_expired = bool(session and session[0].expires_at <= datetime.now(timezone.utc))
+        observe_only = bool(session and getattr(session[1], "observe_expired", False))
+        if approval_expired and not observe_only:
             error = "APPROVAL_EXPIRED"
         state = "INVALID" if session and error else "CONNECTED" if session else "DISCONNECTED"
         setup_busy = self._setup_busy()
@@ -496,7 +500,9 @@ class C05ProductionEngineAdapter:
                 "reconcile_only": bool(session and getattr(session[1], "reconcile_only", False)),
                 "can_start": can_start, "setup_busy": setup_busy,
                 "restoring": bool(self._restoring and not session),
-                "worker_update_available": bool(session and getattr(session[1], "legacy_worker", False)),
+                "worker_update_available": bool(session and getattr(session[1], "legacy_worker", False)
+                                                and not observe_only),
+                "observe_only": observe_only, "approval_expired": approval_expired,
                 "native_credential_supported": self._native_credential_opener is not None}
 
     @staticmethod
@@ -646,18 +652,20 @@ class C05ProductionEngineAdapter:
             if (profile.config.modal_app, profile.config.modal_environment) != (expected_app, expected_environment):
                 raise ConnectionError("PROFILE_CHANGED")
             self._reconcile_update_jobs(profile, action)
-            for backend in self._backends.values():
-                job = backend.status()
-                binding = job.get("modal_connection") or {}
-                if (job.get("state") in ("PARTIAL", "FAILED", "CANCELLED") and
-                        (job.get("state") == "PARTIAL" or job.get("resume_from")) and
-                        (binding.get("workspace"), binding.get("app"), binding.get("environment")) ==
-                        (profile.workspace, expected_app, expected_environment)):
-                    if backend.abandonment() is not None:
-                        continue  # Explicitly abandoned by the operator: kept as history, no longer resumable.
+            keep_deployment = False
+            paused = self._paused_jobs(profile)
+            if paused:
+                kept = {tuple(sorted(job["media_hosts"])) for job in paused}
+                if action != "setup_ai" or len(kept) != 1 or (hosts and tuple(sorted(set(hosts))) not in kept):
+                    first = paused[0]["job_id"]
                     raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED", stage="update_guard", detail=(
-                        f"Phiên {job['job_id']} đang tạm dừng: Tiếp tục hoặc Bỏ phiên (giữ nguyên kết quả đã lưu)."
-                        if re.fullmatch(r"[0-9a-f]{16}", str(job.get("job_id"))) else None))
+                        (user_messages.RENEWAL_KEEPS_PAUSED_SCOPE.format(job=first) if action == "setup_ai" else
+                         f"Phiên {first} đang tạm dừng: Tiếp tục hoặc Bỏ phiên (giữ nguyên kết quả đã lưu).")
+                        if re.fullmatch(r"[0-9a-f]{16}", first) else None))
+                # Renewal with paused jobs keeps their scope (same approval reference, same hosts, same deployment)
+                # and only extends its end, so their binding still matches and each continues from its checkpoint.
+                hosts = kept.pop()
+                keep_deployment = True
             credentials = self.profiles.credentials(profile)
             previous = self._connection
             release_connection = False
@@ -707,7 +715,7 @@ class C05ProductionEngineAdapter:
             else:
                 runner = lambda saved, pair: guided_setup(
                     saved, pair, directory=self.profiles.directory, action=action,
-                    hosts=hosts, upload_sha256=upload_sha256)
+                    hosts=hosts, upload_sha256=upload_sha256, keep_deployment=keep_deployment)
             started = self._get_setup_manager().start(
                 action=action,
                 profile=profile,
@@ -744,6 +752,25 @@ class C05ProductionEngineAdapter:
             raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
                                   detail=f"Local job {active[0]} remains {active[1]}."
                                   if re.fullmatch(r"[0-9a-f]{16}", active[0]) else None)
+
+    def _stopped_jobs(self):
+        """Stopped, resumable, not abandoned jobs (local files only, no network): (binding triple, public summary)."""
+        found = []
+        for backend in list(self._backends.values()):
+            try:
+                job = backend.status()
+                binding = job.get("modal_connection") or {}
+                if (job.get("state") in ("PARTIAL", "FAILED", "CANCELLED") and
+                        (job.get("state") == "PARTIAL" or job.get("resume_from")) and backend.abandonment() is None):
+                    found.append(((binding.get("workspace"), binding.get("app"), binding.get("environment")),
+                                  {"job_id": str(job.get("job_id")), "media_hosts": list(job.get("media_hosts") or ())}))
+            except Exception:
+                continue
+        return found
+
+    def _paused_jobs(self, profile, stopped=None):
+        target = (profile.workspace, profile.config.modal_app, profile.config.modal_environment)
+        return [job for triple, job in (self._stopped_jobs() if stopped is None else stopped) if triple == target]
 
     def _abandoned_attempts(self):
         """{job_id: (attempt, input_sha256)} of paused jobs the operator explicitly abandoned. The remote update
@@ -782,8 +809,12 @@ class C05ProductionEngineAdapter:
                     raise ConnectionError("DISCONNECTED")
                 self._check_connection()
                 return self.connection_status()
+            ended = bool(previous and operation == "select" and previous[0].id == profile_id
+                         and previous[0].expires_at <= datetime.now(timezone.utc))
             if active is not None:
-                if operation == "disconnect" or previous is not None or active[0] == "unreadable-local-job":
+                # A session whose approval ended may be replaced by the observe-only one for the same profile.
+                if (operation == "disconnect" or (previous is not None and not ended)
+                        or active[0] == "unreadable-local-job"):
                     raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
             if operation == "disconnect":
                 self._connection = None
@@ -805,7 +836,12 @@ class C05ProductionEngineAdapter:
                     and profile.expires_at > datetime.now(timezone.utc)
                 )
                 transport = None
-                if is_external_approved or (
+                if (active is not None and is_profile_approved_for_ai(profile)
+                        and profile.expires_at <= datetime.now(timezone.utc)):
+                    # The approval ended while a job it authorized is still unsynced: observe and download it only.
+                    # Its binding must equal the job's own (checked below); nothing can be submitted or resumed.
+                    transport = connect(profile, credentials, reconcile_only=True, observe_expired=True)
+                elif is_external_approved or (
                     is_profile_approved_for_ai(profile) and profile.expires_at > datetime.now(timezone.utc)
                 ):
                     try:
@@ -924,8 +960,9 @@ class C05ProductionEngineAdapter:
         except ConnectionError:
             return None
         now = datetime.now(timezone.utc)
-        valid = {pid: p for pid, p in loaded.items() if is_profile_approved_for_ai(p) and p.expires_at > now
-                 and has_credentials_file(self.profiles.directory, pid)}
+        approved = {pid: p for pid, p in loaded.items() if is_profile_approved_for_ai(p)
+                    and has_credentials_file(self.profiles.directory, pid)}
+        valid = {pid: p for pid, p in approved.items() if p.expires_at > now}
         order = []
         active = self.find_active_or_unknown_job()
         if active is not None and active[0] in self._backends:
@@ -933,8 +970,12 @@ class C05ProductionEngineAdapter:
                 binding = self._backends[active[0]].status().get("modal_connection") or {}
             except Exception:
                 binding = {}
-            order += [pid for pid, p in valid.items() if (binding.get("workspace"), binding.get("app"),
+            owners = [pid for pid, p in approved.items() if (binding.get("workspace"), binding.get("app"),
                       binding.get("environment")) == (p.workspace, p.config.modal_app, p.config.modal_environment)]
+            order += [pid for pid in owners if pid in valid]
+            # An ended approval still lets its own unsynced job be observed (change_connection connects observe-only).
+            valid.update({pid: approved[pid] for pid in owners if pid not in valid})
+            order += owners
         try:
             last = json.loads((Path(self.profiles.directory) / "last-profile.json").read_bytes())
             order.append(last["profile_id"])
@@ -1163,6 +1204,8 @@ class C05ProductionEngineAdapter:
                     raise PermissionError("No authorized Modal connection")
                 self._check_connection(remote=False)
                 profile, transport, _ = self._connection
+                if getattr(transport, "observe_expired", False):
+                    raise RemoteError(user_messages.APPROVAL_EXPIRED_OBSERVE_ONLY)
                 if not self._connection_can_submit(transport):
                     raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
                 allow_fallback = profile.config.written_approval.startswith("audit-")
@@ -1262,6 +1305,9 @@ class C05ProductionEngineAdapter:
                     "Monitor the existing attempt until it reaches PARTIAL/FAILED/CANCELLED before resuming."
                 )
 
+            if (self.profiles is not None and self._connection is not None
+                    and getattr(self._connection[1], "observe_expired", False)):
+                raise RemoteError(user_messages.APPROVAL_EXPIRED_OBSERVE_ONLY)
             backend = self.require_remote_job(job_id)
             if self.profiles is not None:
                 self._check_connection(remote=False)

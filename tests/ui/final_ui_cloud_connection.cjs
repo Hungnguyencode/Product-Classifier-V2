@@ -61,7 +61,7 @@ function createHarness() {
         handleSwitchProfile, renderSetupJobStatusHtml,
         handleModalCheck, handleModalDisconnect, handleOnboardingBrowserAuthStart, handleModalInspectProfile,
         handleModalDeleteProfile, openScopeDialog, handleWorkspaceSetupStart, modalResumeCheck, inspectCurrentDraft,
-        resetImportDraft, renderProcessing, handleStartEngineJob, draftNeedsMediaScope
+        resetImportDraft, renderProcessing, handleStartEngineJob, draftNeedsMediaScope, renderGlobalConfigBadges
       };
     })();`,
     context
@@ -698,4 +698,55 @@ test('new media hosts while connected: confirm in place, app releases and reconn
   assert.equal(state.modalConnection.state, 'CONNECTED');
   assert.equal(state.view, 'new', 'back to the start screen');
   assert.equal(requests.filter((r) => /engine\/start$/.test(r.url)).length, 1, 'never starts a GPU job by itself');
+});
+
+test('ended approval with an unsynced job: observe-only connection, then renewal keeps the paused job scope', async () => {
+  const { state, requests, get, renderCloudConnection, renderGlobalConfigBadges, handleModalSelect, openScopeDialog,
+    handleWorkspaceSetupStart } = createHarness();
+  const binding = { workspace: 'ws', app: 'pc-c05-r03-v1', environment: 'main' };
+  const observed = { supported: true, state: 'CONNECTED', profiles: [EXPIRED_PROFILE], profile_id: 'personal-rc5', binding,
+    error: null, can_start: false, observe_only: true, approval_expired: true, reconcile_only: true, busy: false };
+  state.modalConnection = disconnected([EXPIRED_PROFILE]);
+  get('modalProfileSelect').value = 'personal-rc5';
+  const pending = handleModalSelect();
+  await serve(requests, [
+    [/connection\/select$/, observed],
+    [/onboarding\/inspect$/, EXPIRED_INSPECTION],
+    [/\/api\/modal\/connection$/, observed],
+    [/./, {}],
+  ]);
+  await pending;
+  assert.equal(state.modalConnection.observe_only, true);
+  renderGlobalConfigBadges();
+  renderCloudConnection();
+  assert.equal(get('headerModeBadge').textContent, 'Modal · Chỉ theo dõi');
+  assert.match(get('modeNoticeText').textContent, /chỉ theo dõi và tải kết quả/);
+  assert.match(get('modalConnReason').textContent, /không gửi hay tiếp tục phiên/);
+  assert.equal(requests.some((r) => /engine\/(start|resume)/.test(r.url)), false);
+
+  // After the sync the job is paused at its checkpoint; Thiết lập AI renews with that job's hosts, never the file's.
+  const paused = { ...EXPIRED_PROFILE, last_inspection: EXPIRED_INSPECTION,
+    paused_jobs: [{ job_id: '0123456789abcdef', media_hosts: ['img.example.com'] }] };
+  state.modalConnection = { ...observed, profiles: [paused] };
+  state.importDraft.validated = { job_id: 'up-9', media_sources: { hosts: [{ hostname: 'cdn.other.example' }] } };
+  get('modalScopeDialog').showModal = () => {};
+  get('modalScopeDialog').close = () => {};
+  openScopeDialog('setup_ai');
+  const body = get('modalScopeDialogBody').innerHTML;
+  assert.match(body, /1 phiên đang tạm dừng/);
+  assert.match(body, /0123456789abcdef/);
+  assert.match(body, /img\.example\.com/);
+  assert.match(body, /không tạo phiên mới/);
+  assert.doesNotMatch(body, /cdn\.other\.example/);
+  get('setupAckCheckbox').checked = true;
+  const started = handleWorkspaceSetupStart();
+  await new Promise(setImmediate);
+  const setup = requests.find((r) => /onboarding\/setup\/start$/.test(r.url));
+  const sent = JSON.parse(setup.options.body);
+  assert.equal(sent.action, 'setup_ai');
+  assert.deepEqual(sent.hosts, []);
+  assert.equal(sent.upload_job_id, null);
+  setup.respond({ setup_id: 's3', state: 'RUNNING', profile_id: 'personal-rc5' });
+  await serve(requests, [[/./, { setup_id: 's3', state: 'RUNNING', profile_id: 'personal-rc5' }]], 3);
+  await started;
 });

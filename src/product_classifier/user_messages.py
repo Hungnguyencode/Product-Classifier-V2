@@ -18,6 +18,14 @@ ABANDON_CONFIRMATION_REQUIRED = "Cần nhập đúng mã phiên để xác nhậ
 ABANDON_NOT_ALLOWED = ("Chỉ bỏ được phiên đã dừng và đã có kết quả được xác minh. "
                        "Phiên đang chạy hoặc chưa rõ trạng thái phải được Theo dõi trước.")
 REOPEN_NOT_ALLOWED = "Phiên này chưa bị bỏ nên không cần mở lại."
+APPROVAL_EXPIRED_OBSERVE_ONLY = (
+    "Phê duyệt dùng AI của tài khoản này đã hết hạn. Kết nối hiện tại chỉ để theo dõi và tải kết quả của phiên đã "
+    "gửi; không gửi phiên mới và không tiếp tục phiên. Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày, rồi "
+    "Tiếp tục phiên (checkpoint được giữ nguyên).")
+RENEWAL_KEEPS_PAUSED_SCOPE = (
+    "Có phiên đang tạm dừng ({job}). Gia hạn lúc này giữ nguyên nguồn ảnh và worker của phiên đó để phiên Tiếp "
+    "tục được; không đổi được nguồn ảnh hay cập nhật worker. Hãy bỏ tệp vừa nhập rồi gia hạn, hoặc Tiếp tục/Bỏ "
+    "phiên trước.")
 RESUMABLE_JOB_LOCKED = ("Có phiên đang tạm dừng ({job}). Hãy Tiếp tục để hoàn tất, hoặc Bỏ phiên "
                         "(kết quả đã lưu được giữ lại), rồi mới Cập nhật AI hoặc đổi tài khoản.")
 
@@ -25,7 +33,7 @@ RESUMABLE_JOB_LOCKED = ("Có phiên đang tạm dừng ({job}). Hãy Tiếp tụ
 USER_FACING_PREFIXES = (
     WORKER_BUNDLE_MISMATCH, WORKER_UPDATE_REQUIRED, EMPTY_CHECKPOINT_OLD_WORKER, JOB_ABANDONED,
     ABANDON_CONFIRMATION_REQUIRED, ABANDON_NOT_ALLOWED, REOPEN_NOT_ALLOWED,
-    RESUMABLE_JOB_LOCKED.split("{job}")[0],
+    RESUMABLE_JOB_LOCKED.split("{job}")[0], APPROVAL_EXPIRED_OBSERVE_ONLY, RENEWAL_KEEPS_PAUSED_SCOPE.split("{job}")[0],
 )
 
 

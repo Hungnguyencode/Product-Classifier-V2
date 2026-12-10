@@ -478,6 +478,12 @@ class ProductionBackend(KaggleBackend):
                 # stays refused, because accepting it would be a guess.
                 raise RemoteError(user_messages.EMPTY_CHECKPOINT_OLD_WORKER)
             job["resume_from"] = parent
+            expires = getattr(self.transport, "authorization_expires_at", None)
+            if job.get("modal_background") == 1 and type(expires) in (int, float):
+                # The next attempt is bounded by the approval of the connection verified now (same binding). Before
+                # RC.27 that always equalled the submit-time value; after an Owner/Manager renewal that kept the
+                # scope (Thiết lập AI with a paused job), it carries the renewed end instead of the one that passed.
+                job["modal_authorization_expires_at"] = expires
             if job.get("modal_background") == 1 and auto_resume is not None:
                 if type(auto_resume) is not bool:
                     raise ValueError("Invalid background execution mode")

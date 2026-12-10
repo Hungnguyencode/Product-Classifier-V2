@@ -1013,9 +1013,17 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
         close_client(client)
 
 
-def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sha256=None):
-    """Convert an explicit confirmation and a verified role into a bounded provider operation."""
+def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sha256=None, keep_deployment=False):
+    """Convert an explicit confirmation and a verified role into a bounded provider operation.
+
+    ``keep_deployment``: a paused job must still continue after this renewal. The deployed worker keeps the job's
+    binding (deployment ids and scope hash) and refuses any other, so the renewal keeps the scope itself: the same
+    approval reference and the same media hosts, with only the end moved 7 days on. A new audit record (``renews``
+    names the original) records who renewed. Anything that would change the scope, deploy, rebuild or bootstrap is
+    refused before any approval is written.
+    """
     from .modal_connection import connect
+    from .production import worker_compatibility_candidates
 
     sdk = _check_sdk_runtime()
     current = inspect_workspace(profile, credentials, sdk=sdk)
@@ -1028,6 +1036,12 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
         raise ConnectionError("INCOMPATIBLE_DEPLOYMENT")
     if action == "enable_scope" and not current["infrastructure_ready"]:
         raise ConnectionError("SETUP_REQUIRED")
+    if keep_deployment:
+        storage = current.get("storage") or {}
+        if (not compatible or not storage.get("all_ready") or current["model_cache"]["status"] != "ready"
+                or not cfg.written_approval.startswith("audit-") or not is_profile_approved_for_ai(profile)
+                or tuple(sorted(set(hosts))) != tuple(sorted(cfg.media_hosts))):
+            raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED", stage="update_guard")
 
     effective_hosts = tuple(sorted(set(hosts))) if hosts else (AUTO_POLICY_HOST,)
 
@@ -1047,14 +1061,19 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
 
         now = datetime.now(timezone.utc)
         audit_id = "audit-" + uuid.uuid4().hex
-        approved = replace(profile, expires_at=now + timedelta(days=GUIDED_SCOPE_DAYS),
-                           config=replace(cfg, provider_permitted=True, media_hosts=effective_hosts,
-                                          written_approval=audit_id, data_approval=audit_id))
-        audit = {"id": audit_id, "confirmed_at": now.isoformat(), "expires_at": approved.expires_at.isoformat(),
+        if keep_deployment:
+            approved = replace(profile, expires_at=now + timedelta(days=GUIDED_SCOPE_DAYS))
+        else:
+            approved = replace(profile, expires_at=now + timedelta(days=GUIDED_SCOPE_DAYS),
+                               config=replace(cfg, provider_permitted=True, media_hosts=effective_hosts,
+                                              written_approval=audit_id, data_approval=audit_id))
+        audit = {"id": audit_id, **({"renews": cfg.written_approval} if keep_deployment else {}),
+                 "confirmed_at": now.isoformat(), "expires_at": approved.expires_at.isoformat(),
                  "workspace": profile.workspace, "profile_id": profile.id, "app": cfg.modal_app,
                  "environment": cfg.modal_environment, "action": action, "media_hosts": list(effective_hosts),
                  "input_sha256": upload_sha256, "max_seconds": cfg.max_seconds,
-                 "confirmed_compute_authority": True, "confirmed_data_authority": bool(hosts), **identity}
+                 "confirmed_compute_authority": True,
+                 "confirmed_data_authority": bool(set(effective_hosts) - {AUTO_POLICY_HOST}), **identity}
         _atomic_write_text(directory / "modal-scope-audit" / f"{audit_id}.json", json.dumps(audit, indent=2))
 
         storage = current.get("storage") or {}
@@ -1104,9 +1123,11 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
                     environment_name=cfg.modal_environment,
                     client=client,
                 )
-                verify_scope_and_worker(probe, scope_sha(approved.config), worker_compatibility_sha256())
+                # A paused job runs on the worker it started on, which may be an earlier released one.
+                verify_scope_and_worker(probe, scope_sha(approved.config), worker_compatibility_candidates()
+                                        if keep_deployment else worker_compatibility_sha256())
             except ConnectionError as exc:
-                if exc.code == "WORKER_VERSION_MISMATCH":
+                if exc.code == "WORKER_VERSION_MISMATCH" and not keep_deployment:
                     deploy_workspace_infrastructure(approved, credentials, sdk=sdk, audited_setup=True)
                     deployed = True
                 else:
@@ -1117,7 +1138,8 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
             if cache["inspection"]["model_cache"]["status"] != "ready":
                 raise ConnectionError("PREFLIGHT_FAILED", stage="preflight")
 
-        expected_worker = worker_compatibility_sha256() if hasattr(sdk, "Function") else None
+        expected_worker = ((worker_compatibility_candidates() if keep_deployment else worker_compatibility_sha256())
+                           if hasattr(sdk, "Function") else None)
         transport = connect(approved, credentials, sdk=sdk, expected_worker_sha256=expected_worker)
         close_client(transport.client)
         saved = save_profile_entry(directory, profile_id=profile.id, workspace=profile.workspace,

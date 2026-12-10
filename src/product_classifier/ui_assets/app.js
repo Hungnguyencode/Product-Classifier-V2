@@ -65,7 +65,7 @@
     UNSUPPORTED_SDK_CONFIG: "Cấu hình Modal SDK cục bộ không đúng phiên bản hoặc endpoint chính thức.",
     CONNECTION_CHECK_FAILED: "Không thể xác minh kết nối hiện tại với máy chủ Modal.",
     INVALID_CONNECTION_REQUEST: "Yêu cầu thay đổi kết nối không hợp lệ.",
-    JOB_ACTIVE_OR_UNKNOWN: "Không thể đổi hoặc ngắt kết nối khi đang có phiên hoạt động hoặc chưa xác định (UNKNOWN).",
+    JOB_ACTIVE_OR_UNKNOWN: "Đang có phiên hoạt động hoặc chưa xác định (UNKNOWN). Theo dõi phiên đến khi đồng bộ xong rồi thử lại; không đổi, ngắt kết nối hay thiết lập lại trong lúc này.",
     DISCONNECTED: "Hiện chưa kết nối hồ sơ Modal nào.",
     CONNECTION_BUSY: "Đang có thao tác kết nối khác xử lý. Vui lòng đợi hoàn tất.",
     UNAVAILABLE: "Chế độ máy chủ hiện tại không hỗ trợ quản lý kết nối Modal động.",
@@ -88,7 +88,7 @@
     INVALID_SCOPE_SOURCES: "Nguồn ảnh trong tệp không hợp lệ.",
     MULTIPLE_AI_DEPLOYMENTS: "Workspace có nhiều ứng dụng AI. Chọn đích trong Nâng cao.",
     INCOMPATIBLE_DEPLOYMENT: "Đích đang có ứng dụng không tương thích. Kiểm tra trong Nâng cao.",
-    RESUMABLE_JOB_SCOPE_LOCKED: "Có phiên đang tạm dừng. Hãy Tiếp tục để hoàn tất, hoặc Bỏ phiên (kết quả đã lưu được giữ lại), rồi mới đổi tài khoản, thiết lập lại hoặc Cập nhật AI.",
+    RESUMABLE_JOB_SCOPE_LOCKED: "Có phiên đang tạm dừng. Gia hạn phê duyệt vẫn làm được và giữ nguyên nguồn ảnh, worker của phiên; muốn đổi nguồn ảnh, đổi tài khoản hoặc Cập nhật AI thì Tiếp tục hoặc Bỏ phiên trước (kết quả đã lưu được giữ lại).",
     SETUP_REQUIRED: "Workspace này chưa có hạ tầng AI. Nhấn Thiết lập AI để cài đặt tự động.",
     WORKER_VERSION_MISMATCH: "Worker AI trên Modal là phiên bản khác với ứng dụng này. Bấm Cập nhật AI khi không có phiên đang chạy hoặc tạm dừng. Lịch sử phiên vẫn xem được.",
     UPDATE_ACTIVITY_UNKNOWN: "Chưa xác minh được các lượt trên Modal. Đối soát trước khi cập nhật.",
@@ -533,6 +533,8 @@
           profile_id: data.profile_id || null,
           binding: data.binding || null,
           reconcile_only: Boolean(data.reconcile_only),
+          observe_only: Boolean(data.observe_only),
+          approval_expired: Boolean(data.approval_expired),
           can_start: data.can_start,
           setup_busy: Boolean(data.setup_busy),
           restoring: Boolean(data.restoring),
@@ -610,6 +612,8 @@
           profile_id: data.profile_id || null,
           binding: data.binding || null,
           reconcile_only: Boolean(data.reconcile_only),
+          observe_only: Boolean(data.observe_only),
+          approval_expired: Boolean(data.approval_expired),
           can_start: data.can_start,
           setup_busy: Boolean(data.setup_busy),
           error: data.error || null,
@@ -620,7 +624,12 @@
           const sel = $("modalProfileSelect");
           if (sel && data.profile_id) sel.value = data.profile_id;
           const ws = data.binding && data.binding.workspace ? ` (${data.binding.workspace})` : "";
-          showToast(`Đã kết nối và xác minh Modal${ws}.`, "");
+          if (data.observe_only) {
+            showToast(`Kết nối giới hạn${ws}: chỉ theo dõi và tải kết quả phiên đã gửi.`, "warn");
+            setTimeout(() => handleModalInspectProfile(data.profile_id, { keepError: true }), 0);
+          } else {
+            showToast(`Đã kết nối và xác minh Modal${ws}.`, "");
+          }
         } else if (action === "check") {
           showToast("Kiểm tra kết nối Modal thành công.", "");
         } else if (action === "disconnect") {
@@ -850,6 +859,7 @@
   }
 
   const AUTO_POLICY_HOST = "policy.auto-https.internal";
+  const OBSERVE_ONLY_VI = "Phê duyệt AI đã hết hạn. Kết nối giới hạn: chỉ theo dõi và tải kết quả của phiên đã gửi, không gửi hay tiếp tục phiên. Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày rồi Tiếp tục phiên.";
 
   // A guided (Thiết lập AI) profile runs a file only when every HTTPS media host in it was confirmed. The backend
   // enforces this on start; the UI uses the same rule to offer the confirmation before the user presses start.
@@ -945,19 +955,24 @@
       return;
     }
     const draft = state.importDraft.validated;
-    const hosts = draft?.media_sources?.hosts?.map(item => item.hostname) || [];
-    const expiredAt = (state.modalConnection.profiles || []).find((p) => p.profile_id === insp.profile_id)?.expires_at;
+    const record = (state.modalConnection.profiles || []).find((p) => p.profile_id === insp.profile_id);
+    // Paused jobs: the renewal keeps exactly their media hosts and worker so each can continue from its checkpoint.
+    const paused = record?.paused_jobs || [];
+    const pausedHosts = [...new Set(paused.flatMap((job) => job.media_hosts || []))].sort();
+    const hosts = paused.length ? [] : (draft?.media_sources?.hosts?.map(item => item.hostname) || []);
+    const expiredAt = record?.expires_at;
     const mc = state.modalConnection;
     const connectedHere = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id && !mc.reconcile_only;
     const scopeOnly = connectedHere && hosts.length > 0 && !insp.approval_expired;
     $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">${scopeOnly ? "Xác nhận nguồn ảnh" : "Thiết lập AI cho Modal"}</h2>
       <p>Workspace: <strong>${escapeHtml(insp.actual_workspace)}</strong></p>
       ${connectedHere ? "<p>Ứng dụng tạm ngắt kết nối trong lúc xác nhận rồi tự kết nối lại. Lịch sử phiên và kết quả giữ nguyên. Phê duyệt được tính lại 7 ngày từ lúc xác nhận.</p>" : ""}
-      ${insp.approval_expired ? `<p><strong>Gia hạn phê duyệt.</strong> Phê duyệt trước đã hết hạn${expiredAt ? ` lúc ${escapeHtml(formatTimestampVi(expiredAt))}` : ""}. Xác nhận lại để dùng AI thêm 7 ngày. Không cần nhập tệp: nếu tệp chạy sau có nguồn ảnh mới, ứng dụng hỏi xác nhận ngay lúc bạn nhấn chạy. Nếu worker trên Modal là phiên bản cũ, bước này cũng cập nhật worker (không tải lại model).</p>` : ""}
+      ${insp.approval_expired ? `<p><strong>Gia hạn phê duyệt.</strong> Phê duyệt trước đã hết hạn${expiredAt ? ` lúc ${escapeHtml(formatTimestampVi(expiredAt))}` : ""}. Xác nhận lại để dùng AI thêm 7 ngày.${paused.length ? "" : " Không cần nhập tệp: nếu tệp chạy sau có nguồn ảnh mới, ứng dụng hỏi xác nhận ngay lúc bạn nhấn chạy. Nếu worker trên Modal là phiên bản cũ, bước này cũng cập nhật worker (không tải lại model)."}</p>` : ""}
+      ${paused.length ? `<p><strong>${paused.length} phiên đang tạm dừng</strong> (${paused.map((job) => escapeHtml(job.job_id)).join(", ")}). Gia hạn giữ nguyên nguồn ảnh và worker của phiên để bạn bấm <strong>Tiếp tục</strong> từ checkpoint, không tạo phiên mới.${draft ? " Tệp đang nhập không dùng ở bước này." : ""}</p><details open><summary>Nguồn ảnh giữ nguyên (${pausedHosts.length})</summary><ul class="onboarding-notes-list">${pausedHosts.map(host => `<li>${host === AUTO_POLICY_HOST ? "Chính sách tự động (HTTPS đã thẩm định)" : escapeHtml(host)}</li>`).join("")}</ul></details>` : ""}
       <p>Ứng dụng chỉ triển khai và tải 4 model khi cần. Có thể phát sinh phí Modal.</p>
-      ${hosts.length ? `<details open><summary>${hosts.length} nguồn HTTPS từ tệp đã chọn sẽ thay phạm vi hiện tại</summary><ul class="onboarding-notes-list">${hosts.map(host => `<li>${escapeHtml(host)}</li>`).join("")}</ul></details>` : insp.approval_expired ? "" : "<p>Thiết lập hạ tầng trước. Nguồn ảnh cần được xác nhận sau khi nhập tệp.</p>"}
-      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận chi phí và ${hosts.length ? "các nguồn dữ liệu trên" : insp.approval_expired ? "việc gia hạn dùng AI" : "việc thiết lập hạ tầng"}.</label>`;
-    state.modalOnboarding.confirmation = { action: "setup_ai", insp, draft, hosts };
+      ${hosts.length ? `<details open><summary>${hosts.length} nguồn HTTPS từ tệp đã chọn sẽ thay phạm vi hiện tại</summary><ul class="onboarding-notes-list">${hosts.map(host => `<li>${escapeHtml(host)}</li>`).join("")}</ul></details>` : insp.approval_expired || paused.length ? "" : "<p>Thiết lập hạ tầng trước. Nguồn ảnh cần được xác nhận sau khi nhập tệp.</p>"}
+      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận chi phí và ${hosts.length || paused.length ? "các nguồn dữ liệu trên" : insp.approval_expired ? "việc gia hạn dùng AI" : "việc thiết lập hạ tầng"}.</label>`;
+    state.modalOnboarding.confirmation = { action: "setup_ai", insp, draft, hosts, useDraft: !paused.length };
     $("modalScopeDialog").showModal();
   }
 
@@ -979,7 +994,8 @@
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
           profile_id: insp.profile_id, action, confirm_workspace: insp.actual_workspace,
           app: insp.deployment.app, environment: insp.environment.target,
-          upload_job_id: draft?.job_id || null, hosts, acknowledge_cost_and_permissions: true
+          upload_job_id: confirmation.useDraft === false ? null : (draft?.job_id || null), hosts,
+          acknowledge_cost_and_permissions: true
         })
       });
       const data = await resp.json();
@@ -1133,12 +1149,13 @@
         const updating = mc.setup_busy || state.modalOnboarding.setupSubmitting ||
           ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
         if (headerBadge) {
-          headerBadge.textContent = updating ? "Modal · Đang cập nhật" : "Modal · Đã kết nối";
+          headerBadge.textContent = updating ? "Modal · Đang cập nhật" : mc.observe_only ? "Modal · Chỉ theo dõi" : "Modal · Đã kết nối";
           headerBadge.className = "badge badge-warn";
         }
         if (noticeBanner) noticeBanner.className = "banner banner-warn";
         if (noticeText) noticeText.textContent = updating
           ? "Đang kiểm tra hoặc cập nhật worker Modal."
+          : mc.observe_only ? OBSERVE_ONLY_VI
           : "Kết nối Modal vẫn còn. Xem Cài đặt & Kết nối trước khi gửi phiên mới.";
         if (noticeBtn) noticeBtn.classList.remove("hidden");
         if (sideDot) sideDot.className = "status-dot";
@@ -2645,7 +2662,7 @@ Gõ đúng mã phiên để xác nhận:`, "");
       const viewedInsp = selectedInspection();
       reasonEl.textContent = !selectingOtherAccount
         ? (canStartAI() ? "Đã sẵn sàng phân loại bằng AI thật. Nhấn Mở Phân loại mới để nhập tệp CSV hoặc Excel."
-          : "Đã kết nối Modal. Chưa thể gửi phiên mới.")
+          : mc.observe_only ? OBSERVE_ONLY_VI : "Đã kết nối Modal. Chưa thể gửi phiên mới.")
         : (viewedInsp && viewedInsp.workspace_matches !== false && viewedInsp.infrastructure_ready === false
           ? `Đang xem ${preferredId} (${viewed ? viewed.expected_workspace : ""}). Tài khoản này chưa có hạ tầng AI nên chưa chuyển được; ứng dụng vẫn đang kết nối với ${mc.profile_id}. Nhấn Thiết lập AI để cài đặt cho tài khoản đang xem.`
           : `Đang xem ${preferredId}. Ứng dụng vẫn đang kết nối với ${mc.profile_id}; nhấn Chuyển sang tài khoản này để đổi kết nối.`);
