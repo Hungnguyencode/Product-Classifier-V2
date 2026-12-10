@@ -18,13 +18,20 @@ from .precision import load_qwen
 from .staged import blocks_reader, start_deferred
 
 QWEN_PATTERNS = ["*.json", "*.jinja", "*.txt", "*.safetensors"]
+# Set once the staged setup imported torch/transformers: other threads (the opt-in prewarm) import transformers only
+# after it, so two threads never race on its lazy imports.
+RUNTIME_IMPORTED = threading.Event()
 CLIP_PATTERNS = ["*.json", "*.txt", "pytorch_model.bin", "model.safetensors"]
 
 
-def _timer(timings):
+def _timer(timings, origin=None):
+    """Accumulate stage durations; with ``origin``, also record when each stage first started (``<name>_at``,
+    seconds since ``origin``), so the critical path of the setup can be read from the log."""
     @contextmanager
     def stage(name):
         tick = time.perf_counter()
+        if origin is not None:
+            timings.setdefault(f"{name}_at", tick - origin)
         try:
             yield
         finally:
@@ -95,8 +102,8 @@ def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4",
     from ..production_worker import YUNET_REV, _verify_hf_snapshot, prepare_runtime
 
     timings = timings if timings is not None else {}
-    stage = _timer(timings)
     began = time.perf_counter()
+    stage = _timer(timings, began)
     hub = constants.HF_HUB_CACHE
     offline = (_cached(hub, MODEL_ID, QWEN_REV) and _cached(hub, CLIP_ID, CLIP_REV)
                and _cached(hub, "opencv/opencv_zoo", YUNET_REV))
@@ -153,13 +160,15 @@ def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4",
 
 def _staged_runtime(config, timings, precision, check, clip_verified, before_ready, on_ready, began):
     """Helpers now, Qwen later (see ``fast_load``). None for a two-GPU runtime, which keeps the joint load."""
-    import torch
-    from transformers import (  # noqa: F401  Import once here so two threads never race on lazy imports.
-        AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig, CLIPModel, CLIPProcessor,
-    )
+    stage = _timer(timings, began)
+    with stage("runtime_imports"):  # Imports and CUDA initialization: measured, they precede the Qwen load.
+        import torch
+        from transformers import (  # noqa: F401  Import once here so two threads never race on lazy imports.
+            AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig, CLIPModel, CLIPProcessor,
+        )
 
-    stage = _timer(timings)
-    devices = select_devices(config, torch.cuda.device_count() if torch.cuda.is_available() else 0)
+        devices = select_devices(config, torch.cuda.device_count() if torch.cuda.is_available() else 0)
+    RUNTIME_IMPORTED.set()
     if len(devices) != 1:
         return None
     for helper in (config.rapidocr_device, config.yunet_device, config.clip_device):

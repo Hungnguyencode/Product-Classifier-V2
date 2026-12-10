@@ -416,16 +416,29 @@ class Run:
                 restorer = ThreadPoolExecutor(1, thread_name_prefix="triton-restore")
                 restoring = restorer.submit(_restore_triton, self.triton) if self.triton is not None else None
                 restorer.shutdown(wait=False)
+                hooks = (restoring.result,) if restoring is not None else ()
+                from .fast_v2 import prewarm
+
+                if self.triton is not None and prewarm.enabled():
+                    # RC.28 research: build the fla launchers on a tiny random decoder while Qwen loads.
+                    from .fast_v2.batching import _compiled_files
+                    from .fast_v2.setup import RUNTIME_IMPORTED
+
+                    warming = prewarm.start(restoring, config.runtime if hasattr(config, "runtime") else config,
+                                            FastConfig.from_env().precision, origin=started,
+                                            counter=_compiled_files, imported=RUNTIME_IMPORTED)
+                    hooks += (warming.join,)
 
                 def ready(values):  # Runs once Qwen is loaded, verified and the cache restored.
                     print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in values.items()}), flush=True)
                     print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
                     Run.record_initialization(self, before + time.perf_counter() - started)
 
+                timings["setup_offset"] = time.perf_counter() - started  # Aligns setup and prewarm times.
                 deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
                                          timings=timings, precision=FastConfig.from_env().precision,
                                          readers=readers, staged=True, on_ready=ready,
-                                         before_ready=(restoring.result,) if restoring is not None else ())
+                                         before_ready=hooks)
                 print("PC_FAST_STAGED", json.dumps({"helpers_ready": round(timings.get("helpers_ready", 0), 2),
                                                     "verify_readers": readers}), flush=True)
         else:
