@@ -130,7 +130,7 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    assert worker_compatibility_sha256() == "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b"
+    assert worker_compatibility_sha256() == "83173f316abee5b642db92c632e28200c0e1894cd5851bc9bcec62878c0e975e"
     v8 ="a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
     rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"  # Deployed before the fast engine.
     previous_bundle = "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
@@ -167,14 +167,18 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     # v19 (deployment 19, the measured release baseline of section 20) shares the current job bundle: jobs prepared or
     # paused on v19 keep resuming on v19 and on a worker updated from this release (only deploy_config.py changed).
     v19 = "72e3b2e8f1f5eed4a98f82400e9eabf1165e0605ec0af8909037f252c0c6dd9a"
-    assert v19 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[v19] == worker_bundle_sha256()
+    rc26 = "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b"  # Deployment v20.
+    rc26_bundle = "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118"  # Same bundle as v19.
+    assert v19 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[v19] == rc26_bundle
+    # RC.27 changes the policy: the deployed RC.26 worker stays identifiable but cannot take RC.27 jobs.
+    assert rc26 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[rc26] == rc26_bundle != worker_bundle_sha256()
 
 
 def test_job_bundle_fingerprint_requires_updated_worker_for_new_jobs():
     """A streaming transport changes both hashes. Older workers remain identifiable for history."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    assert worker_bundle_sha256() == "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118"
+    assert worker_bundle_sha256() == "9fb4b4d18add790dab21ca1abeb20fbb7ffcae2a21fc5b0fb085b08cd4509bc8"
     v7 = "6f19bf4020fe2b4864b16c588390b163d055d547bd769714f66dc76332429d6c"
     assert LEGACY_WORKER_BUNDLE_SHA256[v7] == "e7a4a04c8784d22a7222c43f8b3d74ce488d1e2999d9e972dfae5dcad045b80f"
     assert set(LEGACY_WORKER_BUNDLE_SHA256) == set(LEGACY_WORKER_SHA256)

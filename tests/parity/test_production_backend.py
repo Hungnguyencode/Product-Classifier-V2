@@ -227,7 +227,8 @@ def test_artifact_rejects_tampered_bytes_and_prior_commits(tmp_path, monkeypatch
         summary = json.loads(archive.read("summary.json"))
     path = tmp_path / "altered.sqlite3"
     path.write_bytes(original)
-    rows[0]["confidence"] = 0.6
+    assert rows[0]["confidence"] != 0.123
+    rows[0]["confidence"] = 0.123  # Any rewrite of a committed row.
     with sqlite3.connect(path) as db:
         db.execute("UPDATE results SET payload=? WHERE row_index=0", (json.dumps(rows[0]),))
     publish(cli.out, cli.payloads[1]["job"], checkpoint=path.read_bytes(), records=rows, outcome="COMPLETED",

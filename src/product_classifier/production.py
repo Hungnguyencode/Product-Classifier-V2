@@ -132,6 +132,8 @@ LEGACY_WORKER_SHA256 = (
     # release baseline of section 20 (R21 47.8 s, 816 rows 9m12s). Section 20 changed only Desktop-side profile data
     # out of the fingerprinted deploy_config.py: every module the worker executes is byte-identical to v19.
     "72e3b2e8f1f5eed4a98f82400e9eabf1165e0605ec0af8909037f252c0c6dd9a",
+    # RC.26 ("v20", policy v2-po-direction-1). Its jobs cannot continue on the RC.27 worker: finish them first.
+    "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b",
 )
 
 
@@ -168,6 +170,8 @@ LEGACY_WORKER_BUNDLE_SHA256 = {
     "c88b4c152c93d1f6f0fc5b70f1978b767d33fef3c760a9912876ede28c3322c4":
         "4b96da487a9a5a1cc4d82520c4ae5bac544fdd71eed809b874ab3920cd198aa3",
     "72e3b2e8f1f5eed4a98f82400e9eabf1165e0605ec0af8909037f252c0c6dd9a":
+        "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118",
+    "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b":
         "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118",
 }
 

@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Python,
     [Parameter(Mandatory)][string]$MakeNsis,
-    [string]$Version = '0.4.0-rc.26',
+    [string]$Version = '0.4.0-rc.27',
     # RC.25: also open the frozen Desktop window once on synthetic Demo data (needs an interactive desktop).
     [switch]$DesktopSmoke
 )

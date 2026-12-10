@@ -70,7 +70,8 @@ def test_evidence_does_not_replace_valid_model_label(label, evidence):
     worker = model(lambda *args, **kwargs: verdict(label, evidence=(evidence,)))
     result, _ = classifier.classify(0, row(), fetch(art()), worker)
     assert result["classification"] == label
-    assert result["needs_review"] is (evidence == "ambiguous")
+    # RC.27 triage: PER resting only on a name or subject is also sent to review (test_review_triage.py).
+    assert result["needs_review"] is (evidence in ("ambiguous", "personal_text", "personal_subject"))
     assert result["reason"] == evidence
 
 
