@@ -1,10 +1,13 @@
-"""RC.26 vs RC.27 policy A/B on one L4, with a hard budget, a runtime limit and resume. NOT run automatically.
+"""RC.26 vs RC.27 policy A/B on one L4 container with a hard cost ceiling. Starts a paid Modal GPU: needs approval.
 
-Each arm is one single-use remote call on the same frozen snapshot. Its worst-case cost is reserved in
-``spend.json`` BEFORE the call, so a crash or Ctrl-C can never make the next run exceed the budget. A finished
-arm is saved and skipped on the next run. Needs approval: this starts a paid Modal GPU.
+One single-use container runs ``rc26 -> rc27 -> rc26b`` on the same frozen snapshot, weights, batch and precision,
+after a full-batch warm-up with both prompts. The two RC.26 arms bracket RC.27 so order effects and noise show.
 
-    python -m verification.perf.rc27_bench SNAPSHOT.json WORK_DIR --usd-per-hour 1.20 --timeout-minutes 12 --yes
+Cost ceiling: the container can live at most ``startup + timeout`` seconds (enforced by Modal and again by this
+client, which cancels and terminates), at a price bounded by the CPU/memory hard limits of the function. That
+worst case plus a fixed overhead is written to ``spend.json`` BEFORE the call and must fit in the budget.
+
+    python -m verification.perf.rc27_bench SNAPSHOT.json WORK_DIR [--yes]
 """
 
 import argparse
@@ -14,15 +17,23 @@ import json
 import os
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 
-from verification.perf.metrics import load_truth, score
+from verification.perf.metrics import score
 
 MAX_BUDGET_USD = 0.50
+# `modal billing rates`, 2026-12-10, USD per hour. Re-check before another run.
+GPU_L4, CPU_CORE, GIB = 0.74, 0.0473, 0.008
+CPU_LIMIT, MEMORY_LIMIT_GIB = 4, 12  # Must equal modal_bench_app.CPU_CORES / MEMORY_MIB.
+MAX_USD_PER_HOUR = GPU_L4 + CPU_LIMIT * CPU_CORE + MEMORY_LIMIT_GIB * GIB
+OVERHEAD_USD = 0.06  # Image layer builds on the CPU builder and result egress.
+STARTUP_SECONDS, TIMEOUT_MINUTES, WARMUP_ROWS = 240, 18, 24
 RC26_REF = "v0.4.0-rc.26"
 POLICIES = {"rc26": "775a6ae0eaa48b97b9db948eadc6e30d745e587637b413fbd1716e53690a506e",
             "rc27": "5c304bc3f1b97572aff76aaf31d5ee4799cee6e08570a7470d0ed9e2582af0d8"}
 ARM = {"kind": "fast", "batch_size": 12, "classify_threads": 24, "precision": "bf16"}  # Release profile l4-v19.
+ORDER = (("rc26", "rc26"), ("rc27", "rc27"), ("rc26b", "rc26"))  # (arm name, policy)
 
 
 def prompt_at(name):
@@ -43,119 +54,197 @@ def _write(path, data):
     os.replace(temporary, path)
 
 
-def run_arms(arms, work, call_arm, *, usd_per_hour, timeout_minutes, budget_usd, clock=time.monotonic):
-    """Run the arms not saved yet, stopping before any whose worst case would pass the budget."""
-    if not (0 < budget_usd <= MAX_BUDGET_USD):
+def worst_case_usd(startup_seconds, timeout_minutes, usd_per_hour=MAX_USD_PER_HOUR):
+    return (startup_seconds + timeout_minutes * 60) / 3600 * usd_per_hour + OVERHEAD_USD
+
+
+def guarded_run(work, call, *, budget_usd, startup_seconds=STARTUP_SECONDS, timeout_minutes=TIMEOUT_MINUTES,
+                clock=time.monotonic):
+    """``call(seconds, save)`` runs the remote job, giving up after ``seconds``; ``save(item)`` keeps a finished arm.
+
+    Refuses to start unless the worst case fits in what is left of the budget."""
+    if not 0 < budget_usd <= MAX_BUDGET_USD:
         raise ValueError(f"Budget must be in (0, {MAX_BUDGET_USD}] USD")
-    if usd_per_hour <= 0 or timeout_minutes < 1:
-        raise ValueError("Rate and timeout must be positive")
+    if startup_seconds < 1 or timeout_minutes < 1:
+        raise ValueError("Startup and timeout must be positive")
     work.mkdir(parents=True, exist_ok=True)
     ledger_path = work / "spend.json"
     ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else []
-    worst = (timeout_minutes * 60 + 30) / 3600 * usd_per_hour  # Client cancels at timeout + 30 s.
-    reports = {}
-    for arm in arms:
-        saved = work / f"arm-{arm['name']}.json"
-        if saved.exists():
-            reports[arm["name"]] = json.loads(saved.read_text(encoding="utf-8"))
-            continue
-        spent = sum(entry["usd"] for entry in ledger)
-        if spent + worst > budget_usd:
-            print(f"STOP: ${spent:.2f} used, next arm worst case ${worst:.2f} exceeds ${budget_usd:.2f}")
-            break
-        entry = {"arm": arm["name"], "usd": worst, "state": "reserved"}
-        ledger.append(entry)
+    spent = sum(entry["usd"] for entry in ledger)
+    worst = worst_case_usd(startup_seconds, timeout_minutes)
+    if spent + worst > budget_usd:
+        raise SystemExit(f"STOP: ${spent:.2f} already charged; worst case ${worst:.2f} exceeds ${budget_usd:.2f}")
+    entry = {"usd": worst, "state": "reserved", "started_unix": time.time()}
+    ledger.append(entry)
+    _write(ledger_path, ledger)
+    began, result = clock(), None
+    try:
+        result = call(startup_seconds + timeout_minutes * 60,
+                      lambda item: _write(work / f"arm-{item['name']}.json", item))
+    finally:
+        used = (clock() - began) / 3600 * MAX_USD_PER_HOUR + OVERHEAD_USD  # Upper bound: upload and build included.
+        entry.update(usd=min(worst, used), seconds=clock() - began, state="done" if result is not None else "failed")
         _write(ledger_path, ledger)
-        began = clock()
-        result = None
-        try:
-            result = call_arm(arm, timeout_minutes * 60 + 30)
-        finally:
-            entry.update(usd=min(worst, (clock() - began) / 3600 * usd_per_hour),
-                         state="done" if result is not None else "failed")
-            _write(ledger_path, ledger)
-        if result is None:
-            print(f"STOP: arm {arm['name']} did not finish; it was cancelled")
-            break
-        _write(saved, result)
-        reports[arm["name"]] = result
-    return reports, sum(entry["usd"] for entry in ledger)
+    if result is not None:
+        _write(work / "result.json", result)
+    return result
+
+
+def load_arms(work):
+    return {name: json.loads((work / f"arm-{name}.json").read_text(encoding="utf-8"))
+            for name, _ in ORDER if (work / f"arm-{name}.json").exists()}
+
+
+def _quality(rows, truth):
+    ids = {index: (label, "test") for index, label in truth.items()}
+    scored = score(rows, ids, "test")
+    by = {row["row_index"]: row for row in rows}
+    flagged = Counter()
+    for index, label in truth.items():
+        row = by[index]
+        if row["status"] == "completed":
+            flagged[(bool(row["needs_review"]), row["classification"] == label)] += 1
+    wrong = flagged[(True, False)] + flagged[(False, False)]
+    return {"labelled": len(truth), "coverage": scored["coverage"], "confusion_actual->predicted": scored["confusion"],
+            "uncovered": scored["uncovered"], "PER": scored["per"]["PER"], "FIX": scored["per"]["FIX"],
+            "macro_f1": scored["macro_f1"], "accuracy": scored["accuracy"],
+            "review": {"flagged": flagged[(True, False)] + flagged[(True, True)], "errors": wrong,
+                       "errors_flagged": flagged[(True, False)], "correct_flagged": flagged[(True, True)]}}
+
+
+def _compare(old, new, truth):
+    """Paired view of two arms. A regression is a row the old arm had right and the new one has not."""
+    old_by, new_by = ({row["row_index"]: row for row in rows} for rows in (old, new))
+    changed = Counter(f"{old_by[i]['classification']}->{new_by[i]['classification']}" for i in old_by
+                      if old_by[i]["classification"] != new_by[i]["classification"])
+    pairs = Counter((old_by[i]["classification"] == label, new_by[i]["classification"] == label, label)
+                    for i, label in truth.items())
+    return {"changed_labels": sum(changed.values()), "transitions": dict(changed),
+            "regressions": {label: pairs[(True, False, label)] for label in ("PER", "FIX")},
+            "fixed": {label: pairs[(False, True, label)] for label in ("PER", "FIX")}}
+
+
+def summarize(items, truth=None, strata=None):
+    """Aggregates only: no row text leaves this function. ``truth``: sample position -> human PER/FIX label."""
+    summary, rows = {"arms": {}}, {}
+    for name, item in items.items():
+        report = item["report"]
+        rows[name] = report["rows"]
+        labels = [row["classification"] for row in report["rows"]]
+        tokens, batching = report.get("tokens") or {}, (report.get("perf") or {}).get("batching") or [{}]
+        timeline = [batch for worker in batching for batch in worker.get("timeline", [])]
+        samples = max(tokens.get("samples", 0), 1)
+        arm = {
+            "rows": len(labels), "PER": labels.count("PER"), "FIX": labels.count("FIX"), "FAILED": labels.count(None),
+            "needs_review": sum(row["needs_review"] for row in report["rows"]),
+            "prompt_sha256": report.get("prompt_sha256"), "seconds": report["seconds"],
+            "rows_per_hour": report.get("rows_per_hour"), "seconds_per_20_rows": report["seconds"] * 20 / len(labels),
+            "gpu": report.get("gpu"), "stage_seconds": report.get("stage_seconds"),
+            "qwen_calls": tokens.get("samples"), "input_tokens": tokens.get("prompt_tokens"),
+            "input_tokens_per_call": tokens.get("prompt_tokens", 0) / samples,
+            "output_tokens": tokens.get("generated_tokens"),
+            "output_tokens_per_call": tokens.get("generated_tokens", 0) / samples,
+            "padded_input_tokens": tokens.get("padded_prompt_tokens"), "batches": len(timeline),
+            "gpu_busy_seconds": (report.get("perf") or {}).get("qwen_gpu_busy_seconds"),
+            "batch_latency_median": sorted(b["seconds"] for b in timeline)[len(timeline) // 2] if timeline else None,
+        }
+        if truth:
+            arm["human"] = _quality(report["rows"], truth)
+            if strata:
+                arm["human_by_stratum"] = {
+                    stratum: f"{sum(report['rows'][i]['classification'] == truth[i] for i in ids)}/{len(ids)}"
+                    for stratum in sorted(set(strata.values()))
+                    if (ids := [i for i in truth if strata[i] == stratum])}
+        summary["arms"][name] = arm
+    if "rc26" in rows and "rc27" in rows:
+        summary["rc26_to_rc27"] = _compare(rows["rc26"], rows["rc27"], truth or {})
+    if "rc26" in rows and "rc26b" in rows:
+        summary["rc26_repeat"] = _compare(rows["rc26"], rows["rc26b"], truth or {})
+    return summary
+
+
+def read_truth(folder):
+    """Human labels and strata written beside the snapshot by rc27_sample (empty when absent)."""
+    import csv
+
+    truth_path, strata_path = folder / "truth.csv", folder / "strata.json"
+    truth = {}
+    if truth_path.exists():
+        with truth_path.open(newline="", encoding="utf-8") as stream:
+            truth = {int(line["row_index"]): line["label"] for line in csv.DictReader(stream)}
+    strata = ({int(k): v for k, v in json.loads(strata_path.read_text(encoding="utf-8")).items()}
+              if strata_path.exists() else None)
+    return truth, strata
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("snapshot", type=Path)
     cli.add_argument("work", type=Path)
-    cli.add_argument("--usd-per-hour", type=float, required=True, help="L4 + CPU + memory rate you are billed")
     cli.add_argument("--budget-usd", type=float, default=MAX_BUDGET_USD)
-    cli.add_argument("--timeout-minutes", type=int, default=12)
     cli.add_argument("--yes", action="store_true", help="confirm that spending on a Modal GPU is approved")
     args = cli.parse_args(argv)
     for name in ("PC_MODAL_APP", "PC_MODAL_ENVIRONMENT"):
         if not os.environ.get(name):
             raise SystemExit(f"Set {name} to the app/environment that already holds the weights Volume")
-    arms = [dict(ARM, name=name, system_prompt=prompt_at(name)) for name in ("rc26", "rc27")]
+    prompts = {policy: prompt_at(policy) for policy in POLICIES}
+    arms = [dict(ARM, name=name, system_prompt=prompts[policy]) for name, policy in ORDER]
     if not args.yes:
-        worst = len(arms) * (args.timeout_minutes * 60 + 30) / 3600 * args.usd_per_hour
-        raise SystemExit(f"Dry run: {len(arms)} arms, worst case ${worst:.2f} (cap ${args.budget_usd:.2f}). "
+        raise SystemExit(f"Dry run: {len(arms)} arms in one container, worst case "
+                         f"${worst_case_usd(STARTUP_SECONDS, TIMEOUT_MINUTES):.2f} (cap ${args.budget_usd:.2f}). "
                          "Add --yes only after approval.")
 
     from product_classifier.deploy_profiles import apply_profile, resolve_profile
 
     apply_profile(os.environ, resolve_profile(os.environ, requested="l4-v19"))
-    os.environ.update(PC_BENCH_GPU="L4", PC_BENCH_TIMEOUT_MIN=str(args.timeout_minutes))
+    os.environ.update(PC_BENCH_GPU="L4", PC_BENCH_TIMEOUT_MIN=str(TIMEOUT_MINUTES),
+                      PC_BENCH_STARTUP_S=str(STARTUP_SECONDS))
     import importlib
 
+    import modal
+
     app = importlib.import_module("verification.perf.modal_bench_app")
+    if (app.CPU_CORES[1], app.MEMORY_MIB[1]) != (CPU_LIMIT, MEMORY_LIMIT_GIB * 1024):
+        raise SystemExit("Resource limits differ from the ones the cost ceiling assumes")
     payload = args.snapshot.read_bytes()
     digest = hashlib.sha256(payload).hexdigest()
+    plan = {"setup": "parallel", "precision": "bf16", "warmup_rows": WARMUP_ROWS, "arms": arms}
 
-    def call_arm(arm, seconds):
-        with app.app.run():  # Leaving the context stops the ephemeral app and its container.
-            call = app.bench.spawn(payload, {"setup": "parallel", "precision": "bf16", "arms": [arm]})
+    def call(seconds, save):
+        # Leaving app.run() stops the ephemeral app; nothing is deployed.
+        with modal.enable_output(), modal.Queue.ephemeral() as queue, app.app.run():
+            handle = app.bench.spawn(payload, plan, queue)
+            print("SPAWNED", handle.object_id, flush=True)
             result, deadline = None, time.monotonic() + seconds
+
+            def drain():
+                for text in queue.get_many(10, block=False) or []:
+                    item = json.loads(text)
+                    if item["input_sha256"] != digest:
+                        raise RuntimeError("Remote ran a different snapshot")
+                    save(item)
+                    print("ARM DONE", item["name"], round(item["report"]["seconds"], 1), "s", flush=True)
+
             try:
                 while result is None and time.monotonic() < deadline:
                     try:
-                        result = json.loads(call.get(timeout=10))
+                        result = json.loads(handle.get(timeout=10))
                     except TimeoutError:
-                        continue
+                        pass
+                    drain()
             finally:
                 if result is None:
-                    call.cancel(terminate_containers=True)
-        if result is not None and result["input_sha256"] != digest:
-            raise RuntimeError("Remote ran a different snapshot")
+                    drain()
+                    handle.cancel(terminate_containers=True)  # Stop paying for a run nobody is waiting for.
+                    print("CANCELLED", flush=True)
         return result
 
-    reports, spent = run_arms(arms, args.work, call_arm, usd_per_hour=args.usd_per_hour,
-                              timeout_minutes=args.timeout_minutes, budget_usd=args.budget_usd)
-    truth_path = args.snapshot.with_name("truth.csv")  # Written beside the snapshot by rc27_sample (human labels).
-    print(json.dumps(summarize(reports, spent, load_truth(truth_path) if truth_path.exists() else None), indent=1))
-    return 0 if len(reports) == len(arms) else 1
-
-
-def summarize(reports, spent, truth=None):
-    """Aggregates only: no row text leaves this function."""
-    summary = {"estimated_spend_usd": round(spent, 4), "arms": {}}
-    rows = {}
-    for name, result in reports.items():
-        report = result["arms"][name]
-        rows[name] = {row["row_index"]: row for row in report["rows"]}
-        labels = [row["classification"] for row in report["rows"]]
-        summary["arms"][name] = {
-            "rows": len(labels), "PER": labels.count("PER"), "FIX": labels.count("FIX"), "FAILED": labels.count(None),
-            "needs_review": sum(row["needs_review"] for row in report["rows"]),
-            "seconds": report["seconds"], "seconds_per_20_rows": report["seconds"] * 20 / len(labels),
-            "setup_seconds": result["timings"].get("setup_total"), "gpu": report["gpu"],
-            "media_seconds": report["stage_seconds"].get("media_seconds"), "tokens": report.get("tokens"),
-        }
-        if truth:  # Human labels only; the split is the leakage-safe one of qa_audit.
-            summary["arms"][name]["human"] = {split: score(report["rows"], truth, split)
-                                              for split in ("calibration", "test")}
-    if len(rows) == 2:
-        old, new = rows["rc26"], rows["rc27"]
-        summary["changed_labels"] = sum(old[i]["classification"] != new[i]["classification"] for i in old)
-    return summary
+    result = guarded_run(args.work, call, budget_usd=args.budget_usd)
+    truth, strata = read_truth(args.snapshot.parent)
+    summary = summarize(load_arms(args.work), truth, strata)
+    _write(args.work / "summary.json", summary)
+    print(json.dumps(summary, indent=1))
+    return 0 if result is not None else 1
 
 
 if __name__ == "__main__":

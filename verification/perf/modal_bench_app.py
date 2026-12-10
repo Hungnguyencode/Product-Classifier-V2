@@ -21,6 +21,9 @@ from product_classifier import modal_app_entry as entry
 
 TIMEOUT_MIN = int(os.environ.get("PC_BENCH_TIMEOUT_MIN", "20"))
 GPU = os.environ.get("PC_BENCH_GPU", "T4")
+STARTUP_S = int(os.environ.get("PC_BENCH_STARTUP_S", "600"))  # Billed too: part of the worst-case cost.
+# (request, hard limit). Without a limit Modal bills CPU/RAM bursts and the worst-case price is unbounded.
+CPU_CORES, MEMORY_MIB = (2.0, 4.0), (8192, 12288)
 CACHE = Path("/c05-models")
 _HERE = Path(__file__).resolve().parent
 image = (entry.image
@@ -53,17 +56,19 @@ def _require_cached_weights():
         raise RuntimeError("Weights are not in the Volume (no download is attempted): " + ", ".join(missing))
 
 
-@app.function(image=image, gpu=GPU, cpu=2.0, memory=8192, timeout=TIMEOUT_MIN * 60, startup_timeout=600,
+@app.function(image=image, gpu=GPU, cpu=CPU_CORES, memory=MEMORY_MIB, timeout=TIMEOUT_MIN * 60, startup_timeout=STARTUP_S,
               retries=0, max_containers=1, min_containers=0, scaledown_window=2, single_use_containers=True,
               volumes={CACHE.as_posix(): entry.cache})
-def bench(payload: bytes, plan: dict) -> str:
+def bench(payload: bytes, plan: dict, progress=None) -> str:
     """plan = {"setup": "sequential"|"parallel", "arms": [{"name", "kind": v2|fast, "batch_size", "batch_wait_ms",
-    "max_new_tokens", "clip_gpu", "router": "off"|"shadow", "cache_from": name}]}"""
+    "max_new_tokens", "clip_gpu", "router": "off"|"shadow", "cache_from": name, "system_prompt"}],
+    "warmup_rows"}. ``progress`` (a Queue) receives each finished arm, so a cancelled run keeps them."""
     import resource
     import torch
     from product_classifier.fast_v2.batching import TOKEN_STATS, reset_token_stats
     from product_classifier.fast_v2.router import RouterConfig
     from product_classifier.runtime_v2 import MODEL_REVISIONS, Runtime, RuntimeConfig, load_helpers, load_runtime
+    from product_classifier.fast_v2.precision import linear_attention_backend
     from verification.perf.arms import run_arm
 
     began = time.perf_counter()
@@ -119,6 +124,34 @@ def bench(payload: bytes, plan: dict) -> str:
     factory = lambda _config: runtime
     gpu_helpers = None
     run_arm("v2", rows[:1], fetch, factory, work / "warm", dataset_sha=sha)  # Untimed CUDA/kernel warm-up.
+
+    def arm_setup(spec, helpers):
+        workers = runtime.workers
+        if spec.get("system_prompt"):  # Policy A/B: same weights, only the prompt differs.
+            from copy import copy
+
+            workers = tuple(copy(worker) for worker in workers)
+            for worker in workers:
+                worker.system_prompt = spec["system_prompt"]
+        options = {k: spec[k] for k in ("batch_size", "batch_wait_ms", "max_new_tokens", "arrival_wait_ms",
+                                        "classify_threads", "precision") if k in spec}
+        options.pop("batch_size", None)
+        if spec.get("router") == "shadow":
+            options["router"] = RouterConfig(mode="shadow")
+        return Runtime(workers, helpers, runtime.devices), options
+
+    # Full batches with every distinct prompt before anything is timed, so no arm pays the kernel compile alone.
+    warmed = set()
+    for spec in plan["arms"] if plan.get("warmup_rows") else []:
+        if spec.get("system_prompt") not in warmed:
+            warmed.add(spec.get("system_prompt"))
+            arm_runtime, options = arm_setup(spec, runtime.helpers)
+            tick = time.perf_counter()
+            run_arm(spec["kind"], rows[:plan["warmup_rows"]], fetch, lambda _c, r=arm_runtime: r,
+                    work / f"warm-{len(warmed)}", dataset_sha=sha, batch_size=spec.get("batch_size", 8),
+                    fast_options=options)
+            timings[f"warmup_{len(warmed)}"] = time.perf_counter() - tick
+
     reports, caches = {}, {}
     for spec in plan["arms"]:
         name, kind = spec["name"], spec["kind"]
@@ -127,19 +160,7 @@ def bench(payload: bytes, plan: dict) -> str:
             if gpu_helpers is None:
                 gpu_helpers = load_helpers(RuntimeConfig(str(work / "models"), (0,), clip_device="cuda:0"), torch)
             helpers = gpu_helpers
-        workers = runtime.workers
-        if spec.get("system_prompt"):  # Policy A/B: same weights, only the prompt differs.
-            from copy import copy
-
-            workers = tuple(copy(worker) for worker in workers)
-            for worker in workers:
-                worker.system_prompt = spec["system_prompt"]
-        arm_runtime = Runtime(workers, helpers, runtime.devices)
-        options = {k: spec[k] for k in ("batch_size", "batch_wait_ms", "max_new_tokens", "arrival_wait_ms",
-                                        "classify_threads", "precision") if k in spec}
-        options.pop("batch_size", None)
-        if spec.get("router") == "shadow":
-            options["router"] = RouterConfig(mode="shadow")
+        arm_runtime, options = arm_setup(spec, helpers)
         cache = caches.get(spec.get("cache_from"))
         usage = resource.getrusage(resource.RUSAGE_SELF)
         reset_token_stats()
@@ -148,11 +169,17 @@ def bench(payload: bytes, plan: dict) -> str:
                          batch_size=spec.get("batch_size", 8), sample_gpu=_sampler,
                          fast_options=options, cache_path=cache)
         after = resource.getrusage(resource.RUSAGE_SELF)
-        report.update(spec={k: v for k, v in spec.items() if k != "system_prompt"}, tokens=dict(TOKEN_STATS), cpu_seconds=(after.ru_utime + after.ru_stime) - (usage.ru_utime + usage.ru_stime),
+        used = getattr(arm_runtime.workers[0], "system_prompt", None)  # Evidence of what this arm really ran.
+        report.update(prompt_sha256=hashlib.sha256(used.encode()).hexdigest() if used else None,
+                      spec={k: v for k, v in spec.items() if k != "system_prompt"}, tokens=dict(TOKEN_STATS), cpu_seconds=(after.ru_utime + after.ru_stime) - (usage.ru_utime + usage.ru_stime),
                       peak_rss_mib=after.ru_maxrss / 1024,
                       vram_peak_bytes={"allocated": torch.cuda.max_memory_allocated(0), "reserved": torch.cuda.max_memory_reserved(0)})
         caches[name] = str(work / name / "fast" / "features.sqlite3") if kind == "fast" else None
         reports[name] = report
+        if progress is not None:
+            progress.put(json.dumps({"input_sha256": sha, "timings": timings, "name": name, "report": report,
+                                     "container_seconds": time.perf_counter() - began,
+                                     "gpu": torch.cuda.get_device_name(0)}, default=str))
         gc.collect()
         torch.cuda.empty_cache()
     def cgroup(name):  # The container's real memory limit/peak (cgroup v2, then v1), not ru_maxrss.
@@ -166,5 +193,6 @@ def bench(payload: bytes, plan: dict) -> str:
 
     return json.dumps({"cgroup_memory_max": cgroup("memory.max"), "cgroup_memory_peak": cgroup("memory.peak"),
                        "input_sha256": sha, "timings": timings, "container_seconds": time.perf_counter() - began,
-                       "gpu": torch.cuda.get_device_name(0), "packages": deps, "model_revisions": MODEL_REVISIONS,
+                       "gpu": torch.cuda.get_device_name(0), "packages": deps,
+                       "linear_attention": linear_attention_backend(), "model_revisions": MODEL_REVISIONS,
                        "arms": reports}, default=str)

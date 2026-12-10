@@ -1,13 +1,13 @@
-"""Budget guard, resume and sampling of the RC.27 benchmark tools (offline; nothing remote)."""
+"""Cost ceiling, sampling and scoring of the RC.27 benchmark tools (offline; nothing remote)."""
 
 import json
 
 import pytest
 
-from verification.perf.rc27_bench import POLICIES, prompt_at, run_arms, summarize
+from verification.perf import rc27_bench
+from verification.perf.rc27_bench import (MAX_USD_PER_HOUR, POLICIES, guarded_run, load_arms, prompt_at, summarize,
+                                          worst_case_usd)
 from verification.perf.rc27_sample import main as sample_main, pick
-
-ARMS = [{"name": "rc26"}, {"name": "rc27"}]
 
 
 class Clock:
@@ -17,48 +17,54 @@ class Clock:
         return self.now
 
 
-def runner(tmp_path, call, budget=0.5, timeout=12, clock=None):
-    return run_arms(ARMS, tmp_path, call, usd_per_hour=1.2, timeout_minutes=timeout, budget_usd=budget,
-                    clock=clock or Clock())
+def test_worst_case_covers_startup_cpu_and_memory_limits_and_fits_the_budget():
+    assert MAX_USD_PER_HOUR == pytest.approx(0.74 + 4 * 0.0473 + 12 * 0.008)
+    assert worst_case_usd(240, 18) == pytest.approx((240 + 1080) / 3600 * MAX_USD_PER_HOUR + 0.06)
+    assert worst_case_usd(rc27_bench.STARTUP_SECONDS, rc27_bench.TIMEOUT_MINUTES) <= rc27_bench.MAX_BUDGET_USD
 
 
-def test_finished_arms_are_saved_and_not_paid_twice(tmp_path):
-    calls = []
-    reports, _ = runner(tmp_path, lambda arm, seconds: calls.append(arm["name"]) or {"arm": arm["name"]})
-    again, _ = runner(tmp_path, lambda arm, seconds: pytest.fail("a saved arm must not run again"))
-    assert calls == ["rc26", "rc27"] and again == reports
+def test_the_call_gets_the_whole_billed_window_and_arms_are_saved(tmp_path):
+    seen = []
+
+    def call(seconds, save):
+        seen.append(seconds)
+        save({"name": "rc26", "report": {}})
+        return {"ok": True}
+
+    assert guarded_run(tmp_path, call, budget_usd=0.5, startup_seconds=60, timeout_minutes=2) == {"ok": True}
+    assert seen == [180] and list(load_arms(tmp_path)) == ["rc26"]
 
 
-def test_it_stops_before_an_arm_that_could_pass_the_budget(tmp_path):
-    clock, calls = Clock(), []
+def test_a_second_run_that_could_pass_the_budget_never_starts(tmp_path):
+    clock = Clock()
 
-    def call(arm, seconds):
-        calls.append(seconds)
-        clock.now += seconds  # The arm used its whole window.
-        return {}
+    def call(seconds, save):
+        clock.now += seconds
+        return None  # Cancelled after using the whole window.
 
-    reports, spent = runner(tmp_path, call, timeout=20, clock=clock)  # Worst case $0.41 per arm.
-    assert list(reports) == ["rc26"] and calls == [1230] and spent <= 0.5
+    guarded_run(tmp_path, call, budget_usd=0.5, clock=clock)
+    with pytest.raises(SystemExit, match="STOP"):
+        guarded_run(tmp_path, lambda *_: pytest.fail("must not start"), budget_usd=0.5, clock=clock)
+    assert json.loads((tmp_path / "spend.json").read_text())[0]["state"] == "failed"
 
 
-def test_an_interrupted_arm_stays_charged(tmp_path):
-    def crash(arm, seconds):
+def test_a_crash_leaves_the_run_charged(tmp_path):
+    clock = Clock()
+
+    def crash(seconds, save):
+        clock.now += 600
         raise KeyboardInterrupt
 
-    clock = Clock()
-    clock.now = 0.0
     with pytest.raises(KeyboardInterrupt):
-        runner(tmp_path, crash, clock=clock)
+        guarded_run(tmp_path, crash, budget_usd=0.5, clock=clock)
     ledger = json.loads((tmp_path / "spend.json").read_text())
-    assert [entry["state"] for entry in ledger] == ["failed"]
-    reports, _ = runner(tmp_path, lambda arm, seconds: None, clock=clock)
-    assert reports == {}
+    assert ledger[0]["usd"] == pytest.approx(600 / 3600 * MAX_USD_PER_HOUR + 0.06)
 
 
-@pytest.mark.parametrize("budget", [0, 0.51, 5])
-def test_the_budget_can_never_exceed_half_a_dollar(tmp_path, budget):
-    with pytest.raises(ValueError):
-        runner(tmp_path, lambda *_: {}, budget=budget)
+@pytest.mark.parametrize("budget", [0, 0.51, 5, 0.1])
+def test_budgets_above_half_a_dollar_or_below_the_worst_case_are_refused(tmp_path, budget):
+    with pytest.raises((ValueError, SystemExit)):
+        guarded_run(tmp_path, lambda *_: pytest.fail("must not start"), budget_usd=budget)
 
 
 def test_both_policy_prompts_match_their_pinned_hashes():
@@ -69,17 +75,21 @@ def test_both_policy_prompts_match_their_pinned_hashes():
     assert set(POLICIES) == {"rc26", "rc27"} and old != prompt_at("rc27")
 
 
-def test_summary_counts_label_changes_without_row_text():
-    def result(name, labels):
-        rows = [{"row_index": i, "classification": label, "needs_review": label is None,
+def test_summary_scores_regressions_and_review_flags_without_row_text():
+    def item(labels, flagged=()):
+        rows = [{"row_index": i, "classification": label, "needs_review": i in flagged or label is None,
                  "status": "completed" if label else "failed"} for i, label in enumerate(labels)]
-        return {"timings": {}, "arms": {name: {"rows": rows, "seconds": 10.0, "gpu": None, "stage_seconds": {}}}}
+        return {"report": {"rows": rows, "seconds": 10.0, "tokens": {"samples": 2, "prompt_tokens": 100}}}
 
-    summary = summarize({"rc26": result("rc26", ["PER", None]), "rc27": result("rc27", ["FIX", None])}, 0.1)
-    assert summary["changed_labels"] == 1 and summary["arms"]["rc27"]["FAILED"] == 1
-    scored = summarize({"rc27": result("rc27", ["PER", "FIX"])}, 0.1,
-                       {0: ("PER", "test"), 1: ("FIX", "calibration")})["arms"]["rc27"]["human"]
-    assert scored["test"]["per"]["PER"]["recall"] == 1 and scored["calibration"]["accuracy"] == 1
+    truth = {0: "PER", 1: "FIX", 2: "PER"}
+    summary = summarize({"rc26": item(["PER", "FIX", "FIX"]), "rc27": item(["FIX", "FIX", "PER"], flagged={0})},
+                        truth, {0: "a", 1: "a", 2: "b"})
+    new = summary["arms"]["rc27"]
+    assert summary["rc26_to_rc27"]["regressions"] == {"PER": 1, "FIX": 0}
+    assert summary["rc26_to_rc27"]["fixed"] == {"PER": 1, "FIX": 0}
+    assert new["human"]["review"] == {"flagged": 1, "errors": 1, "errors_flagged": 1, "correct_flagged": 0}
+    assert new["human"]["PER"]["recall"] == 0.5 and new["human_by_stratum"] == {"a": "1/2", "b": "1/1"}
+    assert new["input_tokens_per_call"] == 50
 
 
 def test_sample_strata_use_human_labels_and_are_deterministic():

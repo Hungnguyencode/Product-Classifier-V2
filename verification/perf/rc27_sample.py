@@ -17,11 +17,14 @@ import collections
 import csv
 import json
 import random
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from product_classifier.config import V1Config
-from product_classifier.production_media import ApprovedMedia
+from product_classifier.production_media import ApprovedMedia, MediaAccessError
 from verification.perf.qa_audit import EXCLUDED, group_split, key, load_job, load_labels
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -59,12 +62,27 @@ def pick(rows, truth, results, quota=QUOTA, seed=SEED):
     return sorted(chosen, key=lambda item: item[0])
 
 
+def download(media, url, sleep=time.sleep):
+    """``[base64, content type]`` or None. Only transient errors are retried, at most twice."""
+    for attempt in range(3):
+        try:
+            data, content_type = media.fetch(url)
+            return [base64.b64encode(data).decode("ascii"), content_type]
+        except (MediaAccessError, ValueError):
+            return None  # Outside the approved scope or malformed: never retried.
+        except Exception:
+            if attempt == 2:
+                return None
+            sleep(2 * (attempt + 1))
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("--job", type=Path, required=True)
     cli.add_argument("--labels", required=True)
     cli.add_argument("--out", type=Path, required=True)
-    cli.add_argument("--host", action="append", default=[], help="approved HTTPS media host (repeat)")
+    cli.add_argument("--host", action="append", default=[],
+                     help="approved HTTPS media host (repeat). Default: the job's own approved media_hosts")
     args = cli.parse_args(argv)
     if args.out.resolve().is_relative_to(REPOSITORY):
         raise SystemExit("--out must be outside the repository: the snapshot holds customer data")
@@ -72,23 +90,26 @@ def main(argv=None):
     results = {int(r["row_index"]): r for found in load_job(str(args.job)).values() for r in found}
     truth = [item for item in load_labels(args.labels) if item["sample"] not in EXCLUDED]
     chosen = pick(rows, truth, results)
-    needed = {urlsplit(url).hostname for index, _, _ in chosen for url in urls(rows[index])}
-    if not args.host:
-        raise SystemExit("Approve hosts with --host. Hosts used by the sample: " + ", ".join(sorted(filter(None, needed))))
-    media = ApprovedMedia(args.host, V1Config().max_download_bytes)
+    # The authorisation is the one the job ran under; --host can only narrow or replace it explicitly.
+    hosts = args.host or json.loads((args.job / "job.json").read_text(encoding="utf-8")).get("media_hosts")
+    if not hosts:
+        raise SystemExit("The job records no approved media hosts: pass --host")
+    media = ApprovedMedia(hosts, V1Config().max_download_bytes)
+    wanted = list(dict.fromkeys(url for index, _, _ in chosen for url in urls(rows[index])))
     assets, failures = {}, 0
-    for index, _, _ in chosen:
-        for url in urls(rows[index]):
-            if url in assets:
-                continue
-            try:
-                data, content_type = media.fetch(url)
-                assets[url] = [base64.b64encode(data).decode("ascii"), content_type]
-            except Exception:
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for done, (url, asset) in enumerate(zip(wanted, pool.map(lambda url: download(media, url), wanted)), 1):
+            if asset is None:
                 failures += 1  # Left out on purpose: the benchmark then sees the same media error.
+            else:
+                assets[url] = asset
+            if done % 25 == 0 or done == len(wanted):
+                print(f"{done}/{len(wanted)} sources, {failures} failed", file=sys.stderr, flush=True)
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "snapshot.json").write_text(
         json.dumps({"rows": [rows[index] for index, _, _ in chosen], "assets": assets}), encoding="utf-8")
+    (args.out / "strata.json").write_text(
+        json.dumps({position: stratum for position, (_, stratum, _) in enumerate(chosen)}), encoding="utf-8")
     split, _ = group_split(truth)
     labels = {item["sample"]: item["label"] for item in truth}
     with (args.out / "truth.csv").open("w", newline="", encoding="utf-8") as stream:
