@@ -223,26 +223,28 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 
 ## 8. Bản đóng gói và kiểm thử
 
-Build từ commit `bfdf044b253e8cc432d000962b635a80c41d57b7` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git). Chứa bản sửa prefix (mục 5) và giới hạn decoder (mục 7b). Bộ cài cũ (commit `7d5efa7`, trước bản sửa) chuyển sang `runtime/r04-dist/0.4.0-rc.27-stale-7d5efa7/`, **không dùng**.
+Build từ commit `73b08dc7ebbb5f8a3bbd7123868c97d134c9cf52` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git). Commit sau đó chỉ ghi lại hash này. Chứa bản sửa prefix (mục 5), giới hạn decoder và worker Pillow 13.0.0 / PyMuPDF 1.26.7 / requests 2.33.0 (mục 7b). Các bộ cài cũ chuyển sang `0.4.0-rc.27-stale-7d5efa7/` và `0.4.0-rc.27-stale-bfdf044/`, **không dùng**.
 
 | Tệp | Byte | SHA256 |
 |---|---|---|
-| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.834.308 | `c57e24b2ca020275cd78add580e9c733a15d1d91fd062eb62dee51a4b2ba089d` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.941.459 | `d231e89f20bb11f4f647eb2c84fdf7a925fb3d1c17e9811a769c08672ba3913e` |
-| `ProductClassifierV2.exe` | 12.134.517 | `a78422019f5a9946922578356f6880b291bb0724105eac85b7c05373c478b0b1` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.835.038 | `f4a395b69ba08979ba4c8ba21bb18c2719ca32e6c3ad54a3786157645d2624ad` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.941.268 | `d64682a2e80bf71038cc746baac0072188f0bb48f901803572a8c8fa5f64a0c2` |
+| `ProductClassifierV2.exe` | 12.134.514 | `05bdf722c36e42a5d12bee13113dafdca30e04a54f925bbbd49c2640dc91fd66` |
 
 | Kiểm thử | Kết quả |
 |---|---|
-| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`), mã cuối | PASS 783 / FAIL 0 |
+| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`), mã cuối | PASS 785 / FAIL 0 |
 | Prefix với tokenizer, template, processor thật của Qwen3.5 (CPU, trọng số ngẫu nhiên nhỏ) | PASS |
-| Giới hạn decoder: 213 ảnh snapshot giống từng byte (Pillow 12.3.0) | PASS |
-| Build: mã worker đóng gói trùng `src`, không có tệp cấm, self-check, smoke cửa sổ Desktop (Demo) | PASS |
+| Giới hạn decoder: định dạng được phép giải mã như cũ, định dạng cũ bị từ chối (test) | PASS |
+| pip-audit worker image | Pillow, PyMuPDF, requests sạch; còn accelerate, torch (mức thấp, mục 7) |
+| pip-audit môi trường build Desktop (Pillow 13.0.0) | Không có lỗ hổng |
+| Build: không có tệp cấm, self-check, smoke cửa sổ Desktop (Demo) | PASS |
 | Hash `SHA256.json` khớp tính lại; Portable giải nén chạy self-check | PASS |
-| Quét Portable zip: không có `.env`, token, `admin.json`, CSV/XLSX/SQLite, dữ liệu nghiên cứu, Pillow; prompt đóng gói đúng SHA256; prefix và giới hạn decoder có trong mã worker đóng gói | PASS |
+| Quét Portable: không có `.env`, `admin.json`, CSV/XLSX/SQLite, Pillow; mã worker đóng gói trùng `src` (prefix, giới hạn decoder, Pillow 13.0.0) | PASS |
 | Benchmark GPU A/B lượt 1 (mục 4) | Chạy xong; không đạt |
-| Benchmark GPU A/B sau khi sửa prefix (mục 4c) | **ĐẠT** |
-| Cài mới, cài đè bằng Setup trên máy sạch | **NOT TESTED** (máy build đang cài RC.26 thật) |
-| Cập nhật AI, job thật và quay lui trên worker production | **NOT RUN** (cần deploy, chưa duyệt) |
-| Prefix trên T4/NF4 và engine tuần tự | **NOT RUN** (chỉ có bằng chứng gián tiếp, mục 7b) |
+| Benchmark GPU A/B sau khi sửa prefix (mục 4c) và với Pillow 13 (mục 4d) | **ĐẠT** |
+| Cập nhật AI, job thật và quay lui trên Modal environment thử nghiệm (mục 4e) | **PASS** (chạy từ mã nguồn, không qua exe) |
+| Cài mới, cài đè bằng Setup trên máy sạch | **NOT TESTED** (không có máy hoặc sandbox cách ly; máy build đang dùng RC.26 thật) |
+| Prefix trên T4/NF4 và engine tuần tự | **NOT RUN** |
 
-Chi phí Modal theo billing, cả ba lượt: **$0,467** (mục 4, 4b, 4c), trong trần $0,56 đã duyệt.
+Chi phí Modal theo billing, cộng dồn: **$0,663** (benchmark và chẩn đoán $0,637; môi trường thử nghiệm $0,026), trong trần $0,82 đã duyệt.
