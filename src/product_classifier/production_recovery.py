@@ -20,7 +20,7 @@ from threading import local
 
 from .config import V1Config
 from pathlib import Path
-from .media import MediaLoader
+from .media import MediaLoader, image_formats
 from urllib.parse import urlsplit, urlunsplit
 
 from .production_media import ApprovedMedia, MediaAccessError, MediaResponseError
@@ -290,7 +290,7 @@ class RecoveryMedia:
         if pdf:
             return self._decode_pdf(path)
         try:
-            with Image.open(path) as image:
+            with Image.open(path, formats=image_formats()) as image:
                 if image.width * image.height > SOURCE_PIXELS:
                     raise DecodeLimit("IMAGE_SOURCE_PIXEL_LIMIT")
                 side = self.media.config.max_image_side

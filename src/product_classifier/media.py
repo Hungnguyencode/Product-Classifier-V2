@@ -7,6 +7,19 @@ import time
 
 from .config import V1Config
 
+# Customer media is untrusted. Only these Pillow decoders may open it: the web and print formats the data uses (JPEG
+# covers multi-picture MPO). This removes the legacy decoders (EPS, PSD, TGA, PCX, WMF, ...), which never appear in
+# the data, from reach. It does not fix advisories in the allowed decoders. Pixels of the allowed formats are unchanged.
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF", "AVIF")
+
+
+def image_formats():
+    """The allowed formats this Pillow build can decode (``Image.open`` rejects an unknown format name)."""
+    from PIL import Image
+
+    Image.init()
+    return tuple(name for name in IMAGE_FORMATS if name in Image.OPEN)
+
 
 def split_urls(value):
     return list(dict.fromkeys(url.strip() for url in (value or "").split("|") if url.strip()))
@@ -109,7 +122,7 @@ class MediaLoader:
                 raise ValueError("PDF without pages")
             return images, total_pages > self.config.max_pdf_pages, total_pages
         try:
-            im = Image.open(io.BytesIO(data))
+            im = Image.open(io.BytesIO(data), formats=image_formats())
             return [(self.image_to_rgb(im), 1)], False, 1
         except Exception as exc:
             raise ValueError(f"Not a supported image/PDF ({content_type}): {exc}")
