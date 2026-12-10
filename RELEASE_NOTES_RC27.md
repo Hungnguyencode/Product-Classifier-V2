@@ -133,7 +133,7 @@ Cùng snapshot 160 dòng, cùng cấu hình L4 như mục 4, commit `34b1312`. M
 
 **`needs_review` vẫn không hiệu quả:** chỉ bắt 3/26 dòng trả lời sai (RC.26: 3/38); 38/41 cờ trên dòng có nhãn là báo nhầm. Không dùng làm bộ lọc lỗi.
 
-**Chi phí và tài nguyên.** Container 590 s (nạp 30 s, warm-up 89 s + 24 s). Billing ghi $0,145 cho lượt này (trần $0,25; sổ cận trên $0,249); tổng ba lượt $0,452 (trần $0,56). Không còn container, app tạm đã dừng. Laptop: client đỉnh 685 MiB, RAM trống thấp nhất 3,0 GiB.
+**Chi phí và tài nguyên.** Container 590 s (nạp 30 s, warm-up 89 s + 24 s). Billing ghi $0,159 cho lượt này (trần $0,25; sổ cận trên $0,249); tổng ba lượt $0,467 (trần $0,56). Không còn container, app tạm đã dừng. Laptop: client đỉnh 685 MiB, RAM trống thấp nhất 3,0 GiB.
 
 **Giới hạn.** Mẫu chọn có chủ đích, không suy ra precision/recall toàn bộ dữ liệu. Chỉ đo engine nhanh, L4, BF16: **chưa đo** prefix với NF4 (kể cả cấu hình T4) và engine tuần tự. Không đối chiếu được với thí nghiệm C (chỉ 3/160 dòng khớp).
 
@@ -187,4 +187,4 @@ Nguyên nhân (mục 4b): trên BF16, mô hình viết văn xuôi trước JSON.
 | Benchmark GPU A/B lượt 1 (mục 4) | Chạy xong; không đạt |
 | Benchmark GPU A/B sau khi sửa (mục 4c) | **ĐẠT** |
 
-Chi phí Modal theo billing, cả ba lượt: **$0,452** (mục 4, 4b, 4c), trong trần $0,56 đã duyệt.
+Chi phí Modal theo billing, cả ba lượt: **$0,467** (mục 4, 4b, 4c), trong trần $0,56 đã duyệt.
