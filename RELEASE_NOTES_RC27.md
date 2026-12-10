@@ -1,6 +1,6 @@
 # RC.27 (`0.4.0-rc.27`): Policy C và cờ rà soát cho ca khó
 
-**Trạng thái: đã đạt tiêu chí benchmark 160 dòng sau khi sửa (mục 4c), CHƯA phát hành, chưa deploy. Release chưa PASS.** Còn mở trước khi phát hành (mục 7, 7b): CVE trong các decoder Pillow vẫn dùng, thử cài trên máy sạch, Cập nhật AI và quay lui trên worker thật. Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
+**Trạng thái: đạt benchmark 160 dòng (mục 4c, 4d); Cập nhật AI, job thật và quay lui đã chạy trên môi trường Modal thử nghiệm riêng (mục 4e). CHƯA phát hành, chưa deploy production. Release chưa PASS.** Còn mở (mục 7, 7b): thử cài trên máy sạch, PO quyết định nhãn Key Fob, `needs_review` chưa tách được lỗi. Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
 
 ## 1. Thay đổi
 
@@ -14,6 +14,7 @@
 | Cờ rà soát | Mới, xem mục 2. **Không đổi nhãn** |
 | Mô hình, engine, GPU, Recovery, checkpoint, Pause/Resume | Không đổi so với RC.26 (profile `l4-v19`) |
 | Gói Windows | Loại Pillow (Desktop không giải mã ảnh; bản 12.0.0 có CVE đã công bố) |
+| Worker image | Pillow 13.0.0, PyMuPDF 1.26.7, requests 2.33.0 (vá CVE, mục 7); chỉ mở media bằng decoder JPEG, PNG, WEBP, GIF, BMP, TIFF, AVIF |
 
 ## 2. Cờ rà soát (`needs_review`) và confidence
 Mô hình tự báo confidence 0,95 cho đa số dòng nên không phân biệt được ca khó. RC.27 bật `needs_review` thêm khi:
@@ -139,49 +140,86 @@ Cùng snapshot 160 dòng, cùng cấu hình L4 như mục 4, commit `34b1312`. M
 
 **Giới hạn.** Mẫu chọn có chủ đích, không suy ra precision/recall toàn bộ dữ liệu. Chỉ đo engine nhanh, L4, BF16: **chưa đo** prefix với NF4 (kể cả cấu hình T4) và engine tuần tự. Không đối chiếu được với thí nghiệm C (chỉ 3/160 dòng khớp).
 
+## 4d. Benchmark với Pillow 13 (10/12/2026, đã đo): đạt tiêu chí
+
+Như mục 4c nhưng worker image dùng Pillow 13.0.0, PyMuPDF 1.26.7, requests 2.33.0 (commit `3516624`; image xác nhận đúng phiên bản). Đo thêm xác suất token PER/FIX ngay sau prefix và RSS theo thời gian.
+
+| Chỉ số | RC.26 | RC.27 | RC.26 lặp |
+|---|---|---|---|
+| Thời gian (s) / giây mỗi 20 sản phẩm | 151,9 / 19,0 | **135,0 / 16,9** | 148,6 / 18,6 |
+| Độ trễ batch trung vị (s) | 8,8 | 6,5 | 8,6 |
+| Token ra mỗi lượt / dài nhất; stop `max_new_tokens` | 53 / 60; 0 | 24 / 28; 0 | 53 / 60; 0 |
+| Dòng `QWEN_INVALID_OUTPUT` / FAILED tổng | 1 / 21 | **0 / 20** | 1 / 21 |
+| VRAM thiết bị đỉnh (GiB) | 13,9 | 14,1 | 13,9 |
+| RSS tiến trình đầu / cuối / đỉnh nhánh (GiB) | 8,2 / 12,9 / 14,4 | 12,5 / 13,9 / 18,0 | 13,4 / 14,7 / 18,1 |
+| PER precision / recall | 0,97 / 0,47 | 0,98 / 0,68 | 0,97 / 0,47 |
+| FIX precision / recall | 0,58 / 0,98 | 0,70 / 0,98 | 0,58 / 0,98 |
+| **Đúng trên cả 140 (FAILED tính là sai)** | **89** | **105** | **89** |
+
+- **Pillow 13 không làm giảm chất lượng:** RC.27 đổi nhãn 1/160 dòng so với lượt Pillow 12.3 (mục 4c), dòng đó nằm trong 13 dòng có pixel đầu vào thay đổi; đúng 105 so với 104. Nhánh RC.26 đổi 4–6 dòng giữa hai container (nhiễu cùng mức giữa các lượt), RC.26 và RC.26 lặp trong cùng container trùng 160/160.
+- Hồi quy so với RC.26: 7 dòng (6 Key Fob PER→FIX, 1 FIX); cải thiện 23 dòng.
+- **Xác suất token nhãn làm cờ rà soát (chỉ đo, không áp dụng):** trên 130 dòng có nhãn và có trả lời, AUC tách lỗi 0,68. Ngưỡng p < 0,8 bật 41 cờ, bắt 14/25 lỗi (cờ hiện tại: 42 cờ, bắt 3/25). Ngưỡng được chọn trên chính mẫu này, một lượt, nên **chưa phải bằng chứng đáng tin**; `needs_review` giữ nguyên (mục 7b, #4). Key Fob: xác suất FIX 0,62–0,91.
+- **RSS:** mức nền cuối nhánh tăng khoảng 0,9 GiB mỗi nhánh 160 dòng (12,9 → 13,9 → 14,7 GiB); đỉnh không tăng giữa nhánh 2 và 3 (18,0 / 18,1 GiB). RC.26 có cùng mẫu hình, nên không phải hồi quy của RC.27.
+- **Chi phí:** billing $0,170 cho lượt này (trần $0,25; sổ cận trên $0,249). Container 628 s. Không còn container.
+
+## 4e. Cập nhật AI, job thật và quay lui trên môi trường thử nghiệm (10/12/2026)
+
+Chạy trong Modal environment riêng `rc27-staging` (app `pc-rc27-staging`, Volume, Dict, Secret riêng), production `pc-c05-r03-v1` ở `main` không bị chạm (vẫn bản deploy v20 ngày 05/12/2026). Trọng số mô hình được chép từ Volume production ở chế độ chỉ đọc (CPU, 10,1 GB, 273 s) thay vì tải lại trên GPU. Mỗi bước gọi đúng hàm Desktop của phiên bản tương ứng (từ mã nguồn, không qua bản đóng băng).
+
+| Bước | Mã Desktop | Kết quả |
+|---|---|---|
+| Dựng worker lần đầu | RC.26 (`v0.4.0-rc.26`) | Deploy v1, worker `4cd1b489…` |
+| **Cập nhật AI** | RC.27 | Deploy v2, worker `997bf661…`, bundle `0b9e1d33…` khớp bản đóng gói. Client RC.27 nhận; client RC.26 từ chối `WORKER_VERSION_MISMATCH` (đúng thiết kế) |
+| **Job thật** 8 dòng (PER bị bỏ sót, PER khác, FIX, PDF, Key Fob) qua `ProductionBackend` | RC.27 | `COMPLETED` sau 122 s kể cả khởi động lạnh; tải về, kiểm và xuất 5 tệp; nhãn trùng benchmark 8/8 |
+| **Quay lui** (Cập nhật AI từ RC.26) | RC.26 | Deploy v3, worker `4cd1b489…`; client RC.26 nhận lại, client RC.27 từ chối |
+| Dọn dẹp | | Dừng app, xóa Volume, Secret, Dict và environment `rc27-staging`; không còn container |
+
+Chi phí theo billing: $0,026 (trần $0,10). Giới hạn: không đo tốc độ production; không chạy qua `ProductClassifierV2.exe`; không thử job tạm dừng trước khi cập nhật.
+
 ## 5. Đã sửa
 Nguyên nhân (mục 4b): trên BF16, mô hình viết văn xuôi trước JSON.
 
 Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Final QA chạy không ép; thử nghiệm policy trên BF16 sẽ gặp lại lỗi văn xuôi nếu không thêm prefix tương ứng. Cách sửa: nối `{"classification":"` vào cuối prompt đã mã hóa, rồi ghép lại đầu câu trả lời trước khi phân tích. Đã kiểm bằng tokenizer, template và processor thật: prefix gồm 3 token trọn vẹn, token kế tiếp là `PER` hoặc `FIX`, và đầu vào giống hệt khi mã hóa prompt kèm prefix (cả batch pad trái).
 
 ## 6. Cập nhật và quay lui
-- Cài đè RC.26, rồi bấm **Cập nhật AI**. Worker RC.26 vẫn kết nối được để xem lịch sử nhưng **không nhận job RC.27**, nên không thể âm thầm chạy policy cũ.
+- Cài đè RC.26, rồi bấm **Cập nhật AI**. Desktop RC.27 từ chối worker RC.26 (và ngược lại) cho tới khi Cập nhật AI, nên không thể âm thầm chạy policy cũ. Đã kiểm cả hai chiều trên môi trường thử nghiệm (mục 4e).
 - **Trước khi Cập nhật AI:** hoàn tất hoặc bỏ job RC.26 đang tạm dừng; chúng không tiếp tục được trên worker RC.27.
 - Quay lui: cài lại bộ cài RC.26 rồi Cập nhật AI khi không có job đang chạy hoặc tạm dừng.
 
 ## 7. Rủi ro còn tồn tại
 **Phải xử lý trước khi phát hành:**
-- **CVE Pillow 12.3.0** (bảng dưới). Đã giảm: chỉ còn các decoder JPEG, PNG, WEBP, GIF, BMP, TIFF, AVIF được mở media của khách (mục 7b). Các mã nằm trong chính các decoder này chỉ hết khi nâng Pillow 13.0.0, việc cần một lượt A/B nhãn trên GPU.
-- Chưa thử cài mới và cài đè trên máy sạch, chưa Cập nhật AI, chưa chạy job và quay lui trên worker production.
+- Chưa thử cài mới và cài đè bằng Setup trên máy sạch (không có máy hoặc sandbox cách ly; máy build đang dùng RC.26 thật).
+- PO quyết định nhãn Key Fob (mục 7b, #5).
 
-- Lỗ hổng đã công bố trong worker image (pip-audit, 10/12/2026). Không nâng trong RC.27.
+**Lỗ hổng đã công bố trong worker image** (pip-audit, 10/12/2026, sau khi nâng):
 
-| Gói | Mức ảnh hưởng trong ứng dụng này | Khắc phục đề xuất |
+| Gói | Trạng thái | Ghi chú |
 |---|---|---|
-| Pillow 12.3.0 (42 mã, lỗi bộ nhớ và DoS; tất cả sửa ở 13.0.0) | **Cao nhất:** giải mã ảnh do khách cung cấp. Đã giới hạn decoder (mục 7b); vẫn còn các mã trong TIFF, JPEG, PNG, GIF, WEBP, BMP. Giảm nhẹ khác: chỉ host đã duyệt, giới hạn byte/pixel, container tạm thời | Nâng 13.0.0 kèm A/B nhãn trên GPU (khoảng $0,16): trên 223 media, pixel khác ở 12 ảnh sau giải mã và 22 ảnh sau resize (lệch tối đa 19/255, trung bình < 0,21) |
-| PyMuPDF 1.26.5 (1 mã) | Thấp: lỗi ở lệnh CLI `embedded get`, ứng dụng không dùng | Nâng 1.26.7, so pixel render PDF |
-| requests 2.32.5 (1 mã) | Thấp: hàm `extract_zipped_paths` không được gọi | Nâng 2.33.0 |
-| accelerate 1.12.0 (1 mã) | Thấp: trọng số ghim revision và kiểm SHA | Chưa có bản vá; theo dõi |
-| torch 2.11.0 (1 mã) | Thấp: `torch.jit.script`, không dùng | 2.13.0, để đợt nâng nền tảng |
+| Pillow 13.0.0 (trước: 12.3.0, 42 mã) | **Đã vá**, pip-audit sạch | Đo A/B nhãn trên GPU, mục 4d |
+| PyMuPDF 1.26.7 (trước: 1.26.5, 1 mã) | **Đã vá** | Pixel render PDF giống hệt bản cũ trên snapshot |
+| requests 2.33.0 (trước: 2.32.5, 1 mã) | **Đã vá** | |
+| accelerate 1.12.0 (1 mã) | Còn, mức thấp | Chưa có bản vá; trọng số ghim revision và kiểm SHA |
+| torch 2.11.0 (1 mã) | Còn, mức thấp | Lỗi ở `torch.jit.script`, không dùng; bản vá 2.13.0 cần đợt nâng nền tảng (CUDA, FLA) |
 
-- Desktop RC.27 không đóng gói Pillow. Môi trường build còn `pillow 12.0.0` (nên nâng 13.0.0); pip-audit không báo lỗi ở gói build nào khác.
+- Desktop RC.27 không đóng gói Pillow. Môi trường build đã nâng `pillow 13.0.0`; pip-audit không báo lỗi ở gói build nào.
+- `needs_review` gần như không tách được lỗi (mục 4c, 4d).
 - Tỷ lệ dòng bị cờ do quy tắc 4 chưa đo.
-- Bộ cài chưa ký số; chưa thử trên máy sạch.
+- Bộ cài chưa ký số.
 
 ## 7b. Audit trước phát hành (10/12/2026)
 
 | # | Phát hiện | Trạng thái | Bằng chứng / lý do |
 |---|---|---|---|
-| 1a | P0: `Image.open` mở media của khách bằng mọi decoder Pillow (`media.py`, `production_recovery.py`) | **FIXED** | Chỉ cho phép JPEG, PNG, WEBP, GIF, BMP, TIFF, AVIF. Dữ liệu chỉ có JPEG, PNG, PDF (snapshot 223 media; đuôi URL của 11.965 dòng thí nghiệm C). 213/213 ảnh snapshot giải mã giống từng byte với Pillow 12.3.0, nên kết quả benchmark mục 4c vẫn đúng. Khoảng 9/42 mã chỉ nằm ở decoder đã bị loại (EPS, PSD, DCX, WMF/EMF, SPIDER, XBM, PPM, MSP). Rủi ro: media ở định dạng khác thành FAILED thay vì được phân loại |
-| 1b | P0: các mã còn lại trong decoder được phép | **DEFERRED** | Chỉ vá được bằng Pillow 13.0.0; pixel đầu vào Qwen đổi ở 22/223 media, nên cần A/B nhãn trên GPU (khoảng $0,16). Chưa có ngân sách |
-| 2 | P0: bộ cài RC.27 build trước bản sửa prefix | **FIXED** | Build lại từ mã cuối (mục 8) |
-| 3 | P0: cài mới, cài đè, Cập nhật AI, quay lui chưa kiểm chứng | **DEFERRED** | Máy build đang cài RC.26 thật; bộ cài ghi đè khóa HKCU và shortcut nên không thử trên máy này. Cập nhật AI và quay lui cần deploy lên Modal, chưa được duyệt. Đã kiểm: self-check bản đóng băng, smoke cửa sổ Desktop, quét gói, test fingerprint worker |
-| 4 | P1: `needs_review` gắn cờ sai chỗ | **DEFERRED** + **PO_DECISION** | Run2: PER dự đoán sai 1/60 nhưng nhận 38/41 cờ báo nhầm (quy tắc 1, `classifier_v2.py:25`); FIX sai 25/80, gần hết ở confidence 0,95, không cờ. Confidence và evidence tự báo không tách được lỗi. Phương án đáng tin (xác suất token nhãn ngay sau prefix) cần đo trên GPU. Bỏ quy tắc 1 mâu thuẫn bằng chứng QA-544, nên để PO quyết |
-| 5 | P1: 7 dòng Key Fob (một tiêu đề) PER→FIX | **PO_DECISION** | Policy C ghi merch vận động viên có tên và số là FIX "even for an unknown athlete"; mô hình làm đúng policy, nhãn người là PER. Không sửa kỹ thuật, không hardcode |
-| 6 | P1: 17,4 s/20 là số benchmark, không phải production | **FIXED** | Đã ghi rõ ở mục 4c |
-| 7 | P2: prefix không nằm trong `engine_signature` | **DEFERRED** | Lợi ích thấp: hash bundle worker đã chặn trộn phiên bản. Đổi signature ảnh hưởng xác minh checkpoint ở client |
+| 1a | P0: `Image.open` mở media của khách bằng mọi decoder Pillow (`media.py`, `production_recovery.py`) | **FIXED** | Chỉ cho phép JPEG, PNG, WEBP, GIF, BMP, TIFF, AVIF. Dữ liệu chỉ có JPEG, PNG, PDF (snapshot 223 media; đuôi URL của 11.965 dòng thí nghiệm C). Rủi ro: media ở định dạng khác thành FAILED thay vì được phân loại |
+| 1b | P0: CVE trong các decoder được phép (Pillow 12.3.0), PyMuPDF, requests | **FIXED + VERIFIED** | Nâng Pillow 13.0.0, PyMuPDF 1.26.7, requests 2.33.0 (`930f85c`); pip-audit chỉ còn accelerate và torch (mức thấp, mục 7). A/B trên GPU (mục 4d): RC.27 đổi 1/160 nhãn, đúng 105 so với 104, 0 output không hợp lệ, 16,9 s/20 |
+| 2 | P0: bộ cài RC.27 build trước bản sửa prefix | **FIXED** | Build lại từ commit cuối (mục 8) |
+| 3 | P0: cài mới, cài đè, Cập nhật AI, quay lui chưa kiểm chứng | **VERIFIED** (Cập nhật AI, job, quay lui) + **DEFERRED** (cài trên máy sạch) | Mục 4e: Modal environment riêng, production không bị chạm. Chưa thử Setup cài mới/cài đè: không có máy hoặc Windows Sandbox cách ly; bộ cài ghi đè khóa HKCU và shortcut của RC.26 đang dùng. Đã kiểm: self-check, smoke cửa sổ Desktop, quét gói |
+| 4 | P1: `needs_review` gắn cờ sai chỗ | **DEFERRED** + **PO_DECISION** | Đã đo xác suất token nhãn (mục 4d): AUC 0,68; ngưỡng tốt nhất chọn trên cùng mẫu, một lượt, nên chưa đủ tin để thay quy tắc. Giữ nguyên. Áp dụng cần: tập có nhãn độc lập để chốt ngưỡng, và đưa xác suất vào runtime production |
+| 5 | P1: 7 dòng Key Fob (một tiêu đề) PER→FIX | **PO_DECISION** | Lặp lại ở mục 4d (7/7 FIX, không cờ). Policy C ghi merch vận động viên có tên và số là FIX; nhãn người là PER. Contact sheet cho PO: `C:\Users\Admin\RC27_RESEARCH\bench_rc27\po\keyfob_contact_sheet.png` và `keyfob_po_decision.csv` (ngoài repo, dữ liệu khách). Không sửa nhãn, không hardcode |
+| 6 | P1: 17,4 s/20 là số benchmark, không phải production | **FIXED** (tài liệu) | Ghi rõ ở mục 4c. Tốc độ production RC.27 vẫn chưa đo |
+| 7 | P2: prefix không nằm trong `engine_signature` | **DEFERRED** | Lợi ích thấp: hash bundle worker đã chặn trộn phiên bản (kiểm ở mục 4e) |
 | 8 | P2: prompt thử nghiệm không được ép prefix | **FIXED** (tài liệu) | Hành vi chủ ý, ghi ở mục 5 |
-| 9 | P2: RSS đỉnh tăng dần qua các nhánh trong một container | **DEFERRED** | Chưa phân biệt rò rỉ hay phân mảnh; RC.26 chạy 4.409 dòng ổn. Cần đo RSS theo thời gian ở lượt GPU tới |
+| 9 | P2: RSS đỉnh tăng dần qua các nhánh trong một container | **VERIFIED** (không phải hồi quy) | Mục 4d: RC.26 cùng mẫu hình; đỉnh dừng ở khoảng 18 GiB. Nguyên nhân (cache hay phân mảnh) chưa tách, không chặn phát hành |
 
 ## 8. Bản đóng gói và kiểm thử
 

@@ -1,5 +1,5 @@
 # HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
-> **RC.27 (10/12/2026): đạt benchmark L4 160 dòng sau bản sửa ép JSON; bộ cài build lại từ `bfdf044`. CHƯA phát hành, release chưa PASS:** CVE Pillow trong decoder còn dùng, chưa thử máy sạch, Cập nhật AI và quay lui. Nhánh `claude/rc27-policy-c`. Xem [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md) mục 7b. Bản bàn giao đã nghiệm thu vẫn là RC.26 bên dưới.
+> **RC.27 (10/12/2026): đạt benchmark L4 160 dòng (ép JSON, Pillow 13); CVE Pillow/PyMuPDF/requests đã vá; Cập nhật AI, job thật và quay lui đã chạy trên Modal environment thử nghiệm riêng. CHƯA phát hành, release chưa PASS:** chưa thử cài trên máy sạch, PO chưa quyết nhãn Key Fob. Nhánh `claude/rc27-policy-c`. Xem [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md) mục 7, 7b. Bản bàn giao đã nghiệm thu vẫn là RC.26 bên dưới.
 
 Cập nhật 05/12/2026. **RC.26 (`0.4.0-rc.26`) là bản ứng viên bàn giao hiện hành.** RC.26 = RC.25 Desktop Edition + engine nhanh `fast_v2` trên **một GPU L4** (profile `l4-v19`) + Recovery thích ứng. Bản này đã chạy production trên toàn bộ 4.409 sản phẩm, và phần tối ưu hiệu năng đã đóng.
 - Ghi chú phát hành: [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md)
