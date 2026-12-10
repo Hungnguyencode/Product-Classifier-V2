@@ -34,6 +34,8 @@ CHOICES = {
     # Section 19: host-aware media dispatch in the normal phase and the declared Content-Length precheck of the
     # first-pass byte limit (validated on deployment v19, section 20). Named profiles: deploy_profiles.py.
     "PC_FAST_HOST_DISPATCH": ("0", "1"), "PC_FAST_LENGTH_PRECHECK": ("0", "1"),
+    # RC.28 research: first remote scope check overlapped with the model load (modal_background.Run.start_early).
+    "PC_FAST_PARALLEL_SCOPE": ("0", "1"),
 }
 NUMERIC = ("PC_FAST_BATCH", "PC_FAST_HOST_LIMIT", "PC_FAST_MEDIA_WORKERS", "PC_FAST_THREADS")
 NUMERIC_ALLOWED = frozenset(str(n) for n in range(1, 33))

@@ -9,7 +9,11 @@ even when deployed from a frozen Windows PyInstaller executable (Python 3.12).
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
+
+_IMPORTED_AT = time.time()  # Container telemetry (PC_CONTAINER): when this process reached the app module.
+_CALLS = [0]
 from hmac import compare_digest
 from pathlib import Path
 
@@ -132,6 +136,26 @@ image = (
 scope = modal.Secret.from_name(f"{NAME}-scope", environment_name=ENVIRONMENT)
 
 
+def process_started_at(proc=Path("/proc")):
+    """Epoch at which this container process started (Linux /proc), or None. Telemetry only."""
+    try:
+        boot = next(float(line.split()[1]) for line in (proc / "stat").read_text().splitlines()
+                    if line.startswith("btime "))
+        # Field 22 of /proc/self/stat (after the parenthesised command name) is the start time in clock ticks.
+        ticks = float((proc / "self" / "stat").read_text().rsplit(")", 1)[1].split()[19])
+        return round(boot + ticks / os.sysconf("SC_CLK_TCK"), 3)
+    except (OSError, ValueError, IndexError, StopIteration, AttributeError):
+        return None
+
+
+def container_timing(call_index, now=None):
+    """When the process started, imported the app and began this call: separates provider queueing (spawn ->
+    process start, measured against the Desktop's own spawn time) from Python start-up and from the call itself.
+    Timestamps and a counter only: no input, scope or credential."""
+    return {"call_index": call_index, "process_started_at": process_started_at(),
+            "imported_at": round(_IMPORTED_AT, 3), "call_started_at": round(time.time() if now is None else now, 3)}
+
+
 def _scope_is_current(config):
     if not config.written_approval.startswith("audit-"):
         return True  # Existing externally approved worker scopes retain their contract.
@@ -216,6 +240,8 @@ def run_gpu(key):
 )
 def run_background(key):
     os.umask(0o077)
+    _CALLS[0] += 1
+    print("PC_CONTAINER", json.dumps(container_timing(_CALLS[0])), flush=True)
     config = ProductionConfig(**json.loads(os.environ["C05_MODAL_ADMIN_JSON"]))
     expected = scope_sha(config)
 

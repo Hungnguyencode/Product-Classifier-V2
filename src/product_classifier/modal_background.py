@@ -1,6 +1,7 @@
 """Durable C05 jobs on one T4 with independent checkpoint and GPU lifetimes."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 import re
@@ -187,6 +188,7 @@ class Run:
         self.triton = None  # Opt-in persistent Triton cache (fast_v2/triton_cache.py).
         self.deps = None
         self.warm_key = None
+        self.early_scope = self.preload = None  # PC_FAST_PARALLEL_SCOPE (start_early).
 
     def save(self):
         _write(self.state_path, json_bytes(self.state))
@@ -291,113 +293,175 @@ class Run:
             self.last_control = now
             if self.ledger.get(f"bg-pause:{self.key}") == self.job["input_sha256"]:
                 self.stop_reason = "SAFE_PAUSE"
-        if not self.stop_reason and now - self.last_check >= AUTH_CHECK_SECONDS:
+        early = getattr(self, "early_scope", None)
+        self.early_scope = None
+        if not self.stop_reason and (early is not None or now - self.last_check >= AUTH_CHECK_SECONDS):
             self.last_check = now
-            for delay in (1, 2, 0):
-                try:
-                    if not self.check_scope():
-                        self.stop_reason = "AUTHORIZATION_ENDED"
-                    break
-                except Exception:
-                    if not delay:
-                        self.stop_reason = "SCOPE_UNAVAILABLE"
-                    else:
-                        time.sleep(delay)
+            verdict = early.result() if early is not None else self.scope_verdict()
+            if verdict is not None:
+                self.stop_reason = verdict
         return self.stop_reason is not None
+
+    def scope_verdict(self):
+        """None when the deployed scope is still current, else the stop reason (remote check, with retries)."""
+        for delay in (1, 2, 0):
+            try:
+                return None if self.check_scope() else "AUTHORIZATION_ENDED"
+            except Exception:
+                if not delay:
+                    return "SCOPE_UNAVAILABLE"
+                time.sleep(delay)
+
+    def start_early(self, config):
+        """PC_FAST_PARALLEL_SCOPE=1: the first remote scope check (a separate cold CPU container, 5-9 s measured on
+        deployment v21) runs while the models load, instead of before. Loading reads only the pinned weights from
+        the models Volume; the engine, and with it every customer media request, still starts only after that check
+        passed (``process`` calls ``should_stop`` first, which joins it). A failed check stops exactly as before:
+        PARTIAL with no row and no media; the models loaded meanwhile are discarded with the container."""
+        if (self.runtime is not None or self.preload is not None or self.last_check
+                or os.environ.get("PC_FAST_PARALLEL_SCOPE", "0").strip() != "1"):
+            return
+        pool = ThreadPoolExecutor(2, thread_name_prefix="early")
+        began = time.perf_counter()
+
+        def verdict():
+            result = self.scope_verdict()
+            print("PC_SCOPE_CHECK", json.dumps({"parallel": True, "passed": result is None,
+                                                "seconds": round(time.perf_counter() - began, 2)}), flush=True)
+            return result
+
+        self.early_scope = pool.submit(verdict)
+        self.applied = False  # Until apply_loaded: a staged Qwen becoming ready must not write the state.
+        self.preload = pool.submit(Run.preload_parts, self, config)
+        pool.shutdown(wait=False)
 
     def load_models(self, config):
         if self.should_stop():
             raise RuntimeError("Background execution was paused before model setup")
+        preload = getattr(self, "preload", None)
+        if self.runtime is None and preload is not None:
+            self.preload = None
+            # Loaded before the scope verdict; applied to the checkpoint state only now that it passed.
+            Run.apply_loaded(self, preload.result(), config)
+        return Run.load_runtime_unguarded(self, config)
+
+    def load_runtime_unguarded(self, config):
         if self.runtime is None:
-            started = time.perf_counter()
-            before = self.state.get("model_initialization_seconds", 0)
-            job = self.job
-            if job.get("resume_runtime") == {"initialized": False}:
-                # The parent sentinel remains part of the verified checkpoint identity.
-                job = dict(job, resume_runtime=self.state.get("runtime"))
-            from . import production_worker, runtime_v2
-
-            real = prepare_runtime is production_worker.prepare_runtime and load_runtime is runtime_v2.load_runtime
-            fast = os.environ.get("PC_ENGINE", "v2").strip() == "fast"
-            warm_key = None
-            if fast and real and os.environ.get("PC_FAST_WARM_REUSE", "0").strip() == "1":
-                warm_key = self.warm_key = _warm_key(self.job, config)
-            if warm_key is not None and _WARM.get("key") == warm_key:
-                # Same container, same code, configuration and models: already loaded and verified here.
-                deps, loaded = _WARM["deps"], _WARM["runtime"]
-                pinned = job.get("resume_runtime")  # prepare_runtime's resume check, which this path skips.
-                if pinned is not None and dict(deps, torch=str(deps["torch"])) != dict(pinned, torch=str(
-                        pinned.get("torch"))):
-                    raise RuntimeError("Resume requires the same runtime versions")
-                print("PC_FAST_SETUP", json.dumps({"warm_reuse": 1.0}), flush=True)
-                from .fast_v2.triton_cache import TritonCache
-
-                self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
-                                                   provenance={"worker_bundle": self.job.get("bundle_sha256")})
-                if self.triton is not None:
-                    _restore_triton(self.triton)
-            elif fast and real:
-                # Same dependency/hash checks as below, overlapped with model loading (see fast_v2/setup.py).
-                from .fast_v2.setup import fast_load
-
-                from .fast_v2 import FastConfig
-                from .fast_v2.precision import linear_attention_backend
-
-                from .fast_v2.staged import early_features, verify_readers
-                from .fast_v2.triton_cache import TritonCache
-
-                staged, readers = early_features(), verify_readers()
-                # Before torch/Triton compile anything: point Triton at a private, per-job directory.
-                self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
-                                                   provenance={"worker_bundle": self.job.get("bundle_sha256")})
-                timings = {}
-                if not staged:
-                    deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
-                                             timings=timings, precision=FastConfig.from_env().precision,
-                                             **({"readers": readers} if readers else {}))
-                    print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in timings.items()}), flush=True)
-                    print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
-                    if self.triton is not None:  # After the weights passed their hash checks, before the first batch.
-                        _restore_triton(self.triton)
-                else:
-                    # Staged: the Triton restore overlaps the model load too and is joined before Qwen is usable.
-                    from concurrent.futures import ThreadPoolExecutor
-
-                    restorer = ThreadPoolExecutor(1, thread_name_prefix="triton-restore")
-                    restoring = restorer.submit(_restore_triton, self.triton) if self.triton is not None else None
-                    restorer.shutdown(wait=False)
-
-                    def ready(values):  # Runs once Qwen is loaded, verified and the cache restored.
-                        print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in values.items()}), flush=True)
-                        print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
-                        self.state["model_initialization_seconds"] = max(
-                            self.state.get("model_initialization_seconds", 0), before + time.perf_counter() - started)
-
-                    deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
-                                             timings=timings, precision=FastConfig.from_env().precision,
-                                             readers=readers, staged=True, on_ready=ready,
-                                             before_ready=(restoring.result,) if restoring is not None else ())
-                    print("PC_FAST_STAGED", json.dumps({"helpers_ready": round(timings.get("helpers_ready", 0), 2),
-                                                        "verify_readers": readers}), flush=True)
-            else:
-                deps = prepare_runtime(self.work, job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
-                loaded = None
-            runtime = dict(deps, torch=str(deps["torch"]))
-            if self.state.get("runtime") not in (None, runtime):
-                raise ValueError("Background worker runtime has changed")
-            self.state["runtime"] = runtime
-            self.deps = deps
-            self.runtime = loaded if loaded is not None else load_runtime(config)
-            # max(): a staged load may already have recorded the (later) moment Qwen became usable.
-            self.state["model_initialization_seconds"] = max(self.state.get("model_initialization_seconds", 0),
-                                                             before + time.perf_counter() - started)
+            Run.apply_loaded(self, Run.load_parts(self, config), config)
         return self.runtime
+
+    def preload_parts(self, config):
+        """``load_parts`` plus the model load itself, without touching the checkpoint state (start_early)."""
+        parts = Run.load_parts(self, config)
+        if parts["loaded"] is None:
+            parts["loaded"] = load_runtime(config)
+        return parts
+
+    def load_parts(self, config):
+        """Load and verify the models; no checkpoint state is written here (see ``apply_loaded``)."""
+        started = time.perf_counter()
+        before = self.state.get("model_initialization_seconds", 0)
+        job = self.job
+        if job.get("resume_runtime") == {"initialized": False}:
+            # The parent sentinel remains part of the verified checkpoint identity.
+            job = dict(job, resume_runtime=self.state.get("runtime"))
+        from . import production_worker, runtime_v2
+
+        real = prepare_runtime is production_worker.prepare_runtime and load_runtime is runtime_v2.load_runtime
+        fast = os.environ.get("PC_ENGINE", "v2").strip() == "fast"
+        warm_key = None
+        if fast and real and os.environ.get("PC_FAST_WARM_REUSE", "0").strip() == "1":
+            warm_key = self.warm_key = _warm_key(self.job, config)
+        if warm_key is not None and _WARM.get("key") == warm_key:
+            # Same container, same code, configuration and models: already loaded and verified here.
+            deps, loaded = _WARM["deps"], _WARM["runtime"]
+            pinned = job.get("resume_runtime")  # prepare_runtime's resume check, which this path skips.
+            if pinned is not None and dict(deps, torch=str(deps["torch"])) != dict(pinned, torch=str(
+                    pinned.get("torch"))):
+                raise RuntimeError("Resume requires the same runtime versions")
+            print("PC_FAST_SETUP", json.dumps({"warm_reuse": 1.0}), flush=True)
+            from .fast_v2.triton_cache import TritonCache
+
+            self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
+                                               provenance={"worker_bundle": self.job.get("bundle_sha256")})
+            if self.triton is not None:
+                _restore_triton(self.triton)
+        elif fast and real:
+            # Same dependency/hash checks as below, overlapped with model loading (see fast_v2/setup.py).
+            from .fast_v2.setup import fast_load
+
+            from .fast_v2 import FastConfig
+            from .fast_v2.precision import linear_attention_backend
+
+            from .fast_v2.staged import early_features, verify_readers
+            from .fast_v2.triton_cache import TritonCache
+
+            staged, readers = early_features(), verify_readers()
+            # Before torch/Triton compile anything: point Triton at a private, per-job directory.
+            self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
+                                               provenance={"worker_bundle": self.job.get("bundle_sha256")})
+            timings = {}
+            if not staged:
+                deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
+                                         timings=timings, precision=FastConfig.from_env().precision,
+                                         **({"readers": readers} if readers else {}))
+                print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in timings.items()}), flush=True)
+                print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
+                if self.triton is not None:  # After the weights passed their hash checks, before the first batch.
+                    _restore_triton(self.triton)
+            else:
+                # Staged: the Triton restore overlaps the model load too and is joined before Qwen is usable.
+                from concurrent.futures import ThreadPoolExecutor
+
+                restorer = ThreadPoolExecutor(1, thread_name_prefix="triton-restore")
+                restoring = restorer.submit(_restore_triton, self.triton) if self.triton is not None else None
+                restorer.shutdown(wait=False)
+
+                def ready(values):  # Runs once Qwen is loaded, verified and the cache restored.
+                    print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in values.items()}), flush=True)
+                    print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
+                    Run.record_initialization(self, before + time.perf_counter() - started)
+
+                deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
+                                         timings=timings, precision=FastConfig.from_env().precision,
+                                         readers=readers, staged=True, on_ready=ready,
+                                         before_ready=(restoring.result,) if restoring is not None else ())
+                print("PC_FAST_STAGED", json.dumps({"helpers_ready": round(timings.get("helpers_ready", 0), 2),
+                                                    "verify_readers": readers}), flush=True)
+        else:
+            deps = prepare_runtime(self.work, job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
+            loaded = None
+        return {"deps": deps, "loaded": loaded, "started": started, "before": before}
+
+    def apply_loaded(self, parts, config):
+        """Record the loaded runtime in the checkpoint state (main thread only). Same order and checks as before:
+        the runtime identity is compared before a deferred (non-fast) model load."""
+        deps = parts["deps"]
+        runtime = dict(deps, torch=str(deps["torch"]))
+        if self.state.get("runtime") not in (None, runtime):
+            raise ValueError("Background worker runtime has changed")
+        self.state["runtime"] = runtime
+        self.deps = deps
+        self.runtime = parts["loaded"] if parts["loaded"] is not None else load_runtime(config)
+        self.applied = True
+        # max(): a staged load may already have recorded the (later) moment Qwen became usable.
+        Run.record_initialization(self, parts["before"] + time.perf_counter() - parts["started"])
+
+    def record_initialization(self, seconds):
+        """model_initialization_seconds, written to the state only once the runtime is applied (a preloaded runtime
+        discarded by a stop never changes the checkpoint state)."""
+        self.pending_initialization = max(getattr(self, "pending_initialization", 0) or 0, seconds)
+        if getattr(self, "applied", True):
+            self.state["model_initialization_seconds"] = max(self.state.get("model_initialization_seconds", 0),
+                                                             self.pending_initialization)
 
     def process(self, phase, job, rows):
         pointer = self.state.get(phase, {})
         if pointer and (pointer["outcome"] == "COMPLETED" or self.should_stop()):
             return self.restore(phase, job, rows)[1]
         media = self.retry_media if phase == "retry" else self.media
+        if os.environ.get("PC_ENGINE", "v2").strip() == "fast":
+            self.start_early(engine_config(job, self.work / "models").runtime)
         build = make_engine if os.environ.get("PC_ENGINE", "v2").strip() == "fast" else ClassificationEngine
         options = _engine_options(phase) if build is make_engine else {}
         engine = build(self.work / phase, load_row=media.load_row,

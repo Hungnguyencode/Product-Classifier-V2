@@ -159,7 +159,7 @@ class ModalTransport:
             if receipt:
                 if (not receipt_matches(job, receipt) or call_id not in (None, receipt["call_id"])
                         or job.get("modal_function_id") not in (None, receipt["function_id"])):
-                    return {"state": "UNKNOWN"}
+                    return {"state": "UNKNOWN", "unknown_reason": "RECEIPT_MISMATCH"}
                 call_id = receipt["call_id"]
                 current.update(modal_call_id=call_id, modal_function_id=receipt["function_id"])
                 state = receipt["state"]
@@ -194,9 +194,9 @@ class ModalTransport:
                         return dict(current, state="FAILED")
                     raise
             # A completed SDK call without a verified publication receipt is ambiguous.
-            return dict(current, state="UNKNOWN")
-        except Exception:
-            return {"state": "UNKNOWN"}
+            return dict(current, state="UNKNOWN", unknown_reason="CALL_DONE_NO_RECEIPT")
+        except Exception as exc:
+            return {"state": "UNKNOWN", "unknown_reason": type(exc).__name__[:64]}
 
     def fetch_artifact(self, job, payload):
         try:

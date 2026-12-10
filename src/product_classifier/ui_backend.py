@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -27,6 +28,10 @@ from typing import Any, Callable, Protocol
 
 from . import user_messages
 from .engine_v2 import _lease
+
+# One INFO line per observed state change of a Cloud job (desktop.log): separates provider queueing, worker run,
+# artifact download and local sync. Job id, states, durations and exception type names only.
+timeline = logging.getLogger("product_classifier.timeline")
 from .io import ExportSummary, export_results
 from .production import ProductionBackend, ProductionConfig
 from .remote import RemoteError, kaggle_cli
@@ -753,6 +758,25 @@ class C05ProductionEngineAdapter:
                                   detail=f"Local job {active[0]} remains {active[1]}."
                                   if re.fullmatch(r"[0-9a-f]{16}", active[0]) else None)
 
+    @staticmethod
+    def _log_transition(job_id, previous, snap, fetch_seconds):
+        state = str(snap.get("state", "UNKNOWN"))
+        if state == previous or not re.fullmatch(r"[0-9a-f]{16}", str(job_id)):
+            return
+        spawned = snap.get("modal_spawn_started_at")
+        since = (round(time.time() - spawned, 1) if type(spawned) in (int, float) and math.isfinite(spawned)
+                 else None)
+        detail = {"attempt": snap.get("attempt"), "since_spawn_s": since}
+        if fetch_seconds is not None:
+            detail["fetch_s"] = fetch_seconds
+        reason = snap.get("unknown_reason")
+        if state == "UNKNOWN" and isinstance(reason, str) and re.fullmatch(r"[A-Za-z_]{1,64}", reason):
+            detail["reason"] = reason
+        progress = snap.get("background_progress")
+        if isinstance(progress, dict) and type(progress.get("processed")) is int:
+            detail["processed"] = progress["processed"]
+        timeline.info("Job %s: %s -> %s %s", job_id, previous or "-", state, json.dumps(detail, sort_keys=True))
+
     def _stopped_jobs(self):
         """Stopped, resumable, not abandoned jobs (local files only, no network): (binding triple, public summary)."""
         found = []
@@ -1252,14 +1276,19 @@ class C05ProductionEngineAdapter:
         if snap.get("state") in ("SUBMITTING", "QUEUED", "RUNNING", "UNKNOWN") or (
                 self.profiles is None and snap.get("state") == "PREPARED"):
             snap = backend.poll()
+        fetch_seconds = None
         if snap.get("state") == "OUTPUT_READY":
+            tick = time.monotonic()
             try:
                 snap = backend.fetch_results()
             except RemoteError:
                 if snap.get("provider") != "modal":
                     raise
-                snap = dict(snap, state="UNKNOWN", last_known_state="OUTPUT_READY")
+                snap = dict(snap, state="UNKNOWN", last_known_state="OUTPUT_READY", unknown_reason="ARTIFACT_FETCH")
+            fetch_seconds = round(time.monotonic() - tick, 2)
 
+        previous = self._last_observed_remote_state.get(job_id)
+        self._log_transition(job_id, previous, snap, fetch_seconds)
         self._last_observed_remote_state[job_id] = str(snap.get("state", "UNKNOWN"))
         if job_id not in self._started_at:
             self._started_at[job_id] = time.monotonic()
