@@ -20,6 +20,7 @@ import modal
 from product_classifier import modal_app_entry as entry
 
 TIMEOUT_MIN = int(os.environ.get("PC_BENCH_TIMEOUT_MIN", "20"))
+GPU = os.environ.get("PC_BENCH_GPU", "T4")
 CACHE = Path("/c05-models")
 _HERE = Path(__file__).resolve().parent
 image = (entry.image
@@ -52,7 +53,7 @@ def _require_cached_weights():
         raise RuntimeError("Weights are not in the Volume (no download is attempted): " + ", ".join(missing))
 
 
-@app.function(image=image, gpu="T4", cpu=2.0, memory=8192, timeout=TIMEOUT_MIN * 60, startup_timeout=600,
+@app.function(image=image, gpu=GPU, cpu=2.0, memory=8192, timeout=TIMEOUT_MIN * 60, startup_timeout=600,
               retries=0, max_containers=1, min_containers=0, scaledown_window=2, single_use_containers=True,
               volumes={CACHE.as_posix(): entry.cache})
 def bench(payload: bytes, plan: dict) -> str:
@@ -84,7 +85,8 @@ def bench(payload: bytes, plan: dict) -> str:
     tick = time.perf_counter()
     if plan["setup"] == "parallel":
         from product_classifier.fast_v2.setup import fast_load
-        deps, runtime = fast_load(work, job, config, helper_cache=CACHE / "helpers", timings=timings)
+        deps, runtime = fast_load(work, job, config, helper_cache=CACHE / "helpers", timings=timings,
+                                  precision=plan.get("precision", "nf4"))
     else:  # Production sequential order, every stage timed (weight hash verification included).
         from contextlib import contextmanager
         from product_classifier import runtime_v2
@@ -125,8 +127,16 @@ def bench(payload: bytes, plan: dict) -> str:
             if gpu_helpers is None:
                 gpu_helpers = load_helpers(RuntimeConfig(str(work / "models"), (0,), clip_device="cuda:0"), torch)
             helpers = gpu_helpers
-        arm_runtime = Runtime(runtime.workers, helpers, runtime.devices)
-        options = {k: spec[k] for k in ("batch_size", "batch_wait_ms", "max_new_tokens", "arrival_wait_ms") if k in spec}
+        workers = runtime.workers
+        if spec.get("system_prompt"):  # Policy A/B: same weights, only the prompt differs.
+            from copy import copy
+
+            workers = tuple(copy(worker) for worker in workers)
+            for worker in workers:
+                worker.system_prompt = spec["system_prompt"]
+        arm_runtime = Runtime(workers, helpers, runtime.devices)
+        options = {k: spec[k] for k in ("batch_size", "batch_wait_ms", "max_new_tokens", "arrival_wait_ms",
+                                        "classify_threads", "precision") if k in spec}
         options.pop("batch_size", None)
         if spec.get("router") == "shadow":
             options["router"] = RouterConfig(mode="shadow")
@@ -138,7 +148,7 @@ def bench(payload: bytes, plan: dict) -> str:
                          batch_size=spec.get("batch_size", 8), sample_gpu=_sampler,
                          fast_options=options, cache_path=cache)
         after = resource.getrusage(resource.RUSAGE_SELF)
-        report.update(spec=spec, tokens=dict(TOKEN_STATS), cpu_seconds=(after.ru_utime + after.ru_stime) - (usage.ru_utime + usage.ru_stime),
+        report.update(spec={k: v for k, v in spec.items() if k != "system_prompt"}, tokens=dict(TOKEN_STATS), cpu_seconds=(after.ru_utime + after.ru_stime) - (usage.ru_utime + usage.ru_stime),
                       peak_rss_mib=after.ru_maxrss / 1024,
                       vram_peak_bytes={"allocated": torch.cuda.max_memory_allocated(0), "reserved": torch.cuda.max_memory_reserved(0)})
         caches[name] = str(work / name / "fast" / "features.sqlite3") if kind == "fast" else None
