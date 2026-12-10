@@ -16,6 +16,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from verification.perf.metrics import load_truth, score
+
 MAX_BUDGET_USD = 0.50
 RC26_REF = "v0.4.0-rc.26"
 POLICIES = {"rc26": "775a6ae0eaa48b97b9db948eadc6e30d745e587637b413fbd1716e53690a506e",
@@ -127,11 +129,12 @@ def main(argv=None):
 
     reports, spent = run_arms(arms, args.work, call_arm, usd_per_hour=args.usd_per_hour,
                               timeout_minutes=args.timeout_minutes, budget_usd=args.budget_usd)
-    print(json.dumps(summarize(reports, spent), indent=1))
+    truth_path = args.snapshot.with_name("truth.csv")  # Written beside the snapshot by rc27_sample (human labels).
+    print(json.dumps(summarize(reports, spent, load_truth(truth_path) if truth_path.exists() else None), indent=1))
     return 0 if len(reports) == len(arms) else 1
 
 
-def summarize(reports, spent):
+def summarize(reports, spent, truth=None):
     """Aggregates only: no row text leaves this function."""
     summary = {"estimated_spend_usd": round(spent, 4), "arms": {}}
     rows = {}
@@ -146,6 +149,9 @@ def summarize(reports, spent):
             "setup_seconds": result["timings"].get("setup_total"), "gpu": report["gpu"],
             "media_seconds": report["stage_seconds"].get("media_seconds"), "tokens": report.get("tokens"),
         }
+        if truth:  # Human labels only; the split is the leakage-safe one of qa_audit.
+            summary["arms"][name]["human"] = {split: score(report["rows"], truth, split)
+                                              for split in ("calibration", "test")}
     if len(rows) == 2:
         old, new = rows["rc26"], rows["rc27"]
         summary["changed_labels"] = sum(old[i]["classification"] != new[i]["classification"] for i in old)

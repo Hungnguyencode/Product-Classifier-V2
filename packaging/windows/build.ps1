@@ -54,6 +54,7 @@ foreach ($file in $workerFiles.Split(' ')) {
 $prevPyPath = $env:PYTHONPATH
 $env:PYTHONPATH = "$root/src"
 try {
+    # PIL is excluded: the Desktop never decodes images (the worker does); only icon.py uses it, at build time.
     & $Python -m PyInstaller --noconfirm --clean --noupx --onedir --windowed --name ProductClassifierV2 `
         --workpath "$stage/work" --distpath "$stage/dist" --specpath $stage --paths "$root/src" `
         --icon $icon --version-file $resource --add-data "${icon}:." --collect-data product_classifier `
@@ -61,7 +62,7 @@ try {
         --collect-submodules aiohttp --copy-metadata modal --hidden-import modal `
         --hidden-import aiohttp.web --hidden-import webview.platforms.winforms `
         --hidden-import webview.platforms.edgechromium --hidden-import clr --copy-metadata pywebview `
-        --copy-metadata pythonnet @dataArgs "$PSScriptRoot/desktop.py"
+        --copy-metadata pythonnet --exclude-module PIL @dataArgs "$PSScriptRoot/desktop.py"
     if ($LASTEXITCODE) { throw 'PyInstaller failed' }
 } finally {
     $env:PYTHONPATH = $prevPyPath

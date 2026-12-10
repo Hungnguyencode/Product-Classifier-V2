@@ -1,4 +1,5 @@
 # HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
+> **RC.27 (10/12/2026, ứng viên, chưa đo GPU, chưa deploy):** nhánh `claude/rc27-policy-c`, cắt từ `origin/main`. Xem [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md). Bản bàn giao đã nghiệm thu vẫn là RC.26 bên dưới.
 
 Cập nhật 05/12/2026. **RC.26 (`0.4.0-rc.26`) là bản ứng viên bàn giao hiện hành.** RC.26 = RC.25 Desktop Edition + engine nhanh `fast_v2` trên **một GPU L4** (profile `l4-v19`) + Recovery thích ứng. Bản này đã chạy production trên toàn bộ 4.409 sản phẩm, và phần tối ưu hiệu năng đã đóng.
 - Ghi chú phát hành: [RELEASE_NOTES_RC26.md](RELEASE_NOTES_RC26.md)

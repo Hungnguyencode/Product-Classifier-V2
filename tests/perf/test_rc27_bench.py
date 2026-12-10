@@ -71,11 +71,15 @@ def test_both_policy_prompts_match_their_pinned_hashes():
 
 def test_summary_counts_label_changes_without_row_text():
     def result(name, labels):
-        rows = [{"row_index": i, "classification": label, "needs_review": label is None} for i, label in enumerate(labels)]
+        rows = [{"row_index": i, "classification": label, "needs_review": label is None,
+                 "status": "completed" if label else "failed"} for i, label in enumerate(labels)]
         return {"timings": {}, "arms": {name: {"rows": rows, "seconds": 10.0, "gpu": None, "stage_seconds": {}}}}
 
     summary = summarize({"rc26": result("rc26", ["PER", None]), "rc27": result("rc27", ["FIX", None])}, 0.1)
     assert summary["changed_labels"] == 1 and summary["arms"]["rc27"]["FAILED"] == 1
+    scored = summarize({"rc27": result("rc27", ["PER", "FIX"])}, 0.1,
+                       {0: ("PER", "test"), 1: ("FIX", "calibration")})["arms"]["rc27"]["human"]
+    assert scored["test"]["per"]["PER"]["recall"] == 1 and scored["calibration"]["accuracy"] == 1
 
 
 def test_sample_strata_use_human_labels_and_are_deterministic():

@@ -30,3 +30,6 @@ Notebook cell 15 (Resume cell 17) là nguồn V1: prompt có ngoại lệ illust
 - Ảnh pet stock vs pet cá nhân, ảnh xe/nhà, tranh realistic có tên mơ hồ: PO phân xử qua evidence trước khi chốt test oracle.
 - Nhiều ảnh FIX + một PER: PER; toàn ảnh lỗi: failed rỗng; ảnh lỗi xen ảnh hợp lệ: nhãn hợp lệ và metadata lỗi.
 Các fixture là kỳ vọng policy, không phải phép đo model. FN78 chỉ để phân tích phát triển, không dùng làm independent test.
+
+## RC.27: `v2-rc27-qa-refined-3` (Experiment C), policy hiện hành của V2
+Nguyên văn nằm trong `policy_v2.SYSTEM_PROMPT` (SHA256 `5c304bc3…f0d8`, khóa bằng `tests/parity/test_policy_rc27.py`). Tiêu chí nghiệp vụ: FIX là artwork làm sẵn, bán nguyên trạng cho nhiều người (gồm athlete/celebrity merch, fan art); PER có nội dung làm riêng cho một khách. Tên hoặc số nằm trong bố cục merchandise công khai không tự thành PER. Điều này thay cho quy tắc "tên riêng luôn là PER" ở trên, vốn của RC.26 trở về trước. Cờ rà soát và trần confidence (`classifier_v2.hard_case`) không đổi nhãn. FAILED không có nhãn.
