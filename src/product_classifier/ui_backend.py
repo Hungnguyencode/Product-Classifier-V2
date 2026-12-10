@@ -660,10 +660,16 @@ class C05ProductionEngineAdapter:
                         if re.fullmatch(r"[0-9a-f]{16}", str(job.get("job_id"))) else None))
             credentials = self.profiles.credentials(profile)
             previous = self._connection
+            release_connection = False
             if previous and previous[0].id == profile_id:
                 if not (getattr(self._connection[1], "reconcile_only", False)
                         or getattr(self._connection[1], "legacy_worker", False)):
-                    raise ConnectionError("PROFILE_IN_USE")
+                    if action == "update_ai":
+                        raise ConnectionError("PROFILE_IN_USE")
+                    # Re-confirming the connected profile's approval or media scope: no job is active or paused
+                    # (checked above), so the connection is released below as Disconnect would, and the UI reconnects
+                    # through the normal verified Connect once the setup finishes.
+                    release_connection = True
             inspection = self._inspections.get(profile_id) or {}
             worker_mismatch = inspection.get("readiness_state") == "WORKER_VERSION_MISMATCH"
             if action == "update_ai":
@@ -702,7 +708,7 @@ class C05ProductionEngineAdapter:
                 runner = lambda saved, pair: guided_setup(
                     saved, pair, directory=self.profiles.directory, action=action,
                     hosts=hosts, upload_sha256=upload_sha256)
-            return self._get_setup_manager().start(
+            started = self._get_setup_manager().start(
                 action=action,
                 profile=profile,
                 credentials=credentials,
@@ -710,6 +716,12 @@ class C05ProductionEngineAdapter:
                 acknowledge_cost_and_permissions=acknowledge_cost_and_permissions,
                 guided_runner=runner,
             )
+            if release_connection and self._connection is previous:
+                self._connection = None
+                self._connection_error = None
+                close_client(previous[1].client)
+                started = dict(started, released_connection=True)
+            return started
 
     def _reconcile_update_jobs(self, profile, action):
         from .modal_connection import ConnectionError

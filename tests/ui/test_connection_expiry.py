@@ -170,3 +170,112 @@ def test_inspection_approval_ready_follows_expiry_and_network(tmp_path):
     assert inspect(profile, offline)["readiness_state"] == "NETWORK_UNAVAILABLE"
     assert inspect(profile, rejected)["readiness_state"] == "AUTHENTICATION_FAILED"
     assert inspect(profile, offline)["account_verified"] is False
+
+
+# --- One Thiết lập AI flow: re-confirming the connected profile no longer needs Disconnect, setup, Connect. ---
+
+def _setup(engine, profile_id="fresh", **overrides):
+    args = dict(action="setup_ai", confirm_workspace="ws", acknowledge_cost_and_permissions=True,
+                hosts=("cdn.example.com",), upload_sha256="a" * 64, expected_app="pc-c05-r03-v1",
+                expected_environment="main")
+    args.update(overrides)
+    return engine.start_workspace_setup(profile_id, **args)
+
+
+def _wait(engine, setup_id):
+    import time
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        snap = engine.get_workspace_setup(setup_id)
+        if snap["state"] in ("COMPLETED", "FAILED"):
+            return snap
+        time.sleep(0.01)
+    raise AssertionError("setup did not finish")
+
+
+@pytest.fixture
+def guided(workspace, monkeypatch):
+    runs = []
+
+    def fake_guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sha256=None):
+        # The real guided_setup checks the Owner/Manager role, writes the audit, updates the scope secret and redeploys
+        # the worker only on a fingerprint mismatch (tests/ui/test_modal_onboarding.py). Here: what the engine does.
+        runs.append({"profile": profile.id, "action": action, "hosts": hosts,
+                     "connected_during_setup": workspace.engine.connection_status()["state"]})
+        if workspace.behaviour.get("setup") is not None:
+            raise workspace.behaviour["setup"]
+        return {"audit_id": "audit-" + "f" * 32, "inspection": {"profile_id": profile.id}}
+
+    monkeypatch.setattr(mo, "guided_setup", fake_guided_setup)
+    workspace.runs = runs
+    return workspace
+
+
+def test_setup_on_the_connected_profile_releases_it_and_connect_restores_it(guided):
+    engine = guided.engine
+    assert engine.change_connection("select", "fresh")["state"] == "CONNECTED"
+    started = _setup(engine)
+    assert started["released_connection"] is True
+    assert engine.connection_status()["state"] == "DISCONNECTED"  # Released like Disconnect, before any provider change.
+    assert _wait(engine, started["setup_id"])["state"] == "COMPLETED"
+    assert guided.runs == [{"profile": "fresh", "action": "setup_ai", "hosts": ("cdn.example.com",),
+                            "connected_during_setup": "DISCONNECTED"}]
+    # The UI reconnects through the normal verified Connect; nothing is connected implicitly.
+    assert engine.connection_status()["state"] == "DISCONNECTED"
+    assert engine.change_connection("select", "fresh")["state"] == "CONNECTED"
+    assert guided.calls["connect"] == ["fresh", "fresh"]
+    assert _unchanged(guided)  # The fake setup writes nothing: credentials and profiles are untouched by the engine.
+
+
+def test_failed_setup_leaves_the_profile_reconnectable(guided):
+    engine = guided.engine
+    engine.change_connection("select", "fresh")
+    guided.behaviour["setup"] = mc.ConnectionError("ROLE_NOT_ALLOWED")
+    started = _setup(engine)
+    snap = _wait(engine, started["setup_id"])
+    assert snap["state"] == "FAILED" and snap["error"] == "ROLE_NOT_ALLOWED"
+    assert engine.change_connection("select", "fresh")["state"] == "CONNECTED"
+    assert _unchanged(guided)
+
+
+@pytest.mark.parametrize(("overrides", "code"), [
+    ({"acknowledge_cost_and_permissions": False}, "ADMIN_CONFIRMATION_REQUIRED"),
+    ({"confirm_workspace": "other"}, "ADMIN_CONFIRMATION_REQUIRED"),
+    ({"expected_app": "pc-other"}, "PROFILE_CHANGED"),
+    ({"action": "update_ai"}, "PROFILE_IN_USE"),
+])
+def test_refused_setup_keeps_the_connection(guided, overrides, code):
+    engine = guided.engine
+    engine.change_connection("select", "fresh")
+    with pytest.raises(mc.ConnectionError, match=f"^{code}$"):
+        _setup(engine, **overrides)
+    assert engine.connection_status()["state"] == "CONNECTED"
+    assert guided.runs == []
+
+
+def test_setup_never_releases_a_connection_with_a_job_running(guided, monkeypatch):
+    engine = guided.engine
+    engine.change_connection("select", "fresh")
+    monkeypatch.setattr(engine, "find_active_or_unknown_job", lambda: ("0123456789abcdef", "RUNNING"))
+    with pytest.raises(mc.ConnectionError, match="^JOB_ACTIVE_OR_UNKNOWN$"):
+        _setup(engine)
+    assert engine.connection_status()["state"] == "CONNECTED"
+    assert guided.runs == []
+
+
+def test_setup_on_another_profile_keeps_the_current_connection(guided):
+    engine = guided.engine
+    engine.change_connection("select", "fresh")
+    started = _setup(engine, "personal-rc5", hosts=())
+    assert "released_connection" not in started
+    assert _wait(engine, started["setup_id"])["state"] == "COMPLETED"
+    assert engine.connection_status()["profile_id"] == "fresh"
+
+
+def test_approval_summary_marks_guided_profiles(tmp_path):
+    guided_profile = mo.save_profile_entry(tmp_path, profile_id="g", workspace="ws", scope=_scope(),
+                                           expires_at="2099-01-01T00:00:00+00:00")
+    external = mo.save_profile_entry(tmp_path, profile_id="e", workspace="ws", scope=_scope("IT-APPROVAL-2026-001"),
+                                     expires_at="2099-01-01T00:00:00+00:00")
+    assert mo.profile_approval_summary(guided_profile)["guided"] is True
+    assert mo.profile_approval_summary(external)["guided"] is False

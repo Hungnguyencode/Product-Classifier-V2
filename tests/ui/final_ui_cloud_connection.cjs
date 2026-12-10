@@ -61,7 +61,7 @@ function createHarness() {
         handleSwitchProfile, renderSetupJobStatusHtml,
         handleModalCheck, handleModalDisconnect, handleOnboardingBrowserAuthStart, handleModalInspectProfile,
         handleModalDeleteProfile, openScopeDialog, handleWorkspaceSetupStart, modalResumeCheck, inspectCurrentDraft,
-        resetImportDraft, renderProcessing
+        resetImportDraft, renderProcessing, handleStartEngineJob, draftNeedsMediaScope
       };
     })();`,
     context
@@ -624,3 +624,78 @@ test('old worker: mismatch message stays and Cập nhật AI is offered; network
   assert.match(get('modalProfilesList').innerHTML, /Đã kết nối/);
 });
 
+
+test('new media hosts while connected: confirm in place, app releases and reconnects, no disconnect detour', async () => {
+  const { state, requests, get, renderCloudConnection, handleStartEngineJob, handleWorkspaceSetupStart, draftNeedsMediaScope } = createHarness();
+  const binding = { workspace: 'ws', app: 'pc-c05-r03-v1', environment: 'main' };
+  const ready = { ...EXPIRED_INSPECTION, approval_ready: true, approval_expired: false, readiness_state: 'READY', worker_compatible: true };
+  const guided = { ...EXPIRED_PROFILE, expires_at: '2099-01-01T00:00:00+00:00', media_hosts: ['policy.auto-https.internal'],
+    approval: { approved_for_ai: true, expired: false, guided: true }, last_inspection: ready };
+  const connected = { supported: true, state: 'CONNECTED', profiles: [guided], profile_id: 'personal-rc5', binding, error: null, can_start: true, busy: false };
+  state.modalConnection = { ...connected };
+  get('modalProfileSelect').value = 'personal-rc5';
+  get('modalScopeDialog').showModal = () => { get('modalScopeDialog').open = true; };
+  get('modalScopeDialog').close = () => { get('modalScopeDialog').open = false; };
+
+  // A file without HTTPS hosts, or a profile approved outside Thiết lập AI, never asks.
+  state.importDraft.validated = { job_id: 'up-1', media_sources: { hosts: [] } };
+  assert.equal(draftNeedsMediaScope('personal-rc5'), false);
+  state.importDraft.validated = { job_id: 'up-1', media_sources: { hosts: [{ hostname: 'cdn.example.com' }] } };
+  assert.equal(draftNeedsMediaScope('personal-rc5'), true);
+  state.modalConnection.profiles = [{ ...guided, approval: { ...guided.approval, guided: false } }];
+  assert.equal(draftNeedsMediaScope('personal-rc5'), false);
+  state.modalConnection.profiles = [{ ...guided, media_hosts: ['cdn.example.com'] }];
+  assert.equal(draftNeedsMediaScope('personal-rc5'), false);
+  state.modalConnection = { ...connected };
+
+  // While connected, the panel offers the confirmation directly.
+  renderCloudConnection();
+  assert.match(get('modalInspectionBox').innerHTML, /nguồn ảnh mới cần Owner\/Manager xác nhận/);
+  assert.match(get('modalInspectionBox').innerHTML, /data-setup-action="setup_ai">Xác nhận nguồn ảnh/);
+
+  // Start is refused by the backend; the confirmation opens instead of asking the user to disconnect.
+  const starting = handleStartEngineJob();
+  await serve(requests, [
+    [/engine\/start$/, { error: 'MEDIA_SCOPE_REQUIRED' }, 403],
+    [/\/api\/modal\/connection$/, connected],
+    [/./, {}],
+  ]);
+  await starting;
+  assert.doesNotMatch(get('startActionError').innerHTML, /ngắt kết nối/i);
+  assert.equal(get('modalScopeDialog').open, true);
+  assert.equal(state.view, 'settings');
+  assert.match(get('modalScopeDialogBody').innerHTML, /Xác nhận nguồn ảnh/);
+  assert.match(get('modalScopeDialogBody').innerHTML, /tự kết nối lại/);
+  assert.match(get('modalScopeDialogBody').innerHTML, /cdn\.example\.com/);
+  assert.equal(requests.some((r) => /connection\/disconnect$/.test(r.url)), false);
+
+  // Still nothing is sent without the Owner/Manager confirmation.
+  const before = requests.length;
+  get('setupAckCheckbox').checked = false;
+  await handleWorkspaceSetupStart();
+  assert.equal(requests.length, before);
+  get('setupAckCheckbox').checked = true;
+  let reconnected = false;
+  const confirming = handleWorkspaceSetupStart();
+  await serve(requests, [
+    [/onboarding\/setup\/start$/, { setup_id: 's2', state: 'COMPLETED', profile_id: 'personal-rc5', released_connection: true,
+      result: { inspection: ready } }],
+    [/connection\/select$/, (r) => {
+      assert.deepEqual(JSON.parse(r.options.body), { profile_id: 'personal-rc5' });
+      reconnected = true;
+      return connected;
+    }],
+    // The backend released the connection when the setup started; it is back only after the verified Connect.
+    [/\/api\/modal\/connection$/, () => (reconnected ? connected : { ...connected, state: 'DISCONNECTED', profile_id: null, binding: null })],
+    [/./, {}],
+  ]);
+  await confirming;
+  const sent = JSON.parse(requests.find((r) => /onboarding\/setup\/start$/.test(r.url)).options.body);
+  assert.equal(sent.action, 'setup_ai');
+  assert.deepEqual(sent.hosts, ['cdn.example.com']);
+  assert.equal(sent.upload_job_id, 'up-1');
+  assert.equal(requests.filter((r) => /connection\/select$/.test(r.url)).length, 1, 'reconnects once, through the verified Connect');
+  assert.equal(state.modalConnection.state, 'CONNECTED');
+  assert.equal(state.view, 'new', 'back to the start screen');
+  assert.equal(requests.filter((r) => /engine\/start$/.test(r.url)).length, 1, 'never starts a GPU job by itself');
+});

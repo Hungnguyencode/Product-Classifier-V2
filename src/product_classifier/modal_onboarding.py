@@ -245,6 +245,8 @@ def profile_approval_summary(profile: Profile) -> dict[str, Any]:
         "data_approval_valid": d_valid,
         "has_placeholder_approval": has_placeholder,
         "media_hosts_configured": bool(cfg.media_hosts),
+        # Approved through Thiết lập AI: jobs then also need their media hosts confirmed (MEDIA_SCOPE_REQUIRED).
+        "guided": w_raw.startswith("audit-"),
         # The approval references stay valid after the 7-day scope ends; only both together allow AI use.
         "expired": profile.expires_at <= datetime.now(timezone.utc),
     }
