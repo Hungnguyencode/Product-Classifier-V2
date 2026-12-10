@@ -13,10 +13,14 @@ Vào **Cài đặt & Kết nối** → **Cập nhật AI**. Chưa cập nhật t
 
 ### Khi hồ sơ ghi "Hết hạn phê duyệt"
 Mỗi lần Owner/Manager xác nhận trong Thiết lập AI có hiệu lực **7 ngày**. Hết hạn thì Kết nối báo "Phê duyệt dùng AI của hồ sơ này đã hết hạn". Token Modal, lịch sử phiên và kết quả không bị ảnh hưởng.
-1. (Nên làm) Nhập và kiểm tra tệp sẽ chạy trước, để gia hạn và xác nhận nguồn ảnh của tệp trong cùng một bước.
-2. Chọn hồ sơ, bấm **Thiết lập AI**. Có thể bấm mà không nhập tệp.
-3. Owner/Manager tick xác nhận. Ứng dụng gia hạn thêm 7 ngày; nếu worker còn là bản cũ thì cập nhật luôn (không tải lại model).
-4. Nếu đã gia hạn mà không kèm tệp, lúc bấm chạy ứng dụng sẽ yêu cầu xác nhận nguồn ảnh: **Ngắt kết nối**, nhập tệp, bấm **Thiết lập AI** để xác nhận nguồn, rồi Kết nối lại.
+1. Chọn hồ sơ, bấm **Thiết lập AI** (không cần nhập tệp).
+2. Owner/Manager tick xác nhận. Ứng dụng gia hạn thêm 7 ngày; nếu worker còn là bản cũ thì cập nhật luôn (không tải lại model).
+
+### Khi tệp có nguồn ảnh mới
+Hồ sơ được duyệt qua Thiết lập AI chỉ tải ảnh từ các host HTTPS đã được xác nhận.
+1. Nhập tệp, bấm chạy. Nếu tệp có host chưa xác nhận, ứng dụng mở hộp **Xác nhận nguồn ảnh** và liệt kê các host. Khi đang kết nối và đã nhập tệp, panel Cài đặt & Kết nối cũng có sẵn nút này.
+2. Owner/Manager tick xác nhận. Ứng dụng tạm ngắt kết nối, xác nhận, tự kết nối lại và quay về màn hình chạy. Phê duyệt được tính lại 7 ngày.
+3. Bấm chạy lại. Ứng dụng không tự chạy job.
 
 ### Các thông báo khác khi Kết nối
 - **Modal từ chối token:** đăng nhập lại Modal hoặc nhờ IT cấp lại token.
