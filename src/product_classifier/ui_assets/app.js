@@ -54,12 +54,13 @@
     UNKNOWN_PROFILE: "Hồ sơ Modal đã chọn không tồn tại trong cấu hình IT.",
     MISSING_CREDENTIALS: "Thiếu tệp chứng thực của hồ sơ đã chọn. Vui lòng liên hệ IT cấp phát đúng kênh bảo mật.",
     INVALID_CREDENTIALS: "Tệp chứng thực của hồ sơ không đúng định dạng yêu cầu.",
-    AUTHENTICATION_FAILED: "Xác thực với máy chủ Modal thất bại. Kiểm tra lại chứng thực do IT cấp.",
+    AUTHENTICATION_FAILED: "Modal từ chối token của hồ sơ này (token sai, đã bị thu hồi hoặc hết hạn). Đăng nhập lại Modal để tạo token mới hoặc nhờ IT cấp lại. Lịch sử phiên được giữ nguyên.",
+    NETWORK_UNAVAILABLE: "Không kết nối được tới máy chủ Modal (mạng, proxy, tường lửa hoặc Modal đang gián đoạn). Kiểm tra Internet rồi bấm Kết nối lại. Hồ sơ và token không bị thay đổi.",
     WORKSPACE_MISMATCH: "Workspace thực tế trên Modal không khớp với workspace khai báo trong hồ sơ.",
     DEPLOYMENT_UNAVAILABLE: "Ứng dụng AI trên workspace và môi trường đích chưa sẵn sàng hoặc chưa triển khai.",
     DEPLOYMENT_CHANGED: "Phiên bản triển khai trên Modal đã thay đổi so với lúc kết nối. Hãy ngắt và kết nối lại khi không có phiên chạy.",
     SCOPE_MISMATCH: "Phạm vi phê duyệt phía máy chủ Modal không khớp hồ sơ cục bộ.",
-    APPROVAL_EXPIRED: "Thời hạn phê duyệt của hồ sơ Modal này đã hết hiệu lực.",
+    APPROVAL_EXPIRED: "Phê duyệt dùng AI của hồ sơ này đã hết hạn (mỗi lần xác nhận có hiệu lực 7 ngày). Token Modal không bị ảnh hưởng. Owner hoặc Manager của workspace nhấn Thiết lập AI để gia hạn; không cần nhập tệp.",
     PROFILE_CHANGED: "Hồ sơ hoặc chứng thực cục bộ đã thay đổi kể từ lúc kết nối.",
     UNSUPPORTED_SDK_CONFIG: "Cấu hình Modal SDK cục bộ không đúng phiên bản hoặc endpoint chính thức.",
     CONNECTION_CHECK_FAILED: "Không thể xác minh kết nối hiện tại với máy chủ Modal.",
@@ -81,7 +82,7 @@
     SETUP_BUSY: "Đang có một tiến trình thiết lập hạ tầng khác đang chạy. Vui lòng chờ hoàn tất.",
     AUTH_CANCELLED: "Đã hủy phiên đăng nhập Modal qua trình duyệt.",
     BROWSER_AUTH_FAILED: "Đăng nhập Modal qua trình duyệt không thành công. Thử lại hoặc dùng cửa sổ chứng thực cục bộ.",
-    APPROVAL_REQUIRED: "Nhờ Owner hoặc Manager xác nhận trong Thiết lập AI.",
+    APPROVAL_REQUIRED: "Hồ sơ này chưa được phê duyệt dùng AI. Owner hoặc Manager của workspace nhấn Thiết lập AI để xác nhận.",
     MEDIA_SCOPE_REQUIRED: "Nguồn HTTPS mới cần quản trị viên xác nhận trong Thiết lập AI. Hãy ngắt kết nối trước khi đổi phạm vi.",
     WORKSPACE_ADMIN_REQUIRED: "Cần tài khoản Owner hoặc Manager của workspace trên Modal.",
     INVALID_SCOPE_SOURCES: "Nguồn ảnh trong tệp không hợp lệ.",
@@ -89,7 +90,7 @@
     INCOMPATIBLE_DEPLOYMENT: "Đích đang có ứng dụng không tương thích. Kiểm tra trong Nâng cao.",
     RESUMABLE_JOB_SCOPE_LOCKED: "Có phiên đang tạm dừng. Hãy Tiếp tục để hoàn tất, hoặc Bỏ phiên (kết quả đã lưu được giữ lại), rồi mới đổi tài khoản, thiết lập lại hoặc Cập nhật AI.",
     SETUP_REQUIRED: "Workspace này chưa có hạ tầng AI. Nhấn Thiết lập AI để cài đặt tự động.",
-    WORKER_VERSION_MISMATCH: "Worker Modal cũ. Chọn Cập nhật AI.",
+    WORKER_VERSION_MISMATCH: "Worker AI trên Modal là phiên bản khác với ứng dụng này. Bấm Cập nhật AI khi không có phiên đang chạy hoặc tạm dừng. Lịch sử phiên vẫn xem được.",
     UPDATE_ACTIVITY_UNKNOWN: "Chưa xác minh được các lượt trên Modal. Đối soát trước khi cập nhật.",
     UPDATE_NOT_REQUIRED: "Kiểm tra kết nối lại để xác nhận phiên bản hiện tại.",
   };
@@ -597,8 +598,9 @@
           errBox.innerHTML = `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(msg)}</div></div></div>`;
         }
         updateAdminDiag({ action: `modal_${action}`, status: resp.status, error: data.error || null });
-        if (action === "select" && ["SETUP_REQUIRED", "APPROVAL_REQUIRED"].includes(data.error) && body?.profile_id) {
-          setTimeout(() => handleModalInspectProfile(body.profile_id), 0);
+        if (action === "select" && ["SETUP_REQUIRED", "APPROVAL_REQUIRED", "APPROVAL_EXPIRED"].includes(data.error) && body?.profile_id) {
+          // Load the setup panel for the next step, but keep the error that explains why the connect failed.
+          setTimeout(() => handleModalInspectProfile(body.profile_id, { keepError: true }), 0);
         }
       } else {
         state.modalConnection = {
@@ -855,11 +857,11 @@
     return inspection?.profile_id === id ? inspection : selected?.last_inspection;
   }
 
-  async function handleModalInspectProfile(explicitProfileId) {
+  async function handleModalInspectProfile(explicitProfileId, options = {}) {
     const id = explicitProfileId || $("modalProfileSelect")?.value;
     if (!id || state.modalOnboarding.inspecting) return;
     state.modalOnboarding.inspecting = true;
-    showModalError("");
+    if (!options.keepError) showModalError("");
     renderCloudConnection();
     updateStartButtonsAvailability();
     try {
@@ -932,11 +934,13 @@
     }
     const draft = state.importDraft.validated;
     const hosts = draft?.media_sources?.hosts?.map(item => item.hostname) || [];
+    const expiredAt = (state.modalConnection.profiles || []).find((p) => p.profile_id === insp.profile_id)?.expires_at;
     $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Thiết lập AI cho Modal</h2>
       <p>Workspace: <strong>${escapeHtml(insp.actual_workspace)}</strong></p>
+      ${insp.approval_expired ? `<p><strong>Gia hạn phê duyệt.</strong> Phê duyệt trước đã hết hạn${expiredAt ? ` lúc ${escapeHtml(formatTimestampVi(expiredAt))}` : ""}. Xác nhận lại để dùng AI thêm 7 ngày. Không cần nhập tệp: nguồn ảnh sẽ được xác nhận khi bạn nhập tệp để chạy. Nếu worker trên Modal là phiên bản cũ, bước này cũng cập nhật worker (không tải lại model).</p>` : ""}
       <p>Ứng dụng chỉ triển khai và tải 4 model khi cần. Có thể phát sinh phí Modal.</p>
-      ${hosts.length ? `<details open><summary>${hosts.length} nguồn HTTPS từ tệp đã chọn sẽ thay phạm vi hiện tại</summary><ul class="onboarding-notes-list">${hosts.map(host => `<li>${escapeHtml(host)}</li>`).join("")}</ul></details>` : "<p>Thiết lập hạ tầng trước. Nguồn ảnh cần được xác nhận sau khi nhập tệp.</p>"}
-      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận chi phí và ${hosts.length ? "các nguồn dữ liệu trên" : "việc thiết lập hạ tầng"}.</label>`;
+      ${hosts.length ? `<details open><summary>${hosts.length} nguồn HTTPS từ tệp đã chọn sẽ thay phạm vi hiện tại</summary><ul class="onboarding-notes-list">${hosts.map(host => `<li>${escapeHtml(host)}</li>`).join("")}</ul></details>` : insp.approval_expired ? "" : "<p>Thiết lập hạ tầng trước. Nguồn ảnh cần được xác nhận sau khi nhập tệp.</p>"}
+      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận chi phí và ${hosts.length ? "các nguồn dữ liệu trên" : insp.approval_expired ? "việc gia hạn dùng AI" : "việc thiết lập hạ tầng"}.</label>`;
     state.modalOnboarding.confirmation = { action: "setup_ai", insp, draft, hosts };
     $("modalScopeDialog").showModal();
   }
@@ -2751,10 +2755,12 @@ Gõ đúng mã phiên để xác nhận:`, "");
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)
           : connected ? (canStartAI() ? "Đã kết nối · Sẵn sàng phân loại AI"
             : (outdated ? "Đã kết nối · Cần cập nhật AI để gửi phiên mới" : "Đã kết nối · Chưa thể gửi phiên mới"))
+            : insp.approval_expired ? "Phê duyệt AI đã hết hạn · Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày"
             : outdated ? "Worker Modal cần cập nhật"
+              : ready && insp.approval_ready === false ? "Chưa được phê duyệt dùng AI · Owner/Manager nhấn Thiết lập AI"
               : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
               : "Chưa có hạ tầng AI · Nhấn Thiết lập AI";
-        const button = !locked && (!connected || updateAvail) && insp.workspace_matches && (!ready || !insp.approval_ready || state.importDraft.validated)
+        const button = !locked && (!connected || updateAvail) && insp.workspace_matches && (!ready || !insp.approval_ready || insp.approval_expired || state.importDraft.validated)
           ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="${outdated ? "update_ai" : "setup_ai"}">${outdated ? "Cập nhật AI" : "Thiết lập AI"}</button>` : "";
         inspBox.innerHTML = `<div class="onboarding-panel">
           <div class="onboarding-panel-header"><strong>${escapeHtml(insp.actual_workspace || insp.expected_workspace)}</strong><span>${escapeHtml(title)}</span></div>
@@ -2777,7 +2783,11 @@ Gõ đúng mã phiên để xác nhận:`, "");
             ? `<span class="badge badge-per">Đã kết nối</span>`
             : p.has_credentials === false
               ? `<span class="badge badge-fail">Thiếu chứng thực</span>`
-              : `<span class="badge">Sẵn sàng</span>`;
+              : p.approval?.expired
+                ? `<span class="badge badge-fail" title="Hết hạn lúc ${escapeHtml(formatTimestampVi(p.expires_at))}">Hết hạn phê duyệt</span>`
+                : p.approval && p.approval.approved_for_ai === false
+                  ? `<span class="badge">Chưa phê duyệt AI</span>`
+                  : `<span class="badge">Sẵn sàng</span>`;
           const actionDisabled = Boolean(mc.busy || setupBusy || lockedByJob || p.has_credentials === false);
           const actionCell = isActive
             ? `<span style="font-size:0.78rem;color:var(--text-muted);">Đang dùng</span>`

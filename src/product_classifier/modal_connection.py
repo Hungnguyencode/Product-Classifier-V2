@@ -146,6 +146,25 @@ class ModalProfiles:
         return raw["token_id"], raw["token_secret"]
 
 
+_NETWORK_ERRORS = {"ConnectionError", "TimeoutError", "RetryTimeoutError", "StreamTerminatedError", "ClientClosed"}
+
+
+def lookup_failure_code(exc):
+    """Tell a rejected token from an unreachable Modal API when the first authenticated call fails.
+
+    Anything not recognisably a network failure stays AUTHENTICATION_FAILED, as before, so no error is softened.
+    """
+    if isinstance(exc, ConnectionError):
+        return exc.code
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    status = getattr(getattr(exc, "status", None), "name", "")
+    if "AuthError" in names or status in ("UNAUTHENTICATED", "PERMISSION_DENIED"):
+        return "AUTHENTICATION_FAILED"
+    if isinstance(exc, (OSError, TimeoutError)) or names & _NETWORK_ERRORS or status in ("UNAVAILABLE", "DEADLINE_EXCEEDED"):
+        return "NETWORK_UNAVAILABLE"
+    return "AUTHENTICATION_FAILED"
+
+
 def lookup_workspace(client):
     # SDK 1.6.4 requires retry=None when timeout is set, and TokenInfoGet reliably
     # returns workspace_name across both Starter/personal and Team workspaces.
@@ -304,8 +323,8 @@ def connect(
         try:
             client = sdk.Client.from_credentials(*credentials)
             workspace = workspace_lookup(client)
-        except Exception:
-            raise ConnectionError("AUTHENTICATION_FAILED") from None
+        except Exception as exc:
+            raise ConnectionError(lookup_failure_code(exc)) from None
         if workspace != profile.workspace:
             raise ConnectionError("WORKSPACE_MISMATCH")
         cfg = profile.config

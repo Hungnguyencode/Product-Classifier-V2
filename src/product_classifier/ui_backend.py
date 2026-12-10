@@ -756,7 +756,8 @@ class C05ProductionEngineAdapter:
         return snap
 
     def change_connection(self, operation, profile_id=None):
-        from .modal_connection import ConnectionError, close_client, connect, is_profile_approved_for_ai
+        from .modal_connection import (ConnectionError, close_client, connect, is_profile_approved_for_ai,
+                                       lookup_failure_code)
         from .modal_onboarding import discover_target, inspect_workspace, save_profile_entry
 
         with _submission_lock(self.jobs_root):
@@ -818,7 +819,11 @@ class C05ProductionEngineAdapter:
                     if active is not None:
                         transport = connect(profile, credentials)
                     else:
-                        target = discover_target(profile, credentials)
+                        try:
+                            target = discover_target(profile, credentials)
+                        except Exception as exc:
+                            # An unreachable Modal API is not a rejected token; say which one it is.
+                            raise ConnectionError(lookup_failure_code(exc)) from None
                         if target != profile:
                             profile = save_profile_entry(
                                 self.profiles.directory,
@@ -831,13 +836,17 @@ class C05ProductionEngineAdapter:
                         inspection = inspect_workspace(profile, credentials)
                         self._inspections[profile_id] = inspection
                         if not inspection.get("account_verified"):
-                            raise ConnectionError("AUTHENTICATION_FAILED")
+                            raise ConnectionError("NETWORK_UNAVAILABLE"
+                                                  if inspection.get("readiness_state") == "NETWORK_UNAVAILABLE"
+                                                  else "AUTHENTICATION_FAILED")
                         if not inspection.get("workspace_matches"):
                             raise ConnectionError("WORKSPACE_MISMATCH")
                         if not inspection.get("infrastructure_ready"):
                             raise ConnectionError("SETUP_REQUIRED")
                         # Connecting is a verification operation. Only the explicit setup
-                        # confirmation may grant or replace a server-side data scope.
+                        # confirmation may grant, renew or replace a server-side data scope.
+                        if is_profile_approved_for_ai(profile) and profile.expires_at <= datetime.now(timezone.utc):
+                            raise ConnectionError("APPROVAL_EXPIRED")
                         raise ConnectionError("APPROVAL_REQUIRED")
                 if active is not None:
                     if binding != transport.binding:

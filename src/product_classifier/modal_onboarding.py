@@ -40,6 +40,7 @@ from .modal_connection import (
     is_profile_approved_for_ai,
     is_real_approval,
     lookup_deployment,
+    lookup_failure_code,
     lookup_workspace,
     scope_sha,
     verify_scope_and_worker,
@@ -244,6 +245,8 @@ def profile_approval_summary(profile: Profile) -> dict[str, Any]:
         "data_approval_valid": d_valid,
         "has_placeholder_approval": has_placeholder,
         "media_hosts_configured": bool(cfg.media_hosts),
+        # The approval references stay valid after the 7-day scope ends; only both together allow AI use.
+        "expired": profile.expires_at <= datetime.now(timezone.utc),
     }
 
 
@@ -626,7 +629,7 @@ def inspect_workspace(
         "workspace_matches": False,
         "approval_expired": expired,
         "approval": approval_info,
-        "approval_ready": approval_info["approved_for_ai"],
+        "approval_ready": approval_info["approved_for_ai"] and not expired,
         "has_placeholder_approval": approval_info["has_placeholder_approval"],
         "environment": {
             "target": env_name,
@@ -672,8 +675,8 @@ def inspect_workspace(
         try:
             client = sdk.Client.from_credentials(tid, tsec)
             actual_ws = workspace_lookup(client)
-        except Exception:
-            result["readiness_state"] = "AUTHENTICATION_FAILED"
+        except Exception as exc:
+            result["readiness_state"] = lookup_failure_code(exc)
             return result
 
         result["actual_workspace"] = actual_ws

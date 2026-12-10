@@ -40,6 +40,7 @@ function createHarness() {
     document,
     setInterval: (cb) => cb,
     clearInterval: () => {},
+    setTimeout: (cb) => setTimeout(cb, 0),
     fetch: (url, options) => new Promise((done, reject) => {
       requests.push({
         url,
@@ -490,3 +491,136 @@ test('worker update makes Start follow the verified backend connection without a
   assert.match(get('headerModeBadge').textContent, /AI thật/);
   assert.equal(requests.some(r => r.url === '/api/modal/connection/select'), false);
 });
+
+// --- RC.27 acceptance: Connect must explain why it failed and offer the right next step. ---
+async function serve(requests, routes, rounds = 30) {
+  const served = new Set();
+  for (let i = 0; i < rounds; i += 1) {
+    // A real timer tick, so the app's own setTimeout callbacks run before the next round.
+    await new Promise((done) => setTimeout(done, 2));
+    for (const request of requests) {
+      if (served.has(request)) continue;
+      const route = routes.find(([pattern]) => pattern.test(request.url));
+      if (route) {
+        served.add(request);
+        request.respond(typeof route[1] === 'function' ? route[1](request) : route[1], route[2] || 200);
+      }
+    }
+  }
+}
+
+const EXPIRED_PROFILE = {
+  profile_id: 'personal-rc5', expected_workspace: 'ws', app: 'pc-c05-r03-v1', environment: 'main',
+  expires_at: '2026-12-09T17:49:46+00:00', has_credentials: true,
+  approval: { approved_for_ai: true, expired: true, has_placeholder_approval: false },
+};
+const EXPIRED_INSPECTION = {
+  profile_id: 'personal-rc5', expected_workspace: 'ws', actual_workspace: 'ws', account_verified: true,
+  workspace_matches: true, approval_ready: false, approval_expired: true, infrastructure_ready: true,
+  readiness_state: 'APPROVAL_EXPIRED', environment: { target: 'main', exists: true },
+  deployment: { app: 'pc-c05-r03-v1', exists: true, app_id: 'ap-fixture', deployment_version: 20 },
+};
+
+function disconnected(profiles) {
+  return { supported: true, state: 'DISCONNECTED', profiles, profile_id: null, binding: null, error: null, busy: false };
+}
+
+test('expired approval: error stays visible, account shows expiry, Thiết lập AI renews without a file', async () => {
+  const { state, requests, get, renderCloudConnection, handleModalSelect, openScopeDialog, handleWorkspaceSetupStart } = createHarness();
+  state.modalConnection = disconnected([EXPIRED_PROFILE]);
+  get('modalProfileSelect').value = 'personal-rc5';
+  renderCloudConnection();
+  assert.match(get('modalProfilesList').innerHTML, /Hết hạn phê duyệt/);
+  assert.doesNotMatch(get('modalProfilesList').innerHTML, />Sẵn sàng</);
+
+  const pending = handleModalSelect();
+  await serve(requests, [
+    [/connection\/select$/, { error: 'APPROVAL_EXPIRED' }, 400],
+    [/onboarding\/inspect$/, EXPIRED_INSPECTION],
+    [/\/api\/modal\/connection$/, { state: 'DISCONNECTED', profiles: [{ ...EXPIRED_PROFILE, last_inspection: EXPIRED_INSPECTION }], profile_id: null, binding: null, error: null }],
+    [/./, {}],
+  ]);
+  await pending;
+  assert.ok(requests.some((r) => /onboarding\/inspect$/.test(r.url)), 'setup panel is loaded for the next step');
+  // The automatic inspection must not wipe the reason the connect failed.
+  assert.match(get('modalConnErrorBox').innerHTML, /đã hết hạn/);
+  assert.match(get('modalConnErrorBox').innerHTML, /Thiết lập AI để gia hạn/);
+  const panel = get('modalInspectionBox').innerHTML;
+  assert.match(panel, /Phê duyệt AI đã hết hạn/);
+  assert.doesNotMatch(panel, /Nhấn Kết nối để sử dụng/);
+  assert.match(panel, /data-setup-action="setup_ai"/);
+  assert.equal(state.importDraft.validated ?? null, null, 'renewal must not require an imported file');
+
+  get('modalScopeDialog').showModal = () => {};
+  get('modalScopeDialog').close = () => {};
+  openScopeDialog('setup_ai');
+  assert.match(get('modalScopeDialogBody').innerHTML, /Gia hạn phê duyệt/);
+  assert.match(get('modalScopeDialogBody').innerHTML, /7 ngày/);
+  const before = requests.length;
+  get('setupAckCheckbox').checked = false;
+  await handleWorkspaceSetupStart();
+  assert.equal(requests.length, before, 'no renewal without explicit confirmation');
+  get('setupAckCheckbox').checked = true;
+  const started = handleWorkspaceSetupStart();
+  await new Promise(setImmediate);
+  const setup = requests.find((r) => /onboarding\/setup\/start$/.test(r.url));
+  assert.ok(setup);
+  const sent = JSON.parse(setup.options.body);
+  assert.equal(sent.action, 'setup_ai');
+  assert.deepEqual(sent.hosts, []);
+  assert.equal(sent.upload_job_id, null);
+  assert.equal(sent.acknowledge_cost_and_permissions, true);
+  assert.equal('token_secret' in sent, false);
+  setup.respond({ setup_id: 's1', state: 'RUNNING', profile_id: 'personal-rc5' });
+  await serve(requests, [[/./, { setup_id: 's1', state: 'RUNNING', profile_id: 'personal-rc5' }]], 3);
+  await started;
+});
+
+test('old worker: mismatch message stays and Cập nhật AI is offered; network and token errors are distinct', async () => {
+  const { state, requests, get, renderCloudConnection, handleModalSelect } = createHarness();
+  const valid = { ...EXPIRED_PROFILE, profile_id: 'fresh', expires_at: '2099-01-01T00:00:00+00:00', approval: { approved_for_ai: true, expired: false } };
+  const mismatch = { ...EXPIRED_INSPECTION, profile_id: 'fresh', approval_ready: true, approval_expired: false, readiness_state: 'WORKER_VERSION_MISMATCH', worker_compatible: false };
+  state.modalConnection = disconnected([valid]);
+  get('modalProfileSelect').value = 'fresh';
+  renderCloudConnection();
+  assert.match(get('modalProfilesList').innerHTML, />Sẵn sàng</);
+
+  let pending = handleModalSelect();
+  await serve(requests, [
+    [/connection\/select$/, { error: 'WORKER_VERSION_MISMATCH' }, 400],
+    [/\/api\/modal\/connection$/, { state: 'DISCONNECTED', profiles: [{ ...valid, last_inspection: mismatch }], profile_id: null, binding: null, error: null }],
+    [/./, {}],
+  ]);
+  await pending;
+  assert.match(get('modalConnErrorBox').innerHTML, /Cập nhật AI/);
+  assert.match(get('modalInspectionBox').innerHTML, /Worker Modal cần cập nhật/);
+  assert.match(get('modalInspectionBox').innerHTML, /data-setup-action="update_ai"/);
+  assert.equal(requests.some((r) => /onboarding\/inspect$/.test(r.url)), false);
+
+  for (const [code, text] of [['NETWORK_UNAVAILABLE', /Không kết nối được tới máy chủ Modal/], ['AUTHENTICATION_FAILED', /từ chối token/]]) {
+    state.modalConnection = disconnected([valid]);
+    const count = requests.length;
+    pending = handleModalSelect();
+    await serve(requests, [
+      [/connection\/select$/, { error: code }, 400],
+      [/\/api\/modal\/connection$/, { state: 'DISCONNECTED', profiles: [valid], profile_id: null, binding: null, error: null }],
+      [/./, {}],
+    ]);
+    await pending;
+    assert.match(get('modalConnErrorBox').innerHTML, text);
+    assert.equal(requests.slice(count).some((r) => /onboarding\/inspect$/.test(r.url)), false);
+  }
+
+  state.modalConnection = disconnected([valid]);
+  pending = handleModalSelect();
+  await serve(requests, [
+    [/connection\/select$/, { state: 'CONNECTED', profiles: [valid], profile_id: 'fresh', binding: { workspace: 'ws', app: 'pc-c05-r03-v1', environment: 'main' }, error: null, can_start: true }],
+    [/\/api\/modal\/connection$/, { state: 'CONNECTED', profiles: [valid], profile_id: 'fresh', binding: { workspace: 'ws', app: 'pc-c05-r03-v1', environment: 'main' }, error: null, can_start: true }],
+    [/./, {}],
+  ]);
+  await pending;
+  assert.equal(state.modalConnection.state, 'CONNECTED');
+  assert.equal(get('modalConnErrorBox').innerHTML, '');
+  assert.match(get('modalProfilesList').innerHTML, /Đã kết nối/);
+});
+
