@@ -9,7 +9,6 @@ timeouts; their worst case is reserved in ``spend.json`` before each one and mus
 
 import argparse
 import base64
-import hashlib
 import json
 import os
 import random
@@ -18,53 +17,15 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from verification.perf.bench_io import stream_snapshot
 from verification.perf.rc27_bench import GIB, GPU_L4, CPU_CORE, _write, read_truth
 
 DIAG_BUDGET_USD, TOTAL_BUDGET_USD = 0.15, 0.50
 OVERHEAD_USD = 0.008  # Image already built; Queue and egress are negligible. Billing showed $0.0001 egress.
 CPU_RATE = 4 * CPU_CORE + 12 * GIB  # USD/hour at the hard limits in modal_diag_app.
 GPU_RATE = GPU_L4 + 3 * CPU_CORE + 24 * GIB
-CHUNK, PARTITION_BYTES, BLOCK = 512 * 1024, 40 * 1024 * 1024, 1 << 23
+CHUNK, PARTITION_BYTES = 512 * 1024, 40 * 1024 * 1024
 SEED = 20261210
-_STRING = rb'"(?:[^"\\]|\\.)*"'
-_ENTRY = re.compile(rb'(' + _STRING + rb'): \["([A-Za-z0-9+/=]*)", (' + _STRING + rb')\](, |\}\})')
-
-
-def stream_snapshot(path):
-    """Yield the rows list first, then ``(url, base64 bytes, mime)`` per asset, holding one entry at a time."""
-    with open(path, "rb") as stream:
-        buffer = b""
-
-        def more():
-            nonlocal buffer
-            block = stream.read(BLOCK)
-            if not block:
-                raise ValueError("Snapshot is truncated")
-            buffer += block
-
-        while b'], "assets": {' not in buffer:
-            more()
-        marker = buffer.index(b'], "assets": {')
-        if buffer[:9] != b'{"rows": ':
-            raise ValueError("Unexpected snapshot")
-        yield json.loads(buffer[9:marker + 1])
-        position = marker + len(b'], "assets": {')
-        if buffer[position:position + 2] == b"}}":
-            return
-        while True:
-            found = _ENTRY.match(buffer, position)
-            if not found:
-                buffer, position = buffer[position:], 0
-                if len(buffer) > 40 * BLOCK:
-                    raise ValueError("Malformed asset entry")
-                more()
-                continue
-            yield json.loads(found[1]), found[2], json.loads(found[3])
-            position = found.end()
-            if found[4] == b"}}":
-                return
-
-
 def select(old_rows, new_rows, truth, controls=4):
     """Every row the new policy answered invalidly, then a few it answered correctly. Returns [(position, group)]."""
     failed = [i for i, row in enumerate(new_rows) if "QWEN_INVALID_OUTPUT" in row["errors"]]

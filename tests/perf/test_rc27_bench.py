@@ -19,7 +19,7 @@ class Clock:
 
 def test_worst_case_covers_startup_cpu_and_memory_limits_and_fits_the_budget():
     assert MAX_USD_PER_HOUR == pytest.approx(0.74 + 4 * 0.0473 + 24 * 0.008)
-    assert worst_case_usd(240, 18) == pytest.approx((240 + 1080) / 3600 * MAX_USD_PER_HOUR + 0.06)
+    assert worst_case_usd(240, 18) == pytest.approx((240 + 1080) / 3600 * MAX_USD_PER_HOUR + rc27_bench.OVERHEAD_USD)
     assert worst_case_usd(rc27_bench.STARTUP_SECONDS, rc27_bench.TIMEOUT_MINUTES) <= rc27_bench.MAX_BUDGET_USD
 
 
@@ -31,7 +31,7 @@ def test_the_call_gets_the_whole_billed_window_and_arms_are_saved(tmp_path):
         save({"name": "rc26", "report": {}})
         return {"ok": True}
 
-    assert guarded_run(tmp_path, call, budget_usd=0.5, startup_seconds=60, timeout_minutes=2) == {"ok": True}
+    assert guarded_run(tmp_path, call, budget_usd=0.25, startup_seconds=60, timeout_minutes=2) == {"ok": True}
     assert seen == [180] and list(load_arms(tmp_path)) == ["rc26"]
 
 
@@ -42,9 +42,9 @@ def test_a_second_run_that_could_pass_the_budget_never_starts(tmp_path):
         clock.now += seconds
         return None  # Cancelled after using the whole window.
 
-    guarded_run(tmp_path, call, budget_usd=0.5, clock=clock)
+    guarded_run(tmp_path, call, budget_usd=0.25, clock=clock)
     with pytest.raises(SystemExit, match="STOP"):
-        guarded_run(tmp_path, lambda *_: pytest.fail("must not start"), budget_usd=0.5, clock=clock)
+        guarded_run(tmp_path, lambda *_: pytest.fail("must not start"), budget_usd=0.25, clock=clock)
     assert json.loads((tmp_path / "spend.json").read_text())[0]["state"] == "failed"
 
 
@@ -56,12 +56,12 @@ def test_a_crash_leaves_the_run_charged(tmp_path):
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        guarded_run(tmp_path, crash, budget_usd=0.5, clock=clock)
+        guarded_run(tmp_path, crash, budget_usd=0.25, clock=clock)
     ledger = json.loads((tmp_path / "spend.json").read_text())
-    assert ledger[0]["usd"] == pytest.approx(600 / 3600 * MAX_USD_PER_HOUR + 0.06)
+    assert ledger[0]["usd"] == pytest.approx(600 / 3600 * MAX_USD_PER_HOUR + rc27_bench.OVERHEAD_USD)
 
 
-@pytest.mark.parametrize("budget", [0, 0.51, 5, 0.1])
+@pytest.mark.parametrize("budget", [0, 0.26, 5, 0.1])
 def test_budgets_above_half_a_dollar_or_below_the_worst_case_are_refused(tmp_path, budget):
     with pytest.raises((ValueError, SystemExit)):
         guarded_run(tmp_path, lambda *_: pytest.fail("must not start"), budget_usd=budget)

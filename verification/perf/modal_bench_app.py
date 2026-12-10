@@ -1,10 +1,10 @@
 """Ephemeral Modal app for the A/B benchmark (NOT the production app, never deployed).
 
 Reuses the production worker image and the existing weights Volume. HF/Transformers run offline, so a missing
-weight raises an error instead of downloading. One container runs every arm on identical frozen media.
+weight raises an error instead of downloading. One container runs every arm on identical frozen media, which arrives
+in small chunks through a temporary Queue.
 """
 
-import base64
 import gc
 import hashlib
 import json
@@ -12,8 +12,8 @@ import os
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event, Thread
 
 import modal
 
@@ -30,6 +30,7 @@ _HERE = Path(__file__).resolve().parent
 image = (entry.image
          .env({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
          .add_local_file(_HERE / "arms.py", "/root/verification/perf/arms.py")
+         .add_local_file(_HERE / "bench_io.py", "/root/verification/perf/bench_io.py")
          .add_local_file(_HERE / "metrics.py", "/root/verification/perf/metrics.py"))  # Namespace packages: no __init__.
 app = modal.App(f"{entry.NAME}-bench")
 
@@ -60,27 +61,29 @@ def _require_cached_weights():
 @app.function(image=image, gpu=GPU, cpu=CPU_CORES, memory=MEMORY_MIB, timeout=TIMEOUT_MIN * 60, startup_timeout=STARTUP_S,
               retries=0, max_containers=1, min_containers=0, scaledown_window=2, single_use_containers=True,
               volumes={CACHE.as_posix(): entry.cache})
-def bench(payload: bytes, plan: dict, progress=None) -> str:
-    """plan = {"setup": "sequential"|"parallel", "arms": [{"name", "kind": v2|fast, "batch_size", "batch_wait_ms",
+def bench(media, plan: dict, progress=None) -> str:
+    """``media``: Queue holding the chunks of plan["manifest"].
+
+    plan = {"rows", "manifest", "snapshot_sha256", "setup": "sequential"|"parallel", "arms": [{"name", "kind": v2|fast, "batch_size", "batch_wait_ms",
     "max_new_tokens", "clip_gpu", "router": "off"|"shadow", "cache_from": name, "system_prompt"}],
     "warmup_rows"}. ``progress`` (a Queue) receives each finished arm, so a cancelled run keeps them."""
     import resource
     import torch
-    from product_classifier.fast_v2.batching import TOKEN_STATS, reset_token_stats
+    from product_classifier.fast_v2 import batching
+    from product_classifier.fast_v2.batching import TOKEN_STATS, BatchedQwenV2Adapter, reset_token_stats
+    from product_classifier.fast_v2.classifier import FastClassifierV2
     from product_classifier.fast_v2.router import RouterConfig
     from product_classifier.runtime_v2 import MODEL_REVISIONS, Runtime, RuntimeConfig, load_helpers, load_runtime
     from product_classifier.fast_v2.precision import linear_attention_backend
     from verification.perf.arms import run_arm
+    from verification.perf.bench_io import Recorder, receive_media
 
     began = time.perf_counter()
     _require_cached_weights()
-    sha = hashlib.sha256(payload).hexdigest()
-    frozen = json.loads(payload)
-    rows = frozen["rows"]
-    packed, assets = frozen.pop("assets"), {}
-    for key in list(packed):  # Drop each base64 string once decoded: about 1 GB for a media-heavy snapshot.
-        raw, mime = packed.pop(key)
-        assets[key] = (base64.b64decode(raw, validate=True), mime)
+    sha, rows = plan["snapshot_sha256"], plan["rows"]
+    arriving = ThreadPoolExecutor(1)  # Assembled while the models load.
+    media_assets = arriving.submit(receive_media, media, plan["manifest"])
+    assets = {}
 
     def fetch(alias):
         if alias not in assets:
@@ -125,6 +128,9 @@ def bench(payload: bytes, plan: dict, progress=None) -> str:
         finally:
             runtime_v2._load_qwen, runtime_v2.load_helpers = original_qwen, original_helpers
     timings["setup_total"] = time.perf_counter() - tick
+    assets.update(media_assets.result())
+    arriving.shutdown()
+    timings["media_ready_after_start"] = time.perf_counter() - began
     factory = lambda _config: runtime
     gpu_helpers = None
     run_arm("v2", rows[:1], fetch, factory, work / "warm", dataset_sha=sha)  # Untimed CUDA/kernel warm-up.
@@ -157,6 +163,7 @@ def bench(payload: bytes, plan: dict, progress=None) -> str:
             timings[f"warmup_{len(warmed)}"] = time.perf_counter() - tick
 
     reports, caches = {}, {}
+    recorder = Recorder(batching, BatchedQwenV2Adapter, FastClassifierV2).__enter__()  # Container dies after.
     for spec in plan["arms"]:
         name, kind = spec["name"], spec["kind"]
         helpers = runtime.helpers
@@ -168,13 +175,16 @@ def bench(payload: bytes, plan: dict, progress=None) -> str:
         cache = caches.get(spec.get("cache_from"))
         usage = resource.getrusage(resource.RUSAGE_SELF)
         reset_token_stats()
+        recorder.take()  # Drop warm-up outputs.
         torch.cuda.reset_peak_memory_stats(0)
         report = run_arm(kind, rows, fetch, lambda _c, r=arm_runtime: r, work / name, dataset_sha=sha,
                          batch_size=spec.get("batch_size", 8), sample_gpu=_sampler,
                          fast_options=options, cache_path=cache)
         after = resource.getrusage(resource.RUSAGE_SELF)
         used = getattr(arm_runtime.workers[0], "system_prompt", None)  # Evidence of what this arm really ran.
+        forced = getattr(arm_runtime.workers[0], "forced_start", None)
         report.update(prompt_sha256=hashlib.sha256(used.encode()).hexdigest() if used else None,
+                      response_prefix=forced() if forced else "", records=recorder.take(),
                       spec={k: v for k, v in spec.items() if k != "system_prompt"}, tokens=dict(TOKEN_STATS), cpu_seconds=(after.ru_utime + after.ru_stime) - (usage.ru_utime + usage.ru_stime),
                       peak_rss_mib=after.ru_maxrss / 1024,
                       vram_peak_bytes={"allocated": torch.cuda.max_memory_allocated(0), "reserved": torch.cuda.max_memory_reserved(0)})

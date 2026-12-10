@@ -2,12 +2,15 @@
 
 One single-use container runs ``rc26 -> rc27 -> rc26b`` on the same frozen snapshot, weights, batch and precision,
 after a full-batch warm-up with both prompts. The two RC.26 arms bracket RC.27 so order effects and noise show.
+RC.26 runs with its own prompt and therefore without the forced JSON start of the packaged policy. Media is sent in
+small chunks, one asset in memory at a time; raw outputs stay in WORK_DIR, outside the repository.
 
 Cost ceiling: the container can live at most ``startup + timeout`` seconds (enforced by Modal and again by this
 client, which cancels and terminates), at a price bounded by the CPU/memory hard limits of the function. That
-worst case plus a fixed overhead is written to ``spend.json`` BEFORE the call and must fit in the budget.
+worst case plus a fixed overhead is written to ``spend.json`` BEFORE the call and must fit in the budget, and the
+charges of earlier runs (``--prior-usd``) plus the worst case must fit the total cap.
 
-    python -m verification.perf.rc27_bench SNAPSHOT.json WORK_DIR [--yes]
+    python -m verification.perf.rc27_bench SNAPSHOT.json WORK_DIR --prior-usd BILLED [--yes]
 """
 
 import argparse
@@ -20,15 +23,16 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from verification.perf.bench_io import send_media, stream_snapshot
 from verification.perf.metrics import score
 
-MAX_BUDGET_USD = 0.50
+MAX_BUDGET_USD, TOTAL_CAP_USD = 0.25, 0.56  # This run; all three RC.27 runs together.
 # `modal billing rates`, 2026-12-10, USD per hour. Re-check before another run.
 GPU_L4, CPU_CORE, GIB = 0.74, 0.0473, 0.008
 CPU_LIMIT, MEMORY_LIMIT_GIB = 4, 24  # Must equal modal_bench_app.CPU_CORES / MEMORY_MIB.
 MAX_USD_PER_HOUR = GPU_L4 + CPU_LIMIT * CPU_CORE + MEMORY_LIMIT_GIB * GIB
-OVERHEAD_USD = 0.06  # Image layer builds on the CPU builder and result egress.
-STARTUP_SECONDS, TIMEOUT_MINUTES, WARMUP_ROWS = 240, 18, 24
+OVERHEAD_USD = 0.015  # Image dependencies are already built; egress billed $0.0001 per run.
+STARTUP_SECONDS, TIMEOUT_MINUTES, WARMUP_ROWS = 90, 11, 24
 RC26_REF = "v0.4.0-rc.26"
 POLICIES = {"rc26": "775a6ae0eaa48b97b9db948eadc6e30d745e587637b413fbd1716e53690a506e",
             "rc27": "5c304bc3f1b97572aff76aaf31d5ee4799cee6e08570a7470d0ed9e2582af0d8"}
@@ -126,6 +130,17 @@ def _compare(old, new, truth):
             "fixed": {label: pairs[(False, True, label)] for label in ("PER", "FIX")}}
 
 
+def _outputs(records):
+    """Aggregates of the raw outputs (no text)."""
+    from product_classifier.policy_v2 import parse_assessment
+
+    tokens = sorted(r["output_tokens"] for r in records)
+    return {"records": len(records), "invalid": sum(parse_assessment(r["raw"]) is None for r in records),
+            "starting_with_forced_json": sum(r["raw"].startswith('{"classification":"') for r in records),
+            "stop_reasons": dict(Counter(r["stop"] for r in records)),
+            "output_tokens_median": tokens[len(tokens) // 2], "output_tokens_max": tokens[-1]}
+
+
 def summarize(items, truth=None, strata=None):
     """Aggregates only: no row text leaves this function. ``truth``: sample position -> human PER/FIX label."""
     summary, rows = {"arms": {}}, {}
@@ -149,7 +164,12 @@ def summarize(items, truth=None, strata=None):
             "padded_input_tokens": tokens.get("padded_prompt_tokens"), "batches": len(timeline),
             "gpu_busy_seconds": (report.get("perf") or {}).get("qwen_gpu_busy_seconds"),
             "batch_latency_median": sorted(b["seconds"] for b in timeline)[len(timeline) // 2] if timeline else None,
+            "rows_with_invalid_output": sum("QWEN_INVALID_OUTPUT" in row.get("errors", []) for row in report["rows"]),
+            "response_prefix": report.get("response_prefix"), "peak_rss_mib": report.get("peak_rss_mib"),
+            "vram_peak_bytes": report.get("vram_peak_bytes"),
         }
+        if report.get("records"):
+            arm["outputs"] = _outputs(report["records"])
         if truth:
             arm["human"] = _quality(report["rows"], truth)
             if strata:
@@ -184,16 +204,22 @@ def main(argv=None):
     cli.add_argument("snapshot", type=Path)
     cli.add_argument("work", type=Path)
     cli.add_argument("--budget-usd", type=float, default=MAX_BUDGET_USD)
+    cli.add_argument("--prior-usd", type=float, required=True, help="billed so far for the earlier RC.27 runs")
     cli.add_argument("--yes", action="store_true", help="confirm that spending on a Modal GPU is approved")
     args = cli.parse_args(argv)
+    if args.work.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
+        raise SystemExit("Raw outputs contain customer data: WORK_DIR must be outside the repository")
+    worst = worst_case_usd(STARTUP_SECONDS, TIMEOUT_MINUTES)
+    if args.prior_usd < 0 or args.prior_usd + worst > TOTAL_CAP_USD:
+        raise SystemExit(f"STOP: earlier ${args.prior_usd:.3f} + worst case ${worst:.3f} exceeds ${TOTAL_CAP_USD}")
     for name in ("PC_MODAL_APP", "PC_MODAL_ENVIRONMENT"):
         if not os.environ.get(name):
             raise SystemExit(f"Set {name} to the app/environment that already holds the weights Volume")
     prompts = {policy: prompt_at(policy) for policy in POLICIES}
     arms = [dict(ARM, name=name, system_prompt=prompts[policy]) for name, policy in ORDER]
     if not args.yes:
-        raise SystemExit(f"Dry run: {len(arms)} arms in one container, worst case "
-                         f"${worst_case_usd(STARTUP_SECONDS, TIMEOUT_MINUTES):.2f} (cap ${args.budget_usd:.2f}). "
+        raise SystemExit(f"Dry run: {len(arms)} arms in one container, worst case ${worst:.3f} (cap "
+                         f"${args.budget_usd:.2f}); total at most ${args.prior_usd + worst:.3f} of ${TOTAL_CAP_USD}. "
                          "Add --yes only after approval.")
 
     from product_classifier.deploy_profiles import apply_profile, resolve_profile
@@ -208,14 +234,19 @@ def main(argv=None):
     app = importlib.import_module("verification.perf.modal_bench_app")
     if (app.CPU_CORES[1], app.MEMORY_MIB[1]) != (CPU_LIMIT, MEMORY_LIMIT_GIB * 1024):
         raise SystemExit("Resource limits differ from the ones the cost ceiling assumes")
-    payload = args.snapshot.read_bytes()
-    digest = hashlib.sha256(payload).hexdigest()
-    plan = {"setup": "parallel", "precision": "bf16", "warmup_rows": WARMUP_ROWS, "arms": arms}
+    with args.snapshot.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
 
     def call(seconds, save):
         # Leaving app.run() stops the ephemeral app; nothing is deployed.
-        with modal.enable_output(), modal.Queue.ephemeral() as queue, app.app.run():
-            handle = app.bench.spawn(payload, plan, queue)
+        with modal.enable_output(), modal.Queue.ephemeral() as queue, modal.Queue.ephemeral() as media, app.app.run():
+            snapshot = stream_snapshot(args.snapshot)
+            rows = next(snapshot)
+            manifest = send_media(media, snapshot)  # No container exists yet: nothing is billed while uploading.
+            print(f"queued {len(manifest)} media", flush=True)
+            plan = {"setup": "parallel", "precision": "bf16", "warmup_rows": WARMUP_ROWS, "arms": arms, "rows": rows,
+                    "manifest": manifest, "snapshot_sha256": digest}
+            handle = app.bench.spawn(media, plan, queue)
             print("SPAWNED", handle.object_id, flush=True)
             result, deadline = None, time.monotonic() + seconds
 

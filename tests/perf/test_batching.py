@@ -159,6 +159,7 @@ def test_batched_adapter_pads_left_slices_prompts_and_restores_tokenizer():
     image = SimpleNamespace(copy=lambda: SimpleNamespace(thumbnail=lambda *a, **k: None))
     adapter = BatchedQwenV2Adapter(Processor(), Model(), torch, 0)
     adapter.max_new_tokens = 96
+    adapter.response_prefix = ""  # Padding and slicing only; the prefix is tested in test_response_prefix.
     assert adapter.generate_batch([image] * 3, ["a", "b", "c"], image_limit=512) == ["out3"] * 3
     assert seen["padding_side"] == "left" and seen["n"] == 3 and seen["max_new_tokens"] == 96
     assert seen["kwargs"]["padding"] is True and tokenizer.padding_side == "right"
@@ -225,6 +226,7 @@ def test_runaway_sample_is_regenerated_alone_and_finished_neighbours_are_untouch
     image = SimpleNamespace(copy=lambda: SimpleNamespace(thumbnail=lambda *a, **k: None))
     adapter = BatchedQwenV2Adapter(Processor(), Model(), torch, 0)
     adapter.max_new_tokens, adapter.first_pass_tokens = 10, 4
+    adapter.response_prefix = ""
     out = adapter.generate_batch([image] * 3, ["a", "b", "c"], image_limit=512)
     assert calls == [(3, 4), (1, 10)]  # Neighbours did not pay for the runaway's long decode.
     assert out == ["7|2|1|1", "7|8|9|10|11|12|2|1|1|1", "5|1|1|1"]  # An alternate end id (2) also counts as finished.

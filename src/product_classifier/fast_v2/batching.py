@@ -10,7 +10,7 @@ import time
 from collections import deque
 from threading import Condition, Event, Lock, Thread
 
-from ..runtime_v2 import QwenV2Adapter
+from ..runtime_v2 import QwenV2Adapter, start_answer
 
 
 TIMELINE_BATCHES = 32  # Per-batch telemetry for the first batches of each engine window (bounded log size).
@@ -102,6 +102,8 @@ class BatchedQwenV2Adapter(QwenV2Adapter):
                     conversations, tokenize=True, add_generation_prompt=True, return_dict=True,
                     return_tensors="pt", padding=True, enable_thinking=False,
                 ).to(self.device)
+                prefix = self.forced_start()
+                inputs = start_answer(self.torch, inputs, tokenizer, prefix)
                 two_pass = (not _full and len(images) > 1 and 0 < self.first_pass_tokens < self.max_new_tokens)
                 generated = self.model.generate(
                     **inputs, max_new_tokens=self.first_pass_tokens if two_pass else self.max_new_tokens,
@@ -109,9 +111,9 @@ class BatchedQwenV2Adapter(QwenV2Adapter):
                 )
                 prompt_length = inputs["input_ids"].shape[-1]
                 _record_tokens(inputs, generated, prompt_length, tokenizer.eos_token_id)
-                texts = self.processor.batch_decode(
+                texts = [prefix + text for text in self.processor.batch_decode(
                     generated[:, prompt_length:], skip_special_tokens=True, clean_up_tokenization_spaces=False,
-                )
+                )]
                 stragglers = []
                 if two_pass:
                     ends = self._end_tokens(tokenizer)
@@ -135,6 +137,7 @@ def upgrade_worker(worker, *, max_new_tokens=220, first_pass_tokens=96):
         return worker
     upgraded = BatchedQwenV2Adapter(worker.processor, worker.model, worker.torch, int(worker.device.split(":")[1]))
     upgraded.system_prompt = worker.system_prompt
+    upgraded.response_prefix = worker.response_prefix
     upgraded.profile = worker.profile
     upgraded.max_new_tokens = max_new_tokens
     upgraded.first_pass_tokens = first_pass_tokens

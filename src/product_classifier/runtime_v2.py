@@ -69,9 +69,34 @@ def checked_file(path, expected):
     return str(path)
 
 
+# Start of every answer to the packaged policy. Unquantized (bf16) Qwen narrates before its JSON under this policy, which
+# the parser rejects and which can run into the token limit. The prefix ends before the label's value, so PER or FIX and
+# everything after it are still the model's own output.
+RESPONSE_PREFIX = '{"classification":"'
+
+
+def start_answer(torch, inputs, tokenizer, prefix):
+    """Append ``prefix`` to every prompt of a left-padded batch, as if the model had just generated it."""
+    if not prefix:
+        return inputs
+    ids = tokenizer(prefix, add_special_tokens=False)["input_ids"]
+    shape = inputs["input_ids"].shape
+    for key, value in list(inputs.items()):  # input_ids, attention_mask and any per-token companion (token types).
+        if getattr(value, "shape", None) == shape:
+            filler = ids if key == "input_ids" else [1 if key == "attention_mask" else 0] * len(ids)
+            tail = torch.tensor([filler] * shape[0], dtype=value.dtype, device=value.device)
+            inputs[key] = torch.cat([value, tail], dim=1)
+    return inputs
+
+
 class QwenV2Adapter(QwenAdapter):
     profile = None
     system_prompt = SYSTEM_PROMPT
+    response_prefix = RESPONSE_PREFIX
+
+    def forced_start(self):
+        """The prefix belongs to the packaged policy; any other prompt (experiments) generates freely."""
+        return self.response_prefix if self.system_prompt == SYSTEM_PROMPT else ""
 
     def empty_cache(self):
         with self.torch.cuda.device(self.device):
@@ -96,12 +121,14 @@ class QwenV2Adapter(QwenAdapter):
                 )
             with trace_span(self.profile, "qwen_transfer", device=self.device):
                 inputs = inputs.to(self.device)
+            prefix = self.forced_start()
+            inputs = start_answer(self.torch, inputs, self.processor.tokenizer, prefix)
             with trace_span(self.profile, "qwen_model", device=self.device):
                 generated = self.model.generate(
                     **inputs, max_new_tokens=220, do_sample=False, pad_token_id=self.processor.tokenizer.eos_token_id,
                 )
             with trace_span(self.profile, "qwen_decode", device=self.device):
-                return self.processor.batch_decode(
+                return prefix + self.processor.batch_decode(
                     generated[:, inputs["input_ids"].shape[-1]:],
                     skip_special_tokens=True, clean_up_tokenization_spaces=False,
                 )[0]
