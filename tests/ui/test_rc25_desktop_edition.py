@@ -127,6 +127,9 @@ def _main_with(monkeypatch, tmp_path, argv, *, webview_error=None):
     monkeypatch.setattr(desktop, "run_webview", fake_webview)
     monkeypatch.setattr(desktop, "run_browser_launcher", lambda backend, open_browser: calls["launcher"].append(open_browser))
     monkeypatch.setattr(desktop, "message_box", lambda text, flags, owner=None: calls["boxes"].append(text) or 1)
+    # main() applies the deploy profile (PC_ENGINE, PC_FAST_*, PC_RECOVERY_POLICY) to the process environment; keep
+    # it out of the tests that run after this one.
+    monkeypatch.setattr(desktop.os, "environ", desktop.os.environ.copy())
     code = desktop.main(argv + ["--data-dir", str(tmp_path)])
     return code, calls
 
