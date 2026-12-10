@@ -154,19 +154,3 @@ def test_waits_for_the_setup_imports_before_importing_transformers(fake_torch, c
     assert '"status": "skipped_imports"' in capsys.readouterr().out
 
 
-def test_a_warm_container_survives_the_models_volume_reload_refusal(monkeypatch, capsys):
-    """Modal refuses Volume.reload() while files are open; a warm runtime keeps the weights open."""
-    from product_classifier import modal_background
-
-    class Cache:
-        def reload(self):
-            raise RuntimeError("there are open files preventing the operation")
-
-    monkeypatch.setattr(modal_background, "_WARM", {})
-    with pytest.raises(RuntimeError):
-        modal_background._reload_models(Cache())  # No warm runtime: unchanged behaviour.
-    monkeypatch.setattr(modal_background, "_WARM", {"key": "k", "runtime": "R", "deps": {}})
-    modal_background._reload_models(Cache())
-    assert '"models_reload": "skipped_open_files"' in capsys.readouterr().out
-    with pytest.raises(ValueError):
-        modal_background._reload_models(SimpleNamespace(reload=lambda: (_ for _ in ()).throw(ValueError("x"))))

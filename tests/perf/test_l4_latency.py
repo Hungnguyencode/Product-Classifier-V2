@@ -296,44 +296,9 @@ def test_background_passes_the_new_options_only_when_set(tmp_path, monkeypatch, 
     assert "PC_FAST_STAGED" in log and "PC_FAST_SETUP" in log and stub.state["model_initialization_seconds"] >= 0
 
 
-def test_warm_reuse_needs_the_opt_in_and_an_identical_container_configuration(tmp_path, monkeypatch, capsys):
-    from product_classifier.fast_v2 import setup
-
-    calls = []
-    monkeypatch.setattr(setup, "fast_load", lambda *a, **k: calls.append(1) or ({"torch": "t", "packages": {}}, "R1"))
-    monkeypatch.setenv("PC_ENGINE", "fast")
-    monkeypatch.delenv("PC_FAST_TRITON_CACHE", raising=False)
-    monkeypatch.delenv("PC_FAST_EARLY_FEATURES", raising=False)
-    monkeypatch.setattr(modal_background, "_WARM", {})
-    first = _stub(tmp_path, "a")
-    modal_background.Run.load_models(first, config="cfg")
-    assert getattr(first, "warm_key", None) is None  # Off by default: nothing is kept.
-    monkeypatch.setenv("PC_FAST_WARM_REUSE", "1")
-    second = _stub(tmp_path, "b")
-    modal_background.Run.load_models(second, config="cfg")
-    modal_background._WARM.update(key=second.warm_key, deps=second.deps, runtime=second.runtime)
-    third = _stub(tmp_path, "c")
-    assert modal_background.Run.load_models(third, config="cfg") == "R1" and len(calls) == 2  # Reused.
-    assert '"warm_reuse": 1.0' in capsys.readouterr().out
-    monkeypatch.setenv("PC_FAST_BATCH", "8")  # Any configuration change loads again.
-    fourth = _stub(tmp_path, "d")
-    modal_background.Run.load_models(fourth, config="cfg")
-    assert len(calls) == 3
-
-
-def test_warm_runtime_is_dropped_when_a_call_fails(monkeypatch):
-    monkeypatch.setattr(modal_background, "_WARM", {"key": "k", "runtime": "R", "deps": {}})
-
-    class Boom:
-        def __init__(self, *a, **k):
-            pass
-
-        def run(self):
-            raise RuntimeError("cuda")
-
-    import inspect
-    source = inspect.getsource(modal_background.execute_background)
-    assert "_WARM.clear()" in source and source.index("_WARM.clear()") < source.index("_WARM.update(")
+# Warm reuse (PC_FAST_WARM_REUSE) was reworked in RC.28: key, lifetime, Volume reload, weight checksum and VRAM rules
+# are covered by tests/perf/test_rc28_warm.py, with the real per-call model directory (the former test used a constant
+# config and could not see that the key never matched).
 
 
 def _entry(**env):

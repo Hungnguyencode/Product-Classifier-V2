@@ -32,10 +32,9 @@ WINDOW_ROWS = 256
 AUTH_CHECK_SECONDS = 120
 MAX_EXECUTIONS = 4
 EXPORT_NAMES = ("Personalized.csv", "Fixed.csv", "Failed.csv", "Combined.csv", "Combined.xlsx")
-# Opt-in (PC_FAST_WARM_REUSE=1): a container that already loaded and verified the models keeps them for its next
-# call while Modal keeps it warm (bounded by the deployment's scaledown window, PC_MODAL_WARM_SECONDS). Nothing is
-# read again from the Volume, so the verified weights are the ones in GPU memory; no result is ever reused.
-_WARM = {}
+# Opt-in warm reuse (PC_FAST_WARM_REUSE=1): see fast_v2/warm.py for the key, lifetime, Volume reload, weight checksum
+# and VRAM rules. No result, row, media or cache of a job is ever kept.
+from .fast_v2 import warm
 
 
 def _print_effective_config():
@@ -58,22 +57,19 @@ def _restore_triton(triton):
         time.perf_counter() - tick, 2), **extra), sort_keys=True), flush=True)
 
 
-def _reload_models(cache):
-    """Reload the models Volume. Modal refuses a reload while files of the Volume are open, which is the case in a
-    container that keeps a warm runtime (PC_FAST_WARM_REUSE: its weights were loaded and hash-verified here). Then
-    the call continues with this container's current view of the Volume (RC.28 staging: every warm call failed on
-    this reload before). Without a warm runtime the error is raised, as before."""
+def _reload_models(cache, job):
+    """Reload the models Volume, except for a call that reuses a verified resident runtime (warm.begin_call): Modal
+    refuses the reload while that runtime keeps Volume files open, and its weights are not read again. Every other
+    call reloads strictly, as before; with warm reuse on, any resident runtime is released before."""
+    if warm.enabled() and warm.begin_call(warm.runtime_key(job)) == "reuse":
+        print("PC_FAST_WARM", json.dumps({"models_reload": "skipped_reuse"}), flush=True)
+        return
     try:
         cache.reload()
     except RuntimeError:
-        if not _WARM:
-            raise
-        print("PC_FAST_WARM", json.dumps({"models_reload": "skipped_open_files"}), flush=True)
-
-
-def _warm_key(job, config):
-    env = {name: value for name, value in sorted(os.environ.items()) if name.startswith("PC_")}
-    return json.dumps({"bundle": job.get("bundle_sha256"), "env": env, "runtime": repr(config)}, sort_keys=True)
+        if warm.enabled():
+            warm.retire()  # Files still open after a release: let Modal's retry use a fresh container.
+        raise
 
 
 def _write(path, data):
@@ -200,7 +196,7 @@ class Run:
         self.stop_reason = self.runtime = None
         self.triton = None  # Opt-in persistent Triton cache (fast_v2/triton_cache.py).
         self.deps = None
-        self.warm_key = None
+        self.warm_key = None  # Set when this call may keep its runtime (warm reuse on).
         self.early_scope = self.preload = None  # PC_FAST_PARALLEL_SCOPE (start_early).
 
     def save(self):
@@ -383,22 +379,21 @@ class Run:
         real = prepare_runtime is production_worker.prepare_runtime and load_runtime is runtime_v2.load_runtime
         fast = os.environ.get("PC_ENGINE", "v2").strip() == "fast"
         warm_key = None
-        if fast and real and os.environ.get("PC_FAST_WARM_REUSE", "0").strip() == "1":
-            warm_key = self.warm_key = _warm_key(self.job, config)
-        if warm_key is not None and _WARM.get("key") == warm_key:
-            # Same container, same code, configuration and models: already loaded and verified here.
-            deps, loaded = _WARM["deps"], _WARM["runtime"]
+        if fast and real and warm.enabled():
+            warm_key = self.warm_key = warm.runtime_key(self.job)
+            if not warm.granted(warm_key):
+                warm.drop()  # Never load while another runtime is kept (begin_call already released it).
+        if warm_key is not None and warm.granted(warm_key):
+            # Same container, code, configuration and models; begin_call re-checked its weights and GPU memory.
+            deps, loaded = warm.STATE["deps"], warm.STATE["runtime"]
             pinned = job.get("resume_runtime")  # prepare_runtime's resume check, which this path skips.
             if pinned is not None and dict(deps, torch=str(deps["torch"])) != dict(pinned, torch=str(
                     pinned.get("torch"))):
                 raise RuntimeError("Resume requires the same runtime versions")
             print("PC_FAST_SETUP", json.dumps({"warm_reuse": 1.0}), flush=True)
-            from .fast_v2.triton_cache import TritonCache
-
-            self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
-                                               provenance={"worker_bundle": self.job.get("bundle_sha256")})
+            self.triton = warm.STATE.get("triton")  # Already restored and verified in this container.
             if self.triton is not None:
-                _restore_triton(self.triton)
+                os.environ["TRITON_CACHE_DIR"] = str(self.triton.local)
         elif fast and real:
             # Same dependency/hash checks as below, overlapped with model loading (see fast_v2/setup.py).
             from .fast_v2.setup import fast_load
@@ -410,8 +405,10 @@ class Run:
             from .fast_v2.triton_cache import TritonCache
 
             staged, readers = early_features(), verify_readers()
-            # Before torch/Triton compile anything: point Triton at a private, per-job directory.
-            self.triton = TritonCache.from_env(self.cache / "triton", self.work / "triton",
+            # Before torch/Triton compile anything: point Triton at a private directory (per job; per container
+            # while warm reuse is on, so a reused runtime keeps its compiled kernels without another restore).
+            local = warm.triton_dir(fresh=True) if warm_key is not None else self.work / "triton"
+            self.triton = TritonCache.from_env(self.cache / "triton", local,
                                                provenance={"worker_bundle": self.job.get("bundle_sha256")})
             timings = {}
             if not staged:
@@ -692,6 +689,7 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
         _write(started, json_bytes(running))
         jobs.commit()
     receipt_path = folder / "receipt.json"
+    keep = None
     try:
         if receipt_path.exists():
             receipt = _read(receipt_path)
@@ -700,7 +698,7 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
         else:
             data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
             validate_attempt(job, data, config, target=TARGET)
-            _reload_models(cache)
+            _reload_models(cache, job)
             _print_effective_config()
             with tempfile.TemporaryDirectory(prefix="c05-background-") as folder_name:
                 run = Run(folder, job, data, Path(folder_name), jobs=jobs, cache=cache_root, ledger=ledger,
@@ -709,11 +707,10 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
                 try:
                     digest = run.run()
                 except BaseException:
-                    _WARM.clear()  # Never keep a runtime from a call that failed (it may hold a broken CUDA state).
+                    warm.drop()  # Never keep a runtime from a call that failed (it may hold a broken CUDA state).
                     raise
                 if run.warm_key is not None and run.runtime is not None and run.deps is not None:  # Completed call.
-                    _WARM.clear()
-                    _WARM.update(key=run.warm_key, deps=run.deps, runtime=run.runtime)
+                    keep = (run.warm_key, run.deps, run.runtime, run.triton)
             cache.commit()
             receipt = dict(identity, state="OUTPUT_READY", artifact_sha256=digest,
                            outcome=run.state["publication"]["outcome"])
@@ -730,4 +727,6 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
         ledger.put(f"run:{key}", receipt)
         return {"status": "FAILED", "error_type": type(exc).__name__}
     ledger.put(f"run:{key}", receipt)
+    if keep is not None:  # After the receipt: keeping (checksum of the weights) never delays the result.
+        warm.keep(*keep)
     return {"status": receipt["state"]}

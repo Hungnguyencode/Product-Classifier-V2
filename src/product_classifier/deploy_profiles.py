@@ -29,12 +29,20 @@ V18 = {
     "PC_RECOVERY_POLICY": "adaptive",
 }
 V19 = {**V18, "PC_FAST_HOST_DISPATCH": "1", "PC_FAST_LENGTH_PRECHECK": "1"}
+# RC.28 research candidates (not the release default; nothing changes until a PO decision). Prewarm and 4 CPU stay
+# off: phase 2 measured no benefit. Parallel scope check: about -4 s of worker time, identical rows (phase 2).
+V20 = {**V19, "PC_FAST_PARALLEL_SCOPE": "1"}
+# Warm reuse after the RC.28 root-cause rework (fast_v2/warm.py): a container kept 120 s after a job reuses its
+# verified models for the next job. Idle GPU time is billed up to 120 s after every job. Not measured on a GPU yet.
+V20_WARM = {**V20, "PC_FAST_WARM_REUSE": "1", "PC_MODAL_WARM_SECONDS": "120"}
 PROFILES = {
     # Release default. Deployment v19 (digest 06498cf1...), MEASURED: rows 600-620 41.2 s, R21 47.8 s, 100 rows 115 s,
     # 816 rows 9m12s; labels identical to v18 on all 958 compared rows (section 20).
     "l4-v19": V19,
     # The same variables under the section-19 benchmark name, kept so existing commands and profile files still work.
     "l4-v19-candidate": V19,
+    "l4-v20-candidate": V20,
+    "l4-v20-warm-candidate": V20_WARM,
     # Previous production baseline (deployment v18, digest e06fb567...): R21 50.0 s, 100 rows 114 s, 816 rows 12m34s.
     "l4-v18": V18,
     # Rollback: Fast v13 on T4 NF4 (sections 10-13).
