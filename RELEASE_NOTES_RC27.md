@@ -1,6 +1,6 @@
 # RC.27 (`0.4.0-rc.27`): Policy C và cờ rà soát cho ca khó
 
-**Trạng thái: đã đạt tiêu chí benchmark 160 dòng sau khi sửa (mục 4c), CHƯA phát hành, chưa deploy. Release chưa PASS.** Còn mở trước khi phát hành (mục 7, 9): CVE trong các decoder Pillow vẫn dùng, thử cài trên máy sạch, Cập nhật AI và quay lui trên worker thật. Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
+**Trạng thái: đã đạt tiêu chí benchmark 160 dòng sau khi sửa (mục 4c), CHƯA phát hành, chưa deploy. Release chưa PASS.** Còn mở trước khi phát hành (mục 7, 7b): CVE trong các decoder Pillow vẫn dùng, thử cài trên máy sạch, Cập nhật AI và quay lui trên worker thật. Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
 
 ## 1. Thay đổi
 
@@ -151,14 +151,14 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 
 ## 7. Rủi ro còn tồn tại
 **Phải xử lý trước khi phát hành:**
-- **CVE Pillow 12.3.0** (bảng dưới). Đã giảm: chỉ còn các decoder JPEG, PNG, WEBP, GIF, BMP, TIFF, AVIF được mở media của khách (mục 9). Các mã nằm trong chính các decoder này chỉ hết khi nâng Pillow 13.0.0, việc cần một lượt A/B nhãn trên GPU.
+- **CVE Pillow 12.3.0** (bảng dưới). Đã giảm: chỉ còn các decoder JPEG, PNG, WEBP, GIF, BMP, TIFF, AVIF được mở media của khách (mục 7b). Các mã nằm trong chính các decoder này chỉ hết khi nâng Pillow 13.0.0, việc cần một lượt A/B nhãn trên GPU.
 - Chưa thử cài mới và cài đè trên máy sạch, chưa Cập nhật AI, chưa chạy job và quay lui trên worker production.
 
 - Lỗ hổng đã công bố trong worker image (pip-audit, 10/12/2026). Không nâng trong RC.27.
 
 | Gói | Mức ảnh hưởng trong ứng dụng này | Khắc phục đề xuất |
 |---|---|---|
-| Pillow 12.3.0 (42 mã, lỗi bộ nhớ và DoS; tất cả sửa ở 13.0.0) | **Cao nhất:** giải mã ảnh do khách cung cấp. Đã giới hạn decoder (mục 9); vẫn còn các mã trong TIFF, JPEG, PNG, GIF, WEBP, BMP. Giảm nhẹ khác: chỉ host đã duyệt, giới hạn byte/pixel, container tạm thời | Nâng 13.0.0 kèm A/B nhãn trên GPU (khoảng $0,16): trên 223 media, pixel khác ở 12 ảnh sau giải mã và 22 ảnh sau resize (lệch tối đa 19/255, trung bình < 0,21) |
+| Pillow 12.3.0 (42 mã, lỗi bộ nhớ và DoS; tất cả sửa ở 13.0.0) | **Cao nhất:** giải mã ảnh do khách cung cấp. Đã giới hạn decoder (mục 7b); vẫn còn các mã trong TIFF, JPEG, PNG, GIF, WEBP, BMP. Giảm nhẹ khác: chỉ host đã duyệt, giới hạn byte/pixel, container tạm thời | Nâng 13.0.0 kèm A/B nhãn trên GPU (khoảng $0,16): trên 223 media, pixel khác ở 12 ảnh sau giải mã và 22 ảnh sau resize (lệch tối đa 19/255, trung bình < 0,21) |
 | PyMuPDF 1.26.5 (1 mã) | Thấp: lỗi ở lệnh CLI `embedded get`, ứng dụng không dùng | Nâng 1.26.7, so pixel render PDF |
 | requests 2.32.5 (1 mã) | Thấp: hàm `extract_zipped_paths` không được gọi | Nâng 2.33.0 |
 | accelerate 1.12.0 (1 mã) | Thấp: trọng số ghim revision và kiểm SHA | Chưa có bản vá; theo dõi |
@@ -168,7 +168,7 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 - Tỷ lệ dòng bị cờ do quy tắc 4 chưa đo.
 - Bộ cài chưa ký số; chưa thử trên máy sạch.
 
-## 9. Audit trước phát hành (10/12/2026)
+## 7b. Audit trước phát hành (10/12/2026)
 
 | # | Phát hiện | Trạng thái | Bằng chứng / lý do |
 |---|---|---|---|
@@ -185,24 +185,26 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 
 ## 8. Bản đóng gói và kiểm thử
 
-**Đã cũ (không chứa bản sửa ở mục 5), không dùng.** Build từ commit `7d5efa708fcec4dddbcd78031563ccd106685015` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git).
+Build từ commit `bfdf044b253e8cc432d000962b635a80c41d57b7` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git). Chứa bản sửa prefix (mục 5) và giới hạn decoder (mục 7b). Bộ cài cũ (commit `7d5efa7`, trước bản sửa) chuyển sang `runtime/r04-dist/0.4.0-rc.27-stale-7d5efa7/`, **không dùng**.
 
 | Tệp | Byte | SHA256 |
 |---|---|---|
-| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.831.359 | `35a267a4facef8ac3d9ef9bb28b946ac4eab02ca3cb8ca8d9aa72e2b2247eb33` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.938.334 | `ae5c362a7da7c7e2e2f5c4eba89c7ffc705a4736c066abb7812ed526137c5d80` |
-| `ProductClassifierV2.exe` | 12.133.021 | `388cbb7b0f4e37620fe6d53d2b418a0c4393dddf1ee7494364fa658311327f2f` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.834.308 | `c57e24b2ca020275cd78add580e9c733a15d1d91fd062eb62dee51a4b2ba089d` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.941.459 | `d231e89f20bb11f4f647eb2c84fdf7a925fb3d1c17e9811a769c08672ba3913e` |
+| `ProductClassifierV2.exe` | 12.134.517 | `a78422019f5a9946922578356f6880b291bb0724105eac85b7c05373c478b0b1` |
 
 | Kiểm thử | Kết quả |
 |---|---|
-| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`), sau bản sửa | PASS 767 / FAIL 0 |
-| Build: self-check bản đóng băng và smoke cửa sổ Desktop (Demo, dữ liệu tổng hợp) | PASS |
-| Nhập XLSX, xuất 5 tệp khi PIL bị chặn (chạy từ mã nguồn) | PASS |
-| Quét gói Portable: không có `.env`, token, `admin.json`, CSV/XLSX/SQLite, dữ liệu QA; prompt đóng gói đúng SHA256 | PASS |
-| Cài đè bằng Setup, chạy Portable trên máy sạch | **NOT TESTED** |
-| Cập nhật AI, job thật trên worker production | **NOT RUN** (không deploy) |
-| `rc27_sample` tải media, dry run trên 160 dòng (model giả) | PASS |
+| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`), mã cuối | PASS 783 / FAIL 0 |
+| Prefix với tokenizer, template, processor thật của Qwen3.5 (CPU, trọng số ngẫu nhiên nhỏ) | PASS |
+| Giới hạn decoder: 213 ảnh snapshot giống từng byte (Pillow 12.3.0) | PASS |
+| Build: mã worker đóng gói trùng `src`, không có tệp cấm, self-check, smoke cửa sổ Desktop (Demo) | PASS |
+| Hash `SHA256.json` khớp tính lại; Portable giải nén chạy self-check | PASS |
+| Quét Portable zip: không có `.env`, token, `admin.json`, CSV/XLSX/SQLite, dữ liệu nghiên cứu, Pillow; prompt đóng gói đúng SHA256; prefix và giới hạn decoder có trong mã worker đóng gói | PASS |
 | Benchmark GPU A/B lượt 1 (mục 4) | Chạy xong; không đạt |
-| Benchmark GPU A/B sau khi sửa (mục 4c) | **ĐẠT** |
+| Benchmark GPU A/B sau khi sửa prefix (mục 4c) | **ĐẠT** |
+| Cài mới, cài đè bằng Setup trên máy sạch | **NOT TESTED** (máy build đang cài RC.26 thật) |
+| Cập nhật AI, job thật và quay lui trên worker production | **NOT RUN** (cần deploy, chưa duyệt) |
+| Prefix trên T4/NF4 và engine tuần tự | **NOT RUN** (chỉ có bằng chứng gián tiếp, mục 7b) |
 
 Chi phí Modal theo billing, cả ba lượt: **$0,467** (mục 4, 4b, 4c), trong trần $0,56 đã duyệt.
