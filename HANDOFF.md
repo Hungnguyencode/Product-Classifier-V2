@@ -1,5 +1,5 @@
 # HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
-> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Còn chặn: smoke Desktop bản build mới, nghiệm thu Kết nối/gia hạn/Cập nhật AI trên bản đóng gói, thử cài Setup trên máy sạch. Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
+> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Còn chặn: nghiệm thu Kết nối/gia hạn/Cập nhật AI trên bản đóng gói, thử cài Setup trên máy sạch. Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
 
 ## RC.27: bàn giao ứng viên
 | Mục | Giá trị |
@@ -12,7 +12,7 @@
 | Fingerprint worker / bundle job | `997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109` / `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` |
 | Policy | `v2-rc27-qa-refined-3` (SHA256 `5c304bc3…f0d8`), 4 mô hình, BF16 + FLA, ép đầu JSON, `fast_v2`, profile `l4-v19` |
 | Benchmark L4 160 dòng (ĐO) | 16,9 s/20 sản phẩm; 0 `QWEN_INVALID_OUTPUT`; đúng 105/140 nhãn gốc, 112/140 sau quyết định PO Key Fob (RC.26: 89 và 84) |
-| Kiểm thử | 791 passed (4 test desktop chờ chạy lại khi đóng app đang mở); self-check, quét gói; smoke Desktop bản mới chưa chạy; Cập nhật AI, job, quay lui trên Modal environment thử nghiệm |
+| Kiểm thử | 795 passed; self-check, smoke Desktop, quét gói trên bản build mới; Cập nhật AI, job, quay lui trên Modal environment thử nghiệm |
 | Chi phí Modal nghiên cứu và nghiệm thu | $0,663 (trần $0,82) |
 | Quay lui | Cài lại Setup RC.26 rồi Cập nhật AI (mục 5 bên dưới; đã kiểm) |
 

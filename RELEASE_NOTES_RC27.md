@@ -1,6 +1,6 @@
 # RC.27 (`0.4.0-rc.27`): Policy C và cờ rà soát cho ca khó
 
-**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f), đã sửa lỗi Kết nối khi phê duyệt hết hạn (mục 4g). Còn chặn phát hành: smoke cửa sổ Desktop của bản build mới chưa chạy (mục 8), **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
+**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f), đã sửa lỗi Kết nối khi phê duyệt hết hạn (mục 4g). Còn chặn phát hành: nghiệm thu Kết nối/gia hạn/Cập nhật AI trên bản đóng gói (PO) và **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
 
 ## 1. Thay đổi
 
@@ -274,14 +274,14 @@ Build từ commit `1996b4d7e614b96d02648f61e22951db25b11f93` (`source_dirty=fals
 
 | Kiểm thử | Kết quả |
 |---|---|
-| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`, gồm bộ test UI Node), mã `1996b4d` | 791 PASS / 4 FAIL do môi trường: 4 test `desktop.main` bị khóa một phiên bản vì bản RC.27 đã cài đang mở trên máy. **Chạy lại sau khi đóng app** |
+| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`, gồm bộ test UI Node), mã `1996b4d` | **PASS 795 / FAIL 0** (chạy lại sau khi đóng bản RC.27 đang mở; lần trước 4 test `desktop.main` vướng khóa một phiên bản) |
 | Test backend và UI cho lỗi Kết nối (mục 4g) | PASS; fail trên mã cũ |
 | Prefix với tokenizer, template, processor thật của Qwen3.5 (CPU, trọng số ngẫu nhiên nhỏ) | PASS |
 | Giới hạn decoder: định dạng được phép giải mã như cũ, định dạng cũ bị từ chối (test) | PASS |
 | pip-audit worker image | Pillow, PyMuPDF, requests sạch; còn accelerate, torch (mức thấp, mục 7) |
 | pip-audit môi trường build Desktop (Pillow 13.0.0) | Không có lỗ hổng |
 | Build: không có tệp cấm, self-check | PASS |
-| Smoke cửa sổ Desktop (Demo, xuất tệp) của bản build `1996b4d` | **CHƯA CHẠY** (cùng khóa một phiên bản; bản `73b08dc` đã PASS) |
+| Smoke cửa sổ Desktop của bản build `1996b4d` (Portable giải nén, data-dir riêng): Edge WebView2, UI sẵn sàng 2,9 s, nhập 2 dòng, Demo `COMPLETED`, 5 tệp xuất, tải tệp HTTP 200 | **PASS** |
 | Hash `SHA256.json` khớp tính lại; Portable giải nén chạy self-check | PASS |
 | Quét Portable: không có `.env`, `admin.json`, hồ sơ/chứng thực Modal, CSV/XLSX/SQLite, Pillow; 48 tệp mã đóng gói trùng commit build | PASS |
 | Benchmark GPU A/B lượt 1 (mục 4) | Chạy xong; không đạt |
