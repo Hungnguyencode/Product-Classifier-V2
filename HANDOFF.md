@@ -1,5 +1,5 @@
 # HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
-> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Còn chặn: chạy lại 4 test `desktop.main` khi đóng app, nghiệm thu Thiết lập AI một luồng trên bản đóng gói, thử cài Setup trên máy sạch. Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
+> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Bộ cài chốt từ `febc667`. Còn chặn: nghiệm thu Thiết lập AI một luồng trên bản đóng gói, thử cài Setup trên máy sạch. Rủi ro có từ trước cần PO quyết định: phê duyệt hết hạn khi job còn chạy (RELEASE_NOTES mục 4j). Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
 
 ## RC.27: bàn giao ứng viên
 | Mục | Giá trị |
@@ -12,7 +12,7 @@
 | Fingerprint worker / bundle job | `997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109` / `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` |
 | Policy | `v2-rc27-qa-refined-3` (SHA256 `5c304bc3…f0d8`), 4 mô hình, BF16 + FLA, ép đầu JSON, `fast_v2`, profile `l4-v19` |
 | Benchmark L4 160 dòng (ĐO) | 16,9 s/20 sản phẩm; 0 `QWEN_INVALID_OUTPUT`; đúng 105/140 nhãn gốc, 112/140 sau quyết định PO Key Fob (RC.26: 89 và 84) |
-| Kiểm thử | 800 passed, 4 test `desktop.main` chờ chạy lại khi đóng app đang mở; self-check, smoke Desktop, quét gói trên bản build mới; job production 600–620 trên bản `1996b4d` đạt (21 FIX, 0 FAILED) |
+| Kiểm thử | 809 passed, 0 failed; self-check, smoke Desktop (2 lần), quét gói trên bản build cuối; vòng đời job RC.25/RC.26 đối chiếu và có test (mục 4j); job production 600–620 trên bản `1996b4d` đạt (21 FIX, 0 FAILED) |
 | Chi phí Modal nghiên cứu và nghiệm thu | $0,663 (trần $0,82) |
 | Quay lui | Cài lại Setup RC.26 rồi Cập nhật AI (mục 5 bên dưới; đã kiểm) |
 

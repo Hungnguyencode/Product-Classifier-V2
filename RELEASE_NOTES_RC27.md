@@ -1,6 +1,6 @@
 # RC.27 (`0.4.0-rc.27`): Policy C và cờ rà soát cho ca khó
 
-**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f), đã sửa lỗi Kết nối khi phê duyệt hết hạn (mục 4g), Thiết lập AI gộp một luồng (mục 4h), job production 21 dòng đạt (mục 4i). Còn chặn phát hành: 4 test `desktop.main` chờ chạy lại khi đóng app đang mở (mục 8), nghiệm thu luồng Thiết lập AI mới trên bản đóng gói (PO) và **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
+**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f), đã sửa lỗi Kết nối khi phê duyệt hết hạn (mục 4g), Thiết lập AI gộp một luồng (mục 4h), job production 21 dòng đạt (mục 4i), vòng đời job RC.25/RC.26 được giữ nguyên (mục 4j), 809/809 test PASS, bộ cài chốt từ `febc667` (mục 8). Còn chặn phát hành: nghiệm thu luồng Thiết lập AI mới trên bản đóng gói (PO) và **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
 
 ## 1. Thay đổi
 
@@ -250,6 +250,29 @@ Hai job cùng tệp (`input_sha256` `c5c3b933…`, 21 dòng), cùng app `pc-c05-
 
 **Vì sao 2 dòng FAILED cũ nay thành công.** Dòng 1 và 11 trong RC.26 báo `QWEN_INVALID_OUTPUT` + `NO_VALID_INFERENCE`: Qwen bf16 viết lời dẫn trước JSON nên bị loại. Đây đúng là lỗi JSON prefix RC.27 sửa (mục 4b, 5). Trong RC.27 hai dòng ra FIX từ thumbnail. Ảnh design của cùng 10 dòng (1, 2, 3, 5, 11, 13, 14, 15, 17, 20) tải lỗi (`MEDIA_ERROR`) ở **cả hai** bản; app dùng thumbnail, `needs_review` bật cho cả 10 dòng ở cả hai bản. Lỗi media nằm ở nguồn ảnh, không do phiên bản. Không có nhãn chuẩn cho dòng 600–620, nên chưa biết FIX của dòng 1 và 11 có đúng không.
 
+## 4j. Vòng đời job RC.25/RC.26 trong RC.27 (11/12/2026, đối chiếu mã và test local/mock)
+
+**Mã:** `desktop.py`, `local_ui.py`, `modal_background.py`, `engine_v2.py` giống hệt RC.26. Khác biệt duy nhất ở `ui_backend.py` nằm trong luồng Kết nối và Thiết lập AI (mục 4g, 4h). Thay đổi worker: phiên bản gói, prefix, decoder, ghi nhận worker RC.26 là bản cũ. Không có thay đổi nào chạm tới vòng đời job.
+
+| Tính năng | Kết quả | Bằng chứng |
+|---|---|---|
+| Đóng cửa sổ hoặc tắt máy không hủy job đã gửi | Giữ nguyên | Đóng cửa sổ chỉ dừng tiến trình local: log `UI stopped; remote attempts, if any, were not cancelled` (máy nghiệm thu, 11/12 00:04). Job chạy trên Modal bằng `spawn`, không phụ thuộc app. Có phiên Cloud đang chạy thì app hỏi trước khi thoát. Test `test_rc25_desktop_edition` |
+| Backend local sau khi đóng cửa sổ | **Không chạy tiếp**: tiến trình thoát. Chỉ Cloud worker trên Modal chạy tiếp, tới khi xong, Tạm dừng, hết giới hạn thời gian hoặc hết hạn phê duyệt | `stop_backend`, mã thoát của tiến trình |
+| Mở lại: tự kết nối, chọn đúng tài khoản, theo dõi tiếp job | Giữ nguyên | `restore_connection` (hồ sơ cuối cùng, hoặc hồ sơ của job đang chạy), rồi `recover_modal_coordination`. **Test mới** `test_rc27_lifecycle.py` (4 test) và `test_auto_resume` |
+| Job xong lúc app đóng được đồng bộ khi mở lại | Giữ nguyên | `test_reconnect_recovers_existing_attempt…`, `test_modal_lost_response_restart_resume…`, `test_a04_restart_recovery…` |
+| Tạm dừng/tiếp tục, checkpoint, recovery | Giữ nguyên | `test_modal_background` (9), `test_recovery_background`, `test_recovery_ledger`, `test_checkpoint_engine`, `test_interrupted_job_deadlock`, `test_large_media_recovery` |
+| Không hỏi lại token hay Thiết lập AI khi phê duyệt và host scope còn hợp lệ | Giữ nguyên | Khởi động lại chỉ dùng tệp chứng thực cục bộ, không tạo audit (**test mới**) |
+| Xác nhận nguồn ảnh không ảnh hưởng job, checkpoint, kết nối | Đạt | Có job chạy: `JOB_ACTIVE_OR_UNKNOWN`. Có job tạm dừng: `RESUMABLE_JOB_SCOPE_LOCKED`. Cả hai giữ kết nối và checkpoint (**test mới**). Bị từ chối thì giữ kết nối (mục 4h) |
+
+**Rủi ro có từ trước (RC.26 y hệt, không sửa vì không phải hồi quy):** nếu phê duyệt 7 ngày hết hạn khi job còn chạy, Cloud worker tự dừng (`AUTHORIZATION_ENDED`, checkpoint giữ nguyên). Khi đó:
+- app mở lại không tự kết nối hồ sơ hết hạn, và Kết nối thủ công bị từ chối (`APPROVAL_EXPIRED`);
+- gia hạn bị chặn vì job local vẫn ở trạng thái chạy (`JOB_ACTIVE_OR_UNKNOWN`);
+- kết quả đã lưu trên Modal chưa tải về được cho tới khi có bản sửa.
+
+Đã tái hiện bằng mock trên cả RC.26 và RC.27; chưa thử trên Cloud thật. **Cách tránh:** trước job dài, xem "Hạn phê duyệt" trong Cài đặt & Kết nối; còn dưới 1 ngày thì Thiết lập AI để gia hạn trước. Từ RC.27, việc này làm được ngay khi đang kết nối. **Bản sửa đề xuất** (cần PO duyệt): cho kết nối chỉ-theo-dõi với hồ sơ hết hạn khi có job trên đúng binding, như chế độ `reconcile_only` hiện có cho worker cũ.
+
+**Test phụ thuộc thứ tự (có từ trước):** `test_lost_ack_background…` fail nếu chạy ngay sau `test_rc25_desktop_edition`. RC.26 cũng vậy. Theo thứ tự mặc định của suite thì PASS. Đây là cách ly test, không phải lỗi sản phẩm.
+
 ## 5. Đã sửa
 Nguyên nhân (mục 4b): trên BF16, mô hình viết văn xuôi trước JSON.
 
@@ -263,6 +286,9 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 ## 7. Rủi ro còn tồn tại
 **Phải xử lý trước khi phát hành:**
 - Chưa thử cài mới và cài đè bằng Setup trên máy sạch (không có máy hoặc sandbox cách ly; máy build đang dùng RC.26 thật).
+
+**Có từ trước, cần PO quyết định:**
+- Phê duyệt hết hạn khi job còn chạy thì kết quả kẹt trên Modal cho tới khi có bản sửa (mục 4j). Vận hành: gia hạn trước job dài.
 
 **Lỗ hổng đã công bố trong worker image** (pip-audit, 10/12/2026, sau khi nâng):
 
@@ -306,14 +332,14 @@ Build từ commit `febc667a418d33db567cf75ae9e4217fad367bd0` (`source_dirty=fals
 
 | Kiểm thử | Kết quả |
 |---|---|
-| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`, gồm bộ test UI Node), mã `1996b4d` | Mã `febc667`: **800 PASS / 4 FAIL do môi trường**: 4 test `desktop.main` vướng khóa một phiên bản vì bản RC.27 đã cài đang mở (mã thoát 2). `desktop.py` không đổi từ `99d3c30`, nơi cả 4 test đã PASS (795/795). **Chạy lại sau khi đóng app** |
+| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`, gồm bộ test UI Node), mã `1996b4d` | **PASS 809 / FAIL 0** (11/12/2026, sau khi đóng app; gồm 4 test `desktop.main` và 5 test vòng đời mới, mục 4j). Mã nguồn và packaging không đổi từ commit build `febc667` |
 | Test backend và UI cho lỗi Kết nối (mục 4g) và Thiết lập AI một luồng (mục 4h) | PASS; fail trên mã cũ |
 | Prefix với tokenizer, template, processor thật của Qwen3.5 (CPU, trọng số ngẫu nhiên nhỏ) | PASS |
 | Giới hạn decoder: định dạng được phép giải mã như cũ, định dạng cũ bị từ chối (test) | PASS |
 | pip-audit worker image | Pillow, PyMuPDF, requests sạch; còn accelerate, torch (mức thấp, mục 7) |
 | pip-audit môi trường build Desktop (Pillow 13.0.0) | Không có lỗ hổng |
 | Build: không có tệp cấm, self-check | PASS |
-| Smoke cửa sổ Desktop của bản build `febc667` (Portable giải nén, data-dir riêng, khóa smoke riêng): Edge WebView2, UI sẵn sàng 3,6 s, nhập 2 dòng, Demo `COMPLETED`, 5 tệp xuất, tải tệp HTTP 200 | **PASS** |
+| Smoke cửa sổ Desktop của bản build `febc667` (Portable giải nén, data-dir riêng): Edge WebView2, UI sẵn sàng 3,6 s và 2,6 s (chạy lại 11/12), nhập 2 dòng, Demo `COMPLETED`, 5 tệp xuất, tải tệp HTTP 200 | **PASS** (2 lần) |
 | Hash `SHA256.json` khớp tính lại; Portable giải nén chạy self-check | PASS |
 | Quét Portable: không có `.env`, `admin.json`, hồ sơ/chứng thực Modal, CSV/XLSX/SQLite, Pillow; 48 tệp mã đóng gói trùng commit build | PASS |
 | Benchmark GPU A/B lượt 1 (mục 4) | Chạy xong; không đạt |
