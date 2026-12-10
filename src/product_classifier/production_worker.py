@@ -28,8 +28,8 @@ from product_classifier.runtime_v2 import CLIP_REV, OCR_FILES, QWEN_REV, YUNET_F
 PACKAGES = {
     "transformers": "5.20.2", "huggingface-hub": "1.33.0", "accelerate": "1.12.0",
     "bitsandbytes": "0.49.2", "rapidocr": "3.7.0", "onnxruntime": "1.23.2",
-    "opencv-python": "4.12.0.88", "numpy": "2.2.6", "Pillow": "12.3.0",
-    "PyMuPDF": "1.26.5", "requests": "2.32.5",
+    "opencv-python": "4.12.0.88", "numpy": "2.2.6", "Pillow": "13.0.0",
+    "PyMuPDF": "1.26.7", "requests": "2.33.0",
 }
 YUNET_REV = "d4938dfc9d4ec5d098bfa33e98b3f3345a236586"
 OCR_BASE = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.7.0/onnx/PP-OCRv4/"
