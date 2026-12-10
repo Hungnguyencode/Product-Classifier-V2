@@ -10,6 +10,7 @@ Chi tiết: [RELEASE_NOTES_RC27.md](RELEASE_NOTES_RC27.md).
 - **Bảo mật worker:** Pillow 13.0.0, PyMuPDF 1.26.7, requests 2.33.0. Media của khách chỉ mở bằng decoder JPEG, PNG, WEBP, GIF, BMP, TIFF, AVIF.
 - Benchmark L4, 160 dòng (ĐO): 16,9 s/20 sản phẩm (RC.26: 19,0); đúng 112/140 nhãn người sau quyết định PO về Key Fob (RC.26: 84).
 - Cập nhật AI, job thật và quay lui đã kiểm trên môi trường Modal thử nghiệm riêng.
+- **Kết nối:** hồ sơ hết hạn phê duyệt báo rõ "Hết hạn phê duyệt" và cho gia hạn bằng Thiết lập AI mà không cần nhập tệp; tách lỗi token bị từ chối, lỗi mạng và worker khác phiên bản; thông báo lỗi không còn bị xóa sau 1 giây.
 - Không đổi: 4 mô hình, BF16 + FLA, engine `fast_v2`, profile `l4-v19`, Recovery, checkpoint, Pause/Resume, 5 tệp xuất.
 - Chưa kiểm: cài trên máy sạch, tốc độ production, profile T4/NF4.
 

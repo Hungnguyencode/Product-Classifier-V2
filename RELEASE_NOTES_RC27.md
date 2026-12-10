@@ -1,6 +1,6 @@
 # RC.27 (`0.4.0-rc.27`): Policy C và cờ rà soát cho ca khó
 
-**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f). Còn chặn phát hành: **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
+**Trạng thái (10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Đạt benchmark 160 dòng (mục 4c, 4d), CVE worker đã vá, Cập nhật AI/job/quay lui đạt trên môi trường Modal thử nghiệm (mục 4e), PO đã chốt nhãn Key Fob (mục 4f), đã sửa lỗi Kết nối khi phê duyệt hết hạn (mục 4g). Còn chặn phát hành: smoke cửa sổ Desktop của bản build mới chưa chạy (mục 8), **chưa thử cài Setup trên máy sạch** (mục 10). Nền là RC.26 (`v0.4.0-rc.26`), giữ nguyên để quay lui.
 
 ## 1. Thay đổi
 
@@ -197,6 +197,27 @@ Chi phí theo billing: $0,026 (trần $0,10). Giới hạn: không đo tốc đ�
 - `needs_review` theo nhãn PO (Pillow 13): 42 cờ trên 130 dòng có trả lời, bắt **3/18** lỗi, 39 cờ báo nhầm. Xác suất token nhãn: AUC 0,64. Giữ nguyên cờ hiện tại.
 - Số benchmark ban đầu (mục 4c, 4d) giữ nguyên làm hồ sơ; các con số "nhãn PO" là tính lại trên cùng output, **không** chạy lại GPU.
 
+## 4g. Sửa lỗi Kết nối khi phê duyệt hết hạn (nghiệm thu thực tế, 10/12/2026)
+
+**Triệu chứng.** Trên bản RC.27 đã cài, chọn hồ sơ `personal-rc5` và bấm Kết nối: nút chuyển sang Đang xử lý rồi quay lại, không kết nối và không có thông báo.
+
+**Nguyên nhân gốc.** Phê duyệt dùng AI của hồ sơ (cấp qua Thiết lập AI, hiệu lực 7 ngày) đã hết hạn lúc 10/12/2026 00:49 giờ Việt Nam. Token Modal vẫn hợp lệ. Mã giao diện xử lý sai trường hợp này (mã giống hệt RC.26, không phải hồi quy):
+1. backend trả lỗi chung `APPROVAL_REQUIRED` thay vì `APPROVAL_EXPIRED`;
+2. lần kiểm tra workspace tự động sau đó xóa banner lỗi sau khoảng 1 giây;
+3. panel vẫn ghi "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng", danh sách ghi "Sẵn sàng";
+4. `approval_ready` không tính hạn, nên nút **Thiết lập AI** (để gia hạn) bị ẩn trừ khi đã nhập một tệp.
+Ngoài ra, lỗi mạng khi tra workspace bị báo thành "xác thực thất bại", hoặc thoát ra như lỗi thô.
+
+**Đã sửa** (commit `1996b4d`, chỉ mã Desktop; fingerprint worker giữ nguyên `997bf661…` / bundle `0b9e1d33…`):
+- Kết nối hồ sơ hết hạn trả `APPROVAL_EXPIRED`; hồ sơ chưa từng được duyệt vẫn là `APPROVAL_REQUIRED`. Hồ sơ hết hạn không bao giờ được dùng để kết nối hay thăm dò.
+- `approval_ready` của bước kiểm tra = đã duyệt **và** còn hạn. Danh sách hồ sơ ghi "Hết hạn phê duyệt" kèm thời điểm hết hạn.
+- Lỗi ở lệnh Modal đầu tiên được tách: `AUTHENTICATION_FAILED` (token bị từ chối) và `NETWORK_UNAVAILABLE` (mạng, proxy, Modal gián đoạn). Lỗi không nhận diện được vẫn là `AUTHENTICATION_FAILED`, không nới lỏng.
+- Banner lỗi được giữ khi app tự tải panel thiết lập. Panel ghi "Phê duyệt AI đã hết hạn · Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày" và hiện nút **Thiết lập AI** mà không cần nhập tệp.
+- Thông báo tiếng Việt nêu nguyên nhân và cách xử lý cho hết hạn, chưa duyệt, token bị từ chối, lỗi mạng và worker khác phiên bản.
+- **Bảo mật không đổi:** gia hạn vẫn cần Owner/Manager tick xác nhận, kiểm vai trò trên Modal, ghi audit, hiệu lực 7 ngày. Gia hạn không kèm tệp thì phạm vi nguồn ảnh trở về "chờ xác nhận": khi chạy, ứng dụng yêu cầu Ngắt kết nối và xác nhận nguồn qua Thiết lập AI với tệp (cơ chế sẵn có). Nhập tệp trước khi gia hạn thì hai việc làm trong một bước. Nếu worker trên Modal là bản cũ, Thiết lập AI cũng cập nhật worker (không tải lại model).
+- **Dữ liệu:** không đụng credentials, hồ sơ, 46 phiên lịch sử, checkpoint (đã kiểm trên máy nghiệm thu, chỉ đọc).
+- **Test:** 8 test backend mới (hết hạn, còn hạn, chưa duyệt, worker cũ, lỗi mạng, token bị từ chối, phân loại lỗi SDK, `approval_ready` theo hạn) và 2 test UI mới. Trên mã cũ, 7/8 test backend và cả 2 test UI đều fail. Các bộ test UI Node nay chạy trong `pytest`.
+
 ## 5. Đã sửa
 Nguyên nhân (mục 4b): trên BF16, mô hình viết văn xuôi trước JSON.
 
@@ -243,28 +264,31 @@ Prefix chỉ áp dụng cho prompt đóng gói. Prompt thử nghiệm hoặc Fin
 
 ## 8. Bản đóng gói và kiểm thử
 
-Build từ commit `73b08dc7ebbb5f8a3bbd7123868c97d134c9cf52` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git). Commit sau đó chỉ ghi lại hash này. Chứa bản sửa prefix (mục 5), giới hạn decoder và worker Pillow 13.0.0 / PyMuPDF 1.26.7 / requests 2.33.0 (mục 7b). Các bộ cài cũ chuyển sang `0.4.0-rc.27-stale-7d5efa7/` và `0.4.0-rc.27-stale-bfdf044/`, **không dùng**.
+Build từ commit `1996b4d7e614b96d02648f61e22951db25b11f93` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git). Các commit sau đó chỉ sửa tài liệu. Chứa bản sửa prefix (mục 5), giới hạn decoder, worker Pillow 13.0.0 / PyMuPDF 1.26.7 / requests 2.33.0 (mục 7b) và bản sửa Kết nối (mục 4g). Các bộ cài cũ, **không dùng**: `0.4.0-rc.27-stale-73b08dc/` (bản trước sửa Kết nối), `-stale-bfdf044/`, `-stale-7d5efa7/`.
 
 | Tệp | Byte | SHA256 |
 |---|---|---|
-| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.835.038 | `f4a395b69ba08979ba4c8ba21bb18c2719ca32e6c3ad54a3786157645d2624ad` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.941.268 | `d64682a2e80bf71038cc746baac0072188f0bb48f901803572a8c8fa5f64a0c2` |
-| `ProductClassifierV2.exe` | 12.134.514 | `05bdf722c36e42a5d12bee13113dafdca30e04a54f925bbbd49c2640dc91fd66` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.836.635 | `559f5daf3f2af00a6ead3ba8326cfb72ede6d229b8278b2b56fa12013db83109` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.942.759 | `03d7c01aafd030c19c4027e169c77ffcc8ac2fb0c527f079aa1ccabe9bb1b34e` |
+| `ProductClassifierV2.exe` | 12.135.549 | `dc7bdbabd94269f0af9137246f9c37a2cc5ea3bde743f71e2e482b2473d83fd2` |
 
 | Kiểm thử | Kết quả |
 |---|---|
-| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`), mã cuối | PASS 785 / FAIL 0 |
+| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`, gồm bộ test UI Node), mã `1996b4d` | 791 PASS / 4 FAIL do môi trường: 4 test `desktop.main` bị khóa một phiên bản vì bản RC.27 đã cài đang mở trên máy. **Chạy lại sau khi đóng app** |
+| Test backend và UI cho lỗi Kết nối (mục 4g) | PASS; fail trên mã cũ |
 | Prefix với tokenizer, template, processor thật của Qwen3.5 (CPU, trọng số ngẫu nhiên nhỏ) | PASS |
 | Giới hạn decoder: định dạng được phép giải mã như cũ, định dạng cũ bị từ chối (test) | PASS |
 | pip-audit worker image | Pillow, PyMuPDF, requests sạch; còn accelerate, torch (mức thấp, mục 7) |
 | pip-audit môi trường build Desktop (Pillow 13.0.0) | Không có lỗ hổng |
-| Build: không có tệp cấm, self-check, smoke cửa sổ Desktop (Demo) | PASS |
+| Build: không có tệp cấm, self-check | PASS |
+| Smoke cửa sổ Desktop (Demo, xuất tệp) của bản build `1996b4d` | **CHƯA CHẠY** (cùng khóa một phiên bản; bản `73b08dc` đã PASS) |
 | Hash `SHA256.json` khớp tính lại; Portable giải nén chạy self-check | PASS |
-| Quét Portable: không có `.env`, `admin.json`, CSV/XLSX/SQLite, Pillow; mã worker đóng gói trùng `src` (prefix, giới hạn decoder, Pillow 13.0.0) | PASS |
+| Quét Portable: không có `.env`, `admin.json`, hồ sơ/chứng thực Modal, CSV/XLSX/SQLite, Pillow; 48 tệp mã đóng gói trùng commit build | PASS |
 | Benchmark GPU A/B lượt 1 (mục 4) | Chạy xong; không đạt |
-| Benchmark GPU A/B sau khi sửa prefix (mục 4c) và với Pillow 13 (mục 4d) | **ĐẠT** |
+| Benchmark GPU A/B sau khi sửa prefix (mục 4c) và với Pillow 13 (mục 4d) | **ĐẠT** (bản sửa Kết nối không đổi mã worker) |
 | Cập nhật AI, job thật và quay lui trên Modal environment thử nghiệm (mục 4e) | **PASS** (chạy từ mã nguồn, không qua exe) |
-| Cài mới, cài đè bằng Setup trên máy sạch | **NOT TESTED** (không có máy hoặc sandbox cách ly; máy build đang dùng RC.26 thật) |
+| Kết nối, gia hạn, Cập nhật AI trên bản đóng gói mới | **CHƯA CHẠY** (nghiệm thu của PO) |
+| Cài mới, cài đè bằng Setup trên máy sạch | **NOT TESTED** (không có máy hoặc sandbox cách ly) |
 | Prefix trên T4/NF4 và engine tuần tự | **NOT RUN** |
 
 Chi phí Modal theo billing, cộng dồn: **$0,663** (benchmark và chẩn đoán $0,637; môi trường thử nghiệm $0,026), trong trần $0,82 đã duyệt.
@@ -275,6 +299,7 @@ Hướng dẫn người dùng: [docs/HUONG_DAN_SU_DUNG_RC27_VI.md](docs/HUONG_DA
 1. **Trước khi cài:** hoàn tất hoặc bỏ các job RC.26 đang chạy hay tạm dừng (không tiếp tục được trên worker RC.27). Đối chiếu SHA256 với `SHA256.json`.
 2. **Cài:** chạy `Setup.exe` (cài cho người dùng hiện tại, không cần admin) hoặc giải nén Portable. Cài đè giữ dữ liệu ở `%LOCALAPPDATA%\ProductClassifierV2`.
 3. **Cập nhật AI:** Cài đặt & Kết nối → **Cập nhật AI**. Chưa cập nhật thì Desktop RC.27 từ chối worker RC.26 và không tạo phiên mới.
+   - Nếu hồ sơ ghi **Hết hạn phê duyệt**: Owner/Manager bấm **Thiết lập AI**, tick xác nhận để gia hạn 7 ngày. Không bắt buộc nhập tệp, nhưng nên nhập tệp sẽ chạy trước để xác nhận nguồn ảnh cùng lúc. Nếu worker còn là bản cũ, bước này cũng cập nhật worker.
 4. **Chạy job, Tạm dừng/Tiếp tục, Recovery, xuất 5 tệp:** không đổi so với RC.26.
 5. **Quay lui:** cài lại Setup RC.26 (GitHub Releases `v0.4.0-rc.26`), rồi Cập nhật AI khi không còn job đang chạy hoặc tạm dừng. Đã kiểm ở mục 4e.
 

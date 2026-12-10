@@ -1,18 +1,18 @@
 # HANDOFF — Product Classifier V2, RC.26 (Performance Edition)
-> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Còn chặn: thử cài Setup trên máy sạch. Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
+> **RC.27 (`0.4.0-rc.27`, 10/12/2026): ứng viên bàn giao, CHƯA phát hành, release chưa PASS.** Còn chặn: smoke Desktop bản build mới, nghiệm thu Kết nối/gia hạn/Cập nhật AI trên bản đóng gói, thử cài Setup trên máy sạch. Bản bàn giao đã nghiệm thu vẫn là RC.26 (từ mục "Cập nhật 05/12/2026" trở xuống).
 
 ## RC.27: bàn giao ứng viên
 | Mục | Giá trị |
 |---|---|
-| Nhánh / commit build | `claude/rc27-policy-c` (local, chưa push), build từ `73b08dc7ebbb5f8a3bbd7123868c97d134c9cf52`; các commit sau chỉ sửa tài liệu. `source_dirty=false`, `signed=false` |
+| Nhánh / commit build | `claude/rc27-policy-c` (local, chưa push), build từ `1996b4d7e614b96d02648f61e22951db25b11f93` (gồm bản sửa Kết nối khi phê duyệt hết hạn); các commit sau chỉ sửa tài liệu. `source_dirty=false`, `signed=false` |
 | Thư mục bộ cài (ngoài Git) | `runtime/r04-dist/0.4.0-rc.27/`: Setup, Portable, `SHA256.json` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.835.038 byte, sha256 `f4a395b69ba08979ba4c8ba21bb18c2719ca32e6c3ad54a3786157645d2624ad` |
-| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.941.268 byte, sha256 `d64682a2e80bf71038cc746baac0072188f0bb48f901803572a8c8fa5f64a0c2` |
-| `ProductClassifierV2.exe` (trong gói) | sha256 `05bdf722c36e42a5d12bee13113dafdca30e04a54f925bbbd49c2640dc91fd66` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.836.635 byte, sha256 `559f5daf3f2af00a6ead3ba8326cfb72ede6d229b8278b2b56fa12013db83109` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.942.759 byte, sha256 `03d7c01aafd030c19c4027e169c77ffcc8ac2fb0c527f079aa1ccabe9bb1b34e` |
+| `ProductClassifierV2.exe` (trong gói) | sha256 `dc7bdbabd94269f0af9137246f9c37a2cc5ea3bde743f71e2e482b2473d83fd2` |
 | Fingerprint worker / bundle job | `997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109` / `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` |
 | Policy | `v2-rc27-qa-refined-3` (SHA256 `5c304bc3…f0d8`), 4 mô hình, BF16 + FLA, ép đầu JSON, `fast_v2`, profile `l4-v19` |
 | Benchmark L4 160 dòng (ĐO) | 16,9 s/20 sản phẩm; 0 `QWEN_INVALID_OUTPUT`; đúng 105/140 nhãn gốc, 112/140 sau quyết định PO Key Fob (RC.26: 89 và 84) |
-| Kiểm thử | 785 passed; self-check, smoke Desktop, quét gói; Cập nhật AI, job, quay lui trên Modal environment thử nghiệm |
+| Kiểm thử | 791 passed (4 test desktop chờ chạy lại khi đóng app đang mở); self-check, quét gói; smoke Desktop bản mới chưa chạy; Cập nhật AI, job, quay lui trên Modal environment thử nghiệm |
 | Chi phí Modal nghiên cứu và nghiệm thu | $0,663 (trần $0,82) |
 | Quay lui | Cài lại Setup RC.26 rồi Cập nhật AI (mục 5 bên dưới; đã kiểm) |
 

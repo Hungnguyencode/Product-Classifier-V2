@@ -11,6 +11,18 @@ Thao tác nhập CSV/Excel, chạy, Tạm dừng/Tiếp tục, Recovery và xu�
 ## 2. Cập nhật AI (bắt buộc một lần)
 Vào **Cài đặt & Kết nối** → **Cập nhật AI**. Chưa cập nhật thì ứng dụng báo phiên bản worker không khớp và không tạo được phiên mới. Chỉ bấm khi không có job đang chạy hoặc tạm dừng.
 
+### Khi hồ sơ ghi "Hết hạn phê duyệt"
+Mỗi lần Owner/Manager xác nhận trong Thiết lập AI có hiệu lực **7 ngày**. Hết hạn thì Kết nối báo "Phê duyệt dùng AI của hồ sơ này đã hết hạn". Token Modal, lịch sử phiên và kết quả không bị ảnh hưởng.
+1. (Nên làm) Nhập và kiểm tra tệp sẽ chạy trước, để gia hạn và xác nhận nguồn ảnh của tệp trong cùng một bước.
+2. Chọn hồ sơ, bấm **Thiết lập AI**. Có thể bấm mà không nhập tệp.
+3. Owner/Manager tick xác nhận. Ứng dụng gia hạn thêm 7 ngày; nếu worker còn là bản cũ thì cập nhật luôn (không tải lại model).
+4. Nếu đã gia hạn mà không kèm tệp, lúc bấm chạy ứng dụng sẽ yêu cầu xác nhận nguồn ảnh: **Ngắt kết nối**, nhập tệp, bấm **Thiết lập AI** để xác nhận nguồn, rồi Kết nối lại.
+
+### Các thông báo khác khi Kết nối
+- **Modal từ chối token:** đăng nhập lại Modal hoặc nhờ IT cấp lại token.
+- **Không kết nối được tới máy chủ Modal:** kiểm tra Internet/proxy rồi bấm Kết nối lại.
+- **Worker AI trên Modal là phiên bản khác:** bấm **Cập nhật AI** khi không có phiên đang chạy hoặc tạm dừng.
+
 ## 3. Chạy job
 - Nhập tệp → kiểm tra → **Chạy**. Có thể đóng máy; job chạy nền trên cloud.
 - **Tạm dừng / Tiếp tục** và **Recovery** như RC.26.
