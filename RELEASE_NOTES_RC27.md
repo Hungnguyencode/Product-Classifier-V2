@@ -71,16 +71,34 @@ Mọi dòng `needs_review` hiển thị confidence **tối đa 0,6**. Đây là 
 
 **Nút cổ chai.** Prompt policy C thêm thực đo **192 token vào mỗi lượt (+23%)**, ít hơn ước tính 270. Phần chậm chủ yếu do token ra: có output chạy đến trần `max_new_tokens=220`, JSON bị cắt nên không hợp lệ, và cả batch phải chờ mẫu dài nhất (số bước giải mã 909 → 3.365). Output thô không được lưu nên **chưa biết** mô hình sinh gì (lặp mã bằng chứng, giải thích thêm, hay khác).
 
-**Chưa giải thích được.** Thí nghiệm C (T4, NF4, cùng prompt) chỉ có 10 `QWEN_INVALID_OUTPUT` trên khoảng 9.900 dòng có media, nhưng trên dữ liệu khác. Khác biệt có thể do bf16/L4 hoặc do dữ liệu; chưa kiểm chứng.
+**Nguyên nhân:** xem mục 4b (chẩn đoán cùng ngày).
 
 **Tài nguyên và chi phí.** Container 825 s (nạp runtime 26 s, warm-up 86 s + 54 s). Modal billing ghi **$0,225** cho lượt benchmark và $0,0003 cho bài thử guard (trần $0,50; sổ chi phí tính cận trên $0,339). Ước tính theo thời gian: RC.26 ≈ $0,04, RC.27 ≈ $0,09 cho 160 dòng. RSS đỉnh tiến trình 19,2 GiB (trần 24 GiB). Không còn container nào, app tạm đã dừng, không tạo deployment hay Volume. Media của khách được Modal giữ tạm trong kho đầu vào của lời gọi.
 
 **Phía laptop.** Client dùng đỉnh 16,7 GB bộ nhớ commit khi gửi snapshot 939 MB, RAM trống có lúc 0 MB (máy không treo). Lần sau phải đổi cách gửi media trước khi chạy.
 
-## 5. Đề xuất trước khi benchmark lại (cần PO duyệt; chưa làm)
-1. Chẩn đoán nhỏ: chỉ chạy RC.27 trên 34 dòng lỗi, **lưu output thô**, so bf16 với NF4. Ước tính ≈ $0,15.
-2. Chọn cách sửa theo bằng chứng, không đổi chữ trong policy C: (a) sinh có ràng buộc theo schema, hoặc dừng ở JSON hoàn chỉnh đầu tiên và trích đúng đối tượng đó; (b) dùng NF4 nếu lỗi chỉ xảy ra ở bf16; (c) chỉ tăng `max_new_tokens` nếu output dài hợp lệ, vì không chữa được vòng lặp.
-3. Nếu vẫn cần sửa lời policy để ép output ngắn, đó là quyết định của PO.
+## 4b. Chẩn đoán output không hợp lệ (10/12/2026, đã đo)
+
+Cùng input (ảnh và context dựng lại bằng mã production), cùng cách chia batch, cùng L4, torch 2.11.0, kernel FLA, policy C, `max_new_tokens=220`.
+
+| | BF16 | NF4 |
+|---|---|---|
+| Hợp lệ, batch đầu (12 input lỗi, so cặp) | **2/12** | **11/12** |
+| Hợp lệ, toàn bộ đã chạy | 14/52 (nhóm lỗi 7/44, đối chứng 7/8) | 11/12 (chỉ kịp 1 batch) |
+| Token ra trung vị | 185 | 24 |
+
+- **38/38 output hỏng của BF16 mở đầu bằng văn xuôi "Based on the visual evidence…"** trước JSON, trái yêu cầu "Return only one JSON object". 18 trường hợp viết xong JSON đúng phía sau nhưng bộ phân tích từ chối vì có chữ đứng trước; 20 trường hợp hết 220 token trước khi tới JSON. Không có vòng lặp, thẻ `<think>` hay sai schema.
+- **Yếu tố quyết định là độ chính xác trọng số:** NF4 trên cùng input trả JSON ngay. Thí nghiệm C (NF4) vì vậy không thấy lỗi này. FLA được giữ nguyên giữa hai nhánh nên không phải điều kiện đủ để giải thích khác biệt; nhánh tắt FLA không kịp chạy.
+- **Chất xúc tác (giả thuyết, chưa thử):** prompt RC.26 trên BF16 chỉ lỗi 1 dòng; lời policy C ("Examine the whole composition…", "Resolve conflicts explicitly") có thể khuyến khích mô hình tường thuật.
+- Trên 8 input so cặp mà BF16 có JSON phía sau, nhãn trùng NF4 cả 8.
+- **Chỉ trích JSON sau văn xuôi là không đủ:** theo dòng, còn 16/36 dòng lỗi không có câu trả lời; ước tính đúng 93/140 so với RC.26 92/140.
+- **NF4 không khôi phục tốc độ:** số đo L4 trước đây cho NF4 chậm hơn BF16 khoảng 1,47 lần (mục 13.2 `PERFORMANCE_OPTIMIZATION.md`).
+- Chi phí chẩn đoán $0,082 theo billing (sổ cận trên $0,126, trần $0,15); tổng hai lượt $0,307. Raw output giữ ngoài repo.
+
+## 5. Phương án sửa (cần PO duyệt; chưa thực hiện)
+1. **Đề xuất:** giữ BF16, ép câu trả lời bắt đầu bằng JSON (điền sẵn `{"classification":"` vào lượt trả lời, hoặc ép token đầu). Không đổi policy, mô hình hay `max_new_tokens`; bộ phân tích giữ nghiêm ngặt. Kỳ vọng output dài như RC.26 nên tốc độ trở lại; **chưa đo**, và nhãn có thể đổi.
+2. Dự phòng: chạy RC.27 bằng NF4 (đúng cấu hình đã kiểm chứng policy) và chấp nhận chậm hơn khoảng 1,5 lần.
+3. Không khuyến nghị: chỉ tăng `max_new_tokens` hoặc chỉ nới bộ phân tích (vẫn chậm).
 4. Tiêu chí đạt: `QWEN_INVALID_OUTPUT` không cao hơn RC.26, thời gian không quá RC.26 + 5%, precision PER ≥ 0,97 và recall PER không thấp hơn RC.26.
 
 ## 6. Cập nhật và quay lui
