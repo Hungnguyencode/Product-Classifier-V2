@@ -130,7 +130,9 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    assert worker_compatibility_sha256() == "13869db26473a12baf2ada229feb77fbe0ea27afde707e31d706a293821fed62"
+    # RC.28 research (branch only, never released): 13869db2... ran only on the deleted rc28-bench staging app, so it
+    # is not a legacy worker. The current value adds the warm-reuse rework and the parallel Desktop checks.
+    assert worker_compatibility_sha256() == "083e96c258117366279b098f53dd94a01024343243b1d5a4d32c39725124c67d"
     v8 ="a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
     rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"  # Deployed before the fast engine.
     previous_bundle = "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"

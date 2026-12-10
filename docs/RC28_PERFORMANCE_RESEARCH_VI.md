@@ -290,3 +290,144 @@ Hệ quả:
    - đo và rút ngắn 17–20 s trước spawn ở phía Desktop (không cần GPU);
    - làm lại warm reuse cho đúng (khóa, giải phóng bộ nhớ) rồi chạy lại trên GPU. Đây là cách duy nhất đã đo được tới mức worker khoảng 26 s và từ spawn tới COMPLETED khoảng 43 s.
 5. Phát hành cần: chốt cấu hình, cập nhật pin fingerprint lần cuối, chạy lại toàn bộ suite, build bộ cài mới (không ghi đè bộ `219f256`) và Cập nhật AI ở production sau khi người dùng hoàn tất các phiên đang tạm dừng.
+
+# Giai đoạn 3: điểm nghẽn phía Desktop và warm reuse (local/mock, $0, base `8416719`)
+
+PO yêu cầu ngày 11/12/2026: đo và tối ưu 17–20 s phía Desktop trước spawn, sửa tận gốc warm reuse; không gọi GPU; giữ
+production v21 và bộ cài `219f256`; không push, không phát hành. Không có lệnh Modal nào được gọi trong giai đoạn này.
+
+## 16. 17–20 s trước spawn: phân rã
+
+Nguồn: dữ liệu ĐO của giai đoạn 2 (19 lần submit/resume) cộng đếm từng lượt gọi trong mã.
+
+- Spawn RPC đo từ Desktop: 0,51–0,54 s. Đây là độ trễ một lượt round trip tới API Modal.
+- Submit có 2 lần gọi `check_connection_scope`: 17,0–21,1 s (median khoảng 17,7 s).
+- Resume trên worker RC.27 (chỉ 1 lần gọi, vì không kiểm cấu hình legacy): 13,1 s.
+- Hệ quả: mỗi lần gọi probe tốn khoảng 4,6 s. Probe là container CPU `single_use`, luôn lạnh, và phải nạp module app; trong
+  container GPU, riêng bước import mất 3,2 s. Phần còn lại khoảng 8,5 s là khoảng 17 round trip tuần tự, khoảng 0,5 s mỗi lượt.
+
+Đường submit cũ (`transport.check()` rồi `submit_attempt`):
+
+| Bước | Round trip | Probe |
+|---|---|---|
+| `check`: workspace, deployment (2), 3 hydrate, hydrate scope function | 7 tuần tự | |
+| `check`: phạm vi + fingerprint worker, rồi cấu hình baked | | 2 |
+| `check`: tra deployment lần cuối | 2 tuần tự | |
+| `submit_attempt`: 3 hydrate, hydrate worker, claim, upload (2), spawn | 9 tuần tự | |
+
+Release Desktop luôn áp profile `l4-v19`, nên luôn có kiểm cấu hình. Vì vậy mọi submit production đều trả 2 probe.
+
+## 17. Thay đổi phía Desktop (không bỏ bước kiểm nào)
+
+1. **Gộp hai probe thành một** khi worker đã xác nhận là worker hiện tại:
+   `check_connection_scope(scope, worker, None, config)` chỉ trả True khi cả ba điều kiện cùng đúng, đúng bằng hội của hai lần
+   gọi cũ. Nếu kết quả là False, gặp lỗi, hoặc gặp worker có chữ ký cũ, Desktop chạy lại đúng chuỗi cũ. Nhờ vậy lỗi vẫn được
+   phân loại như trước (`WORKER_VERSION_MISMATCH` stage `deploy_config`, `SCOPE_MISMATCH`, legacy). Worker legacy và các chế
+   độ `reconcile_only` / observe giữ nguyên lần gọi cũ. Từ RC.26 trở đi, worker đều nhận đủ 4 tham số.
+2. **Gửi các lookup chỉ đọc cùng lúc:** workspace, deployment, 3 handle storage và scope function. Kết quả vẫn kiểm theo thứ
+   tự cũ nên lỗi đầu tiên vẫn ra mã cũ. Probe chỉ được gửi sau khi mọi lookup đã đạt; test kiểm rằng khi lookup hỏng thì
+   không có probe nào được gửi.
+3. **`lookup_deployment` dùng `app_id` đã bind:** tên app và lịch sử deployment được hỏi trong cùng một round trip. Nếu tên
+   app trỏ sang app khác, hàm trả id khác, không bao giờ bằng binding.
+4. **`submit_attempt`:** resolve storage, ledger và worker cùng lúc, vẫn so với binding. Claim, upload và spawn giữ tuần
+   tự, vì claim bảo vệ khỏi ghi đè attempt.
+5. **Telemetry Desktop:** dòng log `PC_SUBMIT_TIMING` ghi thời lượng check (lookups, probe, final lookup) và submit
+   (resolve, claim, upload, spawn). Chỉ có thời lượng, không có dữ liệu.
+
+Không đổi: `single_use_containers=True` của probe. Container ấm sẽ giữ Secret cũ, làm chậm hiệu lực thu hồi phạm vi, nên
+phương án này bị loại vì lý do bảo mật.
+
+**Đo bằng mock** (`scripts/rc28_presubmit_mock_bench.py`): SDK giả chèn 0,5 s mỗi round trip và 4,6 s mỗi probe, hiệu
+chỉnh theo số đo ở trên. Mã cũ là bản export của `8416719`; mã mới là nhánh hiện tại. Mỗi bên chạy 3 lần.
+
+| Đo (giây) | Cũ `8416719` | Mới |
+|---|---|---|
+| Connect | 20,1–20,2 (lần đầu 28,6, khởi động) | 11,5–12,3 |
+| Check lúc submit | 14,6 (2 probe) | 5,85 (1 probe) |
+| `submit_attempt` | 4,55 | 3,05 |
+| **Submit tới spawn** | **19,09 / 19,13 / 19,15** | **8,90 / 9,00 / 9,05** |
+
+Mock cũ (19,1 s) khớp khoảng đo thật (17–21 s). Ước tính giảm khoảng 10 s mỗi job (khoảng 53%); đây là ƯỚC TÍNH, chưa đo
+thật. Phần còn lại gồm probe bắt buộc (4,6 s) và 9 round trip tuần tự cần thiết. Hướng tiếp có thể làm là rút ngắn thời
+gian import của container probe (openpyxl và numpy kéo theo qua `production` → `io`); cần đo trên Modal CPU, chưa làm.
+
+## 18. Warm reuse: nguyên nhân gốc (bằng chứng từ log giai đoạn 2)
+
+1. **Khóa không bao giờ khớp.** `_warm_key` chứa `repr(RuntimeConfig)`, mà `model_dir` là thư mục tạm ngẫu nhiên của từng
+   call (`/tmp/c05-background-…/models`). Log c2: mọi call ấm vẫn `qwen_load` 6,9–8,4 s và băm lại trọng số khoảng 18 s.
+   Không có dòng `warm_reuse`. Test cũ truyền `config="cfg"` cố định nên không thấy lỗi này.
+2. **Hai bản Qwen trên GPU.** Runtime cũ được giữ trong `_WARM` suốt lúc call mới nạp bản mới. Đỉnh bộ nhớ là hai bản
+   cộng activation trên L4 24 GB. Call ấm thứ ba: batch 1 chạy 7,4 s rồi mọi batch, kể cả batch retry 1 dòng (0,2 s),
+   đều lỗi `QWEN_ERROR`, 21/21 FAILED. Khả năng cao là hết hoặc phân mảnh bộ nhớ CUDA (SUY LUẬN; log không ghi loại lỗi).
+3. **Volume reload bị từ chối** vì runtime thường trú còn mở file trên Volume models. Bản vá ở giai đoạn 2 chỉ nuốt lỗi.
+4. **Triton:** mỗi call ấm restore lại cache vào thư mục tạm mới (4,2–4,8 s).
+
+## 19. Thiết kế lại (`fast_v2/warm.py`, chỉ bật khi `PC_FAST_WARM_REUSE=1`)
+
+- **Khóa:** gồm bundle worker, mọi biến `PC_*` của container, mọi trường runtime trừ `model_dir`, và revision model đã
+  pin. Không có đường dẫn, dòng dữ liệu hay digest input.
+- **Vòng đời:** tối đa một runtime thường trú. `begin_call` chạy trước Volume reload và trước khi đọc dữ liệu khách. Nếu
+  không dùng lại, runtime cũ được giải phóng trước (bỏ tham chiếu, `gc`, `empty_cache`) rồi mới nạp; không bao giờ nạp khi
+  còn runtime khác.
+- **Volume reload:** chỉ bỏ qua khi dùng lại runtime đã kiểm, vì trọng số của nó không đọc lại từ Volume. Mọi trường hợp
+  khác reload nghiêm ngặt như container mới. Nếu reload vẫn bị từ chối, container được cho nghỉ.
+- **Trọng số:** khi giữ runtime, ghi checksum bitwise (tổng nguyên chính xác của byte) của mọi tensor Qwen và CLIP. Trước
+  mỗi lần dùng lại phải khớp lại. Nếu lệch hoặc không tính được, runtime bị giải phóng và job nạp lạnh với đầy đủ bước kiểm
+  SHA-256 file. Lỗ hổng còn lại, ghi rõ: checksum lấy lúc giữ (cuối job 1), không phải ngay sau lúc nạp. Biến đổi trọng số
+  trong job 1, nếu có, cũng ảnh hưởng chính job 1 giống đường lạnh. Mã chỉ suy luận trong `inference_mode`.
+- **VRAM:** nếu sau khi giải phóng vẫn còn hơn 512 MiB, hoặc khi dùng lại thấy nhiều hơn lúc giữ, hoặc CUDA context
+  hỏng, thì gọi `stop_fetching_inputs` rồi báo lỗi trước khi đọc dữ liệu. Retry của Modal chạy trên container mới.
+- **Cô lập:** chỉ giữ `Runtime` (model), báo cáo dependency và view Triton cache của container (chỉ artefact trình biên
+  dịch). Dòng dữ liệu, media, feature cache, classification cache, checkpoint, engine và batcher đều theo từng call.
+- **Triton:** thư mục cache theo container khi bật warm. Lần nạp lạnh restore một lần; khi dùng lại thì không restore nữa.
+- Job hỏng thì không giữ gì. Đổi cấu hình thì giải phóng trước khi nạp. Resume vẫn kiểm runtime pin.
+- Profile ứng viên chỉ dùng phía Desktop, không phải mặc định: `l4-v20-candidate` (V19 + parallel scope) và
+  `l4-v20-warm-candidate` (thêm warm reuse, scaledown 120 s). Prewarm và 4 CPU tắt. `RELEASE_PROFILE` vẫn là `l4-v19`.
+
+## 20. Kiểm thử (đã chạy)
+
+| Lệnh | Kết quả |
+|---|---|
+| `runtime/r25-test-env` python `-m pytest tests` | 878 passed, 1 skipped, 0 failed (241 s) |
+| `tests/perf/test_rc28_warm.py` với torch 2.11 CPU thật (venv tạm) | 17 passed (gồm checksum bf16/fp32/uint8/byte lẻ) |
+| `tests/ui/test_rc28_presubmit.py` | 15 passed |
+
+Test end-to-end chạy qua `execute_background` với fast engine:
+- 2 job liên tiếp chỉ nạp model 1 lần, phân loại lại mọi dòng, kết quả giống hệt nhau, chỉ có 1 lần bỏ qua reload;
+- đổi cấu hình thì runtime cũ đã được giải phóng trước khi nạp;
+- call hỏng thì không giữ runtime.
+
+Ghi chú khác:
+- Python hệ thống thiếu pythonnet nên test self-check packaging lỗi ở đó. Môi trường test chuẩn đạt.
+- Pin fingerprint đổi sang `083e96c2…`. `13869db2…` chỉ chạy trên app staging đã xóa nên không thêm vào danh sách legacy.
+
+## 21. Kế hoạch benchmark GPU tối thiểu (CHƯA chạy, cần PO duyệt)
+
+Mục tiêu: xác nhận trên L4 thật rằng warm reuse đúng (không nạp trùng, VRAM ổn định, kết quả giống hệt cold) và đo mức
+giảm thật phía Desktop.
+
+Điều kiện:
+- Environment staging riêng `rc28-bench`, `min_containers=0`, `max_containers=1`.
+- Sao chép trọng số chỉ đọc như giai đoạn 2.
+- Cùng 21 dòng R21. Production v21 không bị chạm tới.
+- Xóa toàn bộ sau khi chạy và xác nhận không còn container nào.
+
+| Bước | Lần | Đo |
+|---|---|---|
+| Deploy `l4-v20-warm-candidate` | 1 | `PC_SUBMIT_TIMING` thật cho mọi submit |
+| R21 lạnh (container mới) | 1 | so với A/B giai đoạn 2 |
+| R21 nối tiếp trong cửa sổ 120 s | 4 | `warm_reuse`, `PC_FAST_WARM` allocated_mb, setup, spawn→COMPLETED, nhãn/confidence/needs_review so với lạnh và A1 |
+| 160 dòng trên container ấm | 1 | chất lượng so với A/B giai đoạn 2 |
+| Deploy `l4-v20-candidate` và R21 lạnh (scaledown 10 s) | 2 | ứng viên không warm |
+
+Ước tính chi phí theo đơn giá giai đoạn 2 (L4 $0,74/h, CPU và RAM khoảng $0,16/h):
+
+| Khoản | Ước tính |
+|---|---|
+| Chuỗi lạnh + 4 ấm (khoảng 380 s GPU, gồm 120 s rảnh cuối) | khoảng $0,10 |
+| 160 dòng | khoảng $0,04 |
+| 2 R21 lạnh không warm | khoảng $0,04 |
+| Build image, probe, sao chép | khoảng $0,02 |
+| **Cộng** | **khoảng $0,20–0,25** |
+
+Đề xuất trần **$0,40**. Dừng sớm nếu bất kỳ call ấm nào nạp model lần hai, VRAM tăng, hoặc kết quả lệch với lạnh.
