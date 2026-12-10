@@ -2,6 +2,8 @@
 
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from importlib.metadata import version
@@ -182,25 +184,39 @@ def lookup_workspace(client):
     return synchronize_api(lookup)(client)
 
 
-def lookup_deployment(client, app, environment):
+def lookup_deployment(client, app, environment, app_id=None):
+    """``(app_id, production_app_version)`` of the deployed app.
+
+    ``app_id`` (the id bound at connect time, RC.28): both requests are sent at once instead of one after the other.
+    The history is then that of the bound app; a name that now resolves to another app returns that other id, which
+    never equals the bound identity, so the comparison made by the caller is unchanged."""
+    import asyncio
+
     from modal._utils.async_utils import synchronize_api
     from modal_proto import api_pb2
 
     async def lookup(bound_client, name, env):
         stub = bound_client._stub
-        response = await stub.AppGetByDeploymentName(
+        named = stub.AppGetByDeploymentName(
             api_pb2.AppGetByDeploymentNameRequest(name=name, environment_name=env),
             retry=None,
             timeout=10,
         )
+        if app_id is None:
+            response = await named
+            history = None
+        else:
+            response, history = await asyncio.gather(named, stub.AppDeploymentHistory(
+                api_pb2.AppDeploymentHistoryRequest(app_id=app_id), retry=None, timeout=10))
         if (not response.app_id or response.environment_name != env
                 or response.lifecycle.app_state != api_pb2.APP_STATE_DEPLOYED):
             raise ValueError("Wrong deployment environment")
-        history = await stub.AppDeploymentHistory(
-            api_pb2.AppDeploymentHistoryRequest(app_id=response.app_id),
-            retry=None,
-            timeout=10,
-        )
+        if history is None or response.app_id != app_id:
+            history = await stub.AppDeploymentHistory(
+                api_pb2.AppDeploymentHistoryRequest(app_id=response.app_id),
+                retry=None,
+                timeout=10,
+            )
         if history.production_app_version < 1:
             raise ValueError("No production app version")
         return response.app_id, history.production_app_version
@@ -359,46 +375,91 @@ def connect(
             raise ConnectionError("DEPLOYMENT_UNAVAILABLE") from None
 
         pinned_worker = [None]  # Later checks must see the same released worker that was first confirmed.
+        if deployment_lookup is lookup_deployment:  # Bound app id known: name and history in one round trip.
+            def bound_lookup(bound_client, app, environment):
+                return lookup_deployment(bound_client, app, environment, app_id=identity[0])
+        else:
+            bound_lookup = deployment_lookup
 
         def check(initial=False):
             if not is_profile_approved_for_ai(profile):
                 raise ConnectionError("APPROVAL_REQUIRED")
             if profile.expires_at <= datetime.now(timezone.utc) and not observe_expired:
                 raise ConnectionError("APPROVAL_EXPIRED")
+            timing, began = {}, time.perf_counter()
             try:
                 if initial:
                     # Workspace, deployment, storage and scope function were verified moments ago on this client.
                     current = probe
                 else:
-                    if workspace_lookup(client) != workspace:
-                        raise ConnectionError("WORKSPACE_MISMATCH")
-                    if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
-                        raise ConnectionError("DEPLOYMENT_CHANGED")
-                    try:
-                        current_resources = transport.resources()
-                    except RemoteError as exc:
-                        if "deployment or storage changed" in str(exc).lower():
-                            raise ConnectionError("DEPLOYMENT_CHANGED") from None
-                        raise
-                    current = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION,
-                                                     environment_name=cfg.modal_environment, client=client)
-                    current.hydrate()
+                    # RC.28: the four read-only lookups are sent at once (each is a ~0.5 s round trip from the
+                    # Desktop) and their results are checked in the former order, so the first failure raises the
+                    # same error as before. Nothing is sent to the scope function before all of them passed.
+                    def scope_function():
+                        function = sdk.Function.from_name(cfg.modal_app, SCOPE_FUNCTION,
+                                                          environment_name=cfg.modal_environment, client=client)
+                        function.hydrate()
+                        return function
+
+                    with ThreadPoolExecutor(4, thread_name_prefix="modal-check") as pool:
+                        pending = (pool.submit(workspace_lookup, client),
+                                   pool.submit(bound_lookup, client, cfg.modal_app, cfg.modal_environment),
+                                   pool.submit(transport.resources), pool.submit(scope_function))
+                        if pending[0].result() != workspace:
+                            raise ConnectionError("WORKSPACE_MISMATCH")
+                        if pending[1].result() != identity:
+                            raise ConnectionError("DEPLOYMENT_CHANGED")
+                        try:
+                            pending[2].result()
+                        except RemoteError as exc:
+                            if "deployment or storage changed" in str(exc).lower():
+                                raise ConnectionError("DEPLOYMENT_CHANGED") from None
+                            raise
+                        current = pending[3].result()
+                    timing["lookups"] = time.perf_counter() - began
                 if current.object_id != transport.binding["scope_function_id"]:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
-                matched = None if observe_expired else verify_scope_and_worker(
-                    current, transport.binding["scope_sha256"], pinned_worker[0] or expected_worker_sha256)
-                pinned_worker[0] = matched or pinned_worker[0]
-                if (expected_config_sha256 is not None and not reconcile_only and matched
-                        and matched == current_worker_sha256
-                        and not deployment_config_matches(current, transport.binding["scope_sha256"], matched,
-                                                          expected_config_sha256)):
-                    raise config_mismatch_error()
-                if deployment_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
+                probing = time.perf_counter()
+                matched = None
+                first = pinned_worker[0] or next(iter(
+                    (expected_worker_sha256,) if isinstance(expected_worker_sha256, str)
+                    else expected_worker_sha256 or ()), None)
+                if (not observe_expired and not reconcile_only and expected_config_sha256 is not None
+                        and first is not None and first == current_worker_sha256):
+                    # RC.28: scope, worker fingerprint and baked configuration in ONE call to the single-use scope
+                    # container (each call is a cold container, ~4-5 s). The function returns True only when all
+                    # three hold, exactly the conjunction of the two former calls. Anything else (False, an older
+                    # signature, an error) falls back to the former calls, which classify the failure as before.
+                    try:
+                        if current.remote(transport.binding["scope_sha256"], first, None,
+                                          expected_config_sha256) is True:
+                            matched = first
+                    except Exception:  # noqa: BLE001  Classified by the former sequence below.
+                        matched = None
+                    timing["combined_probe"] = 1.0
+                if matched is None:
+                    matched = None if observe_expired else verify_scope_and_worker(
+                        current, transport.binding["scope_sha256"], pinned_worker[0] or expected_worker_sha256)
+                    pinned_worker[0] = matched or pinned_worker[0]
+                    if (expected_config_sha256 is not None and not reconcile_only and matched
+                            and matched == current_worker_sha256
+                            and not deployment_config_matches(current, transport.binding["scope_sha256"], matched,
+                                                              expected_config_sha256)):
+                        raise config_mismatch_error()
+                else:
+                    pinned_worker[0] = matched
+                timing["probe"] = time.perf_counter() - probing
+                closing = time.perf_counter()
+                if bound_lookup(client, cfg.modal_app, cfg.modal_environment) != identity:
                     raise ConnectionError("DEPLOYMENT_CHANGED")
+                timing["final_lookup"] = time.perf_counter() - closing
             except ConnectionError:
                 raise
             except Exception:
                 raise ConnectionError("CONNECTION_CHECK_FAILED") from None
+            finally:
+                timing["total"] = time.perf_counter() - began
+                transport.last_check_timing = {name: round(value, 3) for name, value in timing.items()}
 
         transport.check = check
         check(initial=getattr(sdk, "__name__", None) == "modal")

@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import logging
 import os
 import re
 import sqlite3
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -297,10 +299,12 @@ class ProductionBackend(KaggleBackend):
         if sha256((self.root / "bundle.json").read_bytes()) != job["bundle_sha256"]:
             raise RemoteError("Runtime source bundle changed after preparation")
         data = self._input(job)
+        began = time.perf_counter()
         if hasattr(self.transport, "require_client"):
             self.transport.require_client()
         if getattr(self.transport, "check", None) is not None:
             self.transport.check()
+        checked = time.perf_counter()
         job.update(attempt=job["attempt"] + 1, state="SUBMITTING", result=None,
                    modal_call_id=None, modal_artifact_sha256=None)
         job.pop("background_progress", None)
@@ -308,7 +312,13 @@ class ProductionBackend(KaggleBackend):
         receipt = self.transport.submit_attempt(dict(job, max_rows=max_rows, max_seconds=max_seconds, **resume),
                                                 data, checkpoint)
         job.update(state="QUEUED", **receipt)
-        return self._save(job)
+        saved = self._save(job)
+        # Desktop telemetry (RC.28): where the time between "submit" and the spawn goes. Durations only.
+        logging.getLogger(__name__).info("PC_SUBMIT_TIMING %s", json.dumps({
+            "check": round(checked - began, 3), "check_detail": getattr(self.transport, "last_check_timing", None),
+            "submit": getattr(self.transport, "last_submit_timing", None),
+            "total": round(time.perf_counter() - began, 3)}, sort_keys=True))
+        return saved
 
     def submit(self, *, max_rows=None, auto_resume=True):
         with self._writer():

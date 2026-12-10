@@ -4,6 +4,7 @@ import io
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .production_artifacts import ARTIFACT_LIMIT
 from .remote import RemoteError
@@ -101,8 +102,11 @@ class ModalTransport:
                      sdk.Volume.from_name(f"{app}-jobs", **kwargs),
                      sdk.Dict.from_name(f"{app}-attempts", **kwargs))
         if self.binding:
+            # RC.28: the three lookups are sent at once; every id is still compared with the binding.
+            with ThreadPoolExecutor(3, thread_name_prefix="modal-resolve") as pool:
+                for done in [pool.submit(handle.hydrate) for handle in resources]:
+                    done.result()
             for handle, field in zip(resources, ("function_id", "volume_id", "dict_id")):
-                handle.hydrate()
                 if handle.object_id != self.binding[field]:
                     raise RemoteError("Modal deployment or storage changed")
             self._bound_resources = resources
@@ -117,11 +121,18 @@ class ModalTransport:
             raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
         try:
             key = attempt_key(job)
-            function, volume, ledger = self.resources()
+            began = time.perf_counter()
             background = job.get("modal_background") == 1
-            if background:
-                function = self.background_function()
+            # RC.28: the storage, ledger and worker handles are re-resolved and compared with the binding at once
+            # (four ~0.5 s round trips from the Desktop), with the same checks and the same error as before.
+            with ThreadPoolExecutor(2, thread_name_prefix="modal-submit") as pool:
+                resolving = pool.submit(self.resources)
+                worker = pool.submit(self.background_function) if background else None
+                function, volume, ledger = resolving.result()
+                if background:
+                    function = worker.result()
             function.hydrate()
+            resolved = time.perf_counter()
             function_id = function.object_id
             if job.get("modal_function_id") not in (None, function_id):
                 raise ValueError("Deployment changed")
@@ -129,6 +140,7 @@ class ModalTransport:
             # An atomic provider-side claim also protects two copies of the same local job.
             if not ledger.put(f"submit:{key}", job["input_sha256"], skip_if_exists=True):
                 raise ValueError("Attempt was already submitted")
+            claimed = time.perf_counter()
             with volume.batch_upload(force=False) as batch:
                 batch.put_file(io.BytesIO(json_bytes(job)), f"/{key}/attempt.json")
                 if not background:
@@ -136,8 +148,11 @@ class ModalTransport:
                     batch.put_file(io.BytesIO(checkpoint), f"/{key}/resume.sqlite3")
                 elif job["attempt"] == 1:
                     batch.put_file(io.BytesIO(data), f"/{job['job_id']}/background/input.json")
-            submitted_at = time.time()
+            submitted_at, uploaded = time.time(), time.perf_counter()
             call = function.spawn(key)
+            self.last_submit_timing = {"resolve": round(resolved - began, 3), "claim": round(claimed - resolved, 3),
+                                       "upload": round(uploaded - claimed, 3),
+                                       "spawn": round(time.perf_counter() - uploaded, 3)}
             return {"modal_function_id": function_id, "modal_call_id": call.object_id,
                     **({"modal_spawn_started_at": submitted_at, "modal_ack_at": time.time()} if background else {})}
         except Exception:
