@@ -25,14 +25,16 @@ from verification.perf.metrics import score
 MAX_BUDGET_USD = 0.50
 # `modal billing rates`, 2026-12-10, USD per hour. Re-check before another run.
 GPU_L4, CPU_CORE, GIB = 0.74, 0.0473, 0.008
-CPU_LIMIT, MEMORY_LIMIT_GIB = 4, 12  # Must equal modal_bench_app.CPU_CORES / MEMORY_MIB.
+CPU_LIMIT, MEMORY_LIMIT_GIB = 4, 24  # Must equal modal_bench_app.CPU_CORES / MEMORY_MIB.
 MAX_USD_PER_HOUR = GPU_L4 + CPU_LIMIT * CPU_CORE + MEMORY_LIMIT_GIB * GIB
 OVERHEAD_USD = 0.06  # Image layer builds on the CPU builder and result egress.
 STARTUP_SECONDS, TIMEOUT_MINUTES, WARMUP_ROWS = 240, 18, 24
 RC26_REF = "v0.4.0-rc.26"
 POLICIES = {"rc26": "775a6ae0eaa48b97b9db948eadc6e30d745e587637b413fbd1716e53690a506e",
             "rc27": "5c304bc3f1b97572aff76aaf31d5ee4799cee6e08570a7470d0ed9e2582af0d8"}
-ARM = {"kind": "fast", "batch_size": 12, "classify_threads": 24, "precision": "bf16"}  # Release profile l4-v19.
+ARM = {"kind": "fast", "batch_size": 12, "classify_threads": 24, "precision": "bf16"}  # As in release profile l4-v19.
+# arms.py does not read PC_FAST_MEDIA_WORKERS, so every arm decodes with the engine default of 4 (not 12): fair
+# for the A/B, but not production throughput. 12 large RGBA decodes at once could also exhaust the memory limit.
 ORDER = (("rc26", "rc26"), ("rc27", "rc27"), ("rc26b", "rc26"))  # (arm name, policy)
 
 

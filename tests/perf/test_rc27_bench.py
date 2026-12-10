@@ -18,7 +18,7 @@ class Clock:
 
 
 def test_worst_case_covers_startup_cpu_and_memory_limits_and_fits_the_budget():
-    assert MAX_USD_PER_HOUR == pytest.approx(0.74 + 4 * 0.0473 + 12 * 0.008)
+    assert MAX_USD_PER_HOUR == pytest.approx(0.74 + 4 * 0.0473 + 24 * 0.008)
     assert worst_case_usd(240, 18) == pytest.approx((240 + 1080) / 3600 * MAX_USD_PER_HOUR + 0.06)
     assert worst_case_usd(rc27_bench.STARTUP_SECONDS, rc27_bench.TIMEOUT_MINUTES) <= rc27_bench.MAX_BUDGET_USD
 

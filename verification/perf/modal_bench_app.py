@@ -23,7 +23,8 @@ TIMEOUT_MIN = int(os.environ.get("PC_BENCH_TIMEOUT_MIN", "20"))
 GPU = os.environ.get("PC_BENCH_GPU", "T4")
 STARTUP_S = int(os.environ.get("PC_BENCH_STARTUP_S", "600"))  # Billed too: part of the worst-case cost.
 # (request, hard limit). Without a limit Modal bills CPU/RAM bursts and the worst-case price is unbounded.
-CPU_CORES, MEMORY_MIB = (2.0, 4.0), (8192, 12288)
+# Earlier benchmarks peaked near 13.6 GiB process RSS, so the hard limit must sit well above that.
+CPU_CORES, MEMORY_MIB = (2.0, 4.0), (8192, 24576)
 CACHE = Path("/c05-models")
 _HERE = Path(__file__).resolve().parent
 image = (entry.image
@@ -76,7 +77,10 @@ def bench(payload: bytes, plan: dict, progress=None) -> str:
     sha = hashlib.sha256(payload).hexdigest()
     frozen = json.loads(payload)
     rows = frozen["rows"]
-    assets = {k: (base64.b64decode(raw, validate=True), mime) for k, (raw, mime) in frozen["assets"].items()}
+    packed, assets = frozen.pop("assets"), {}
+    for key in list(packed):  # Drop each base64 string once decoded: about 1 GB for a media-heavy snapshot.
+        raw, mime = packed.pop(key)
+        assets[key] = (base64.b64decode(raw, validate=True), mime)
 
     def fetch(alias):
         if alias not in assets:
