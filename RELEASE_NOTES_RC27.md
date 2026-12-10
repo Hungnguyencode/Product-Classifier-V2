@@ -60,3 +60,24 @@ An toàn: trần cứng **$0,50**, chi phí xấu nhất được ghi trước m
 - Worker image (giải mã media của khách) vẫn ghim `Pillow 12.3.0`, `requests 2.32.5`, `PyMuPDF 1.26.5`, `accelerate 1.12.0`, pip-audit báo có lỗ hổng đã công bố. Không nâng trong RC.27 vì đổi cách giải mã có thể đổi nhãn và cần đo trên GPU. **Cần PO/IT lên kế hoạch.**
 - Tỷ lệ dòng bị cờ do quy tắc 4 chưa đo.
 - Bộ cài chưa ký số; chưa thử trên máy sạch.
+
+## 8. Bản đóng gói và kiểm thử
+
+Build từ commit `7d5efa708fcec4dddbcd78031563ccd106685015` (`source_dirty=false`, `signed=false`), thư mục `runtime/r04-dist/0.4.0-rc.27/` (ngoài Git).
+
+| Tệp | Byte | SHA256 |
+|---|---|---|
+| `ProductClassifierV2-0.4.0-rc.27-x64-Setup.exe` | 21.831.359 | `35a267a4facef8ac3d9ef9bb28b946ac4eab02ca3cb8ca8d9aa72e2b2247eb33` |
+| `ProductClassifierV2-0.4.0-rc.27-x64-Portable.zip` | 25.938.334 | `ae5c362a7da7c7e2e2f5c4eba89c7ffc705a4736c066abb7812ed526137c5d80` |
+| `ProductClassifierV2.exe` | 12.133.021 | `388cbb7b0f4e37620fe6d53d2b418a0c4393dddf1ee7494364fa658311327f2f` |
+
+| Kiểm thử | Kết quả |
+|---|---|
+| Toàn bộ `pytest tests` (CPU, `runtime/r25-test-env`) | PASS 733 / FAIL 0 |
+| Build: self-check bản đóng băng và smoke cửa sổ Desktop (Demo, dữ liệu tổng hợp) | PASS |
+| Nhập XLSX, xuất 5 tệp khi PIL bị chặn (chạy từ mã nguồn) | PASS |
+| Quét gói Portable: không có `.env`, token, `admin.json`, CSV/XLSX/SQLite, dữ liệu QA; prompt đóng gói đúng SHA256 | PASS |
+| Cài đè bằng Setup, chạy Portable trên máy sạch | **NOT TESTED** |
+| Cập nhật AI, job thật, benchmark GPU, công cụ `rc27_sample` tải media | **NOT RUN** (không deploy, không gọi Modal) |
+
+Chi phí phát sinh: **$0** (không dùng GPU hay API trả phí).
