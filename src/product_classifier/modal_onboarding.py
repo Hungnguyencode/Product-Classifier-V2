@@ -927,6 +927,82 @@ def _classify_attempt(client, jobs, key, receipt, claim):
     return "unverified", None, f"call_{status}", evidence
 
 
+# Auto-reconciliation of an ``unverified`` attempt (RC.28, PO 2026-12-11). Modal re-runs a failed background call
+# at most this many times (``modal.Retries(max_retries=3, max_delay=30)`` in modal_app_entry, the same in every
+# released worker since RC.26). Modal's API exposes the deployed timeout but not the retry policy, so this is the
+# one value taken from the fingerprinted source (a test keeps them equal). The timeout is read from the deployment.
+BACKGROUND_MAX_RETRIES = 3
+BACKGROUND_RETRY_MAX_DELAY_SECONDS = 30
+STALE_ATTEMPT_MARGIN_SECONDS = 3600.0
+_LOCAL_ENDED = ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED")
+
+
+def _background_lifetime_seconds(client, app, environment, function_id):
+    """Longest time one background call can still be alive: every provider retry running to the deployed timeout
+    (plus startup and back-off). Read from the deployed function; None when it cannot be read exactly."""
+    from modal._utils.async_utils import synchronize_api
+    from modal_proto import api_pb2
+
+    async def get(bound):
+        return await bound._stub.FunctionGet(api_pb2.FunctionGetRequest(
+            app_name=app, object_tag=BACKGROUND_FUNCTION, environment_name=environment), retry=None, timeout=10)
+
+    try:
+        response = synchronize_api(get)(client)
+        data = response.function
+        timeout, startup = data.timeout_secs, data.startup_timeout_secs
+    except Exception:
+        return None
+    if (response.function_id != function_id or type(timeout) is not int or timeout <= 0
+            or type(startup) is not int or startup < 0):
+        return None
+    runs = BACKGROUND_MAX_RETRIES + 1
+    return float(runs * (timeout + startup) + BACKGROUND_MAX_RETRIES * BACKGROUND_RETRY_MAX_DELAY_SECONDS)
+
+
+def _last_activity(jobs, key):
+    """Newest Volume write of this attempt (its folder, and the job's uploaded input, which precedes every spawn),
+    in provider time. A later write only makes the attempt look younger. None when nothing can be listed."""
+    job_id = key.rpartition("/a")[0]
+    newest = None
+    try:
+        for folder in (f"/{key}", f"/{job_id}/background"):
+            for entry in jobs.listdir(folder, recursive=True):
+                mtime = getattr(entry, "mtime", None)
+                if type(mtime) in (int, float) and (newest is None or mtime > newest):
+                    newest = mtime
+    except Exception:
+        return None
+    return newest
+
+
+def _stale_attempt(item, *, jobs, lifetime, local_session, now):
+    """Whether an ``unverified`` attempt may be reconciled without asking: older than the longest a call can live,
+    ended on this machine or unknown to the provider, and (checked before, by the caller) nothing running on the
+    app. Returns (reason, what was seen), or (None, None): the operator is asked, as before, and the evidence the
+    operator confirms stays exactly the former one (no time-varying value in its digest)."""
+    if lifetime is None:
+        return None, None
+    last = _last_activity(jobs, item["key"]) if jobs is not None else None
+    local = None
+    if local_session is not None:
+        try:
+            local = local_session(item["job_id"])
+        except Exception:
+            local = None
+    local = ({"attempt": local.get("attempt"), "state": local.get("state")} if isinstance(local, dict) else None)
+    call_not_found = str(item.get("reason") or "").endswith("call_not_found")
+    local_ended = bool(local and type(local["attempt"]) is int and (
+        local["attempt"] > item["attempt"] or local["attempt"] == item["attempt"] and local["state"] in _LOCAL_ENDED))
+    age = None if last is None else round(now - last, 3)
+    if age is None or age <= lifetime + STALE_ATTEMPT_MARGIN_SECONDS or not (local_ended or call_not_found):
+        return None, None
+    seen = {"lifetime_seconds": lifetime, "margin_seconds": STALE_ATTEMPT_MARGIN_SECONDS, "last_activity": last,
+            "age_seconds": age, "local": local,
+            "provider_idle": True}  # The caller returned from the idle check (no container, queue or input) just before.
+    return "stale_" + ("call_not_found" if call_not_found else "local_ended"), seen
+
+
 def _blocked_attempts_error(blocked):
     hard = [item for item in blocked if item["verdict"] in _HARD_VERDICTS]
     shown = hard or blocked
@@ -943,7 +1019,7 @@ def _blocked_attempts_error(blocked):
 
 
 def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, functions=(), abandoned=None,
-                        confirmed=None):
+                        confirmed=None, lifetime=None, local_session=None, now=None):
     """Block the update unless nothing on the provider can still be running. Returns the audit records of the
     attempts that passed by reconciliation or by explicit operator confirmation (nothing is written here).
 
@@ -954,7 +1030,13 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
 
     ``confirmed`` maps attempt key -> evidence_sha256 the operator confirmed as stopped. It lets an ``unverified``
     attempt pass only while the provider's evidence is exactly what the operator saw; ``running`` and ``conflict``
-    attempts, queued work and running containers are never confirmable."""
+    attempts, queued work and running containers are never confirmable.
+
+    ``lifetime`` (seconds, from the deployed function; None disables this) lets an ``unverified`` attempt pass
+    without asking when, at the same time, its last Volume write is older than ``lifetime`` plus a safety margin,
+    ``local_session(job_id)`` shows it ended on this machine or the provider no longer knows its call, and the app
+    has no running container, queued work or running input (checked first, as always). It is recorded as
+    ``reconciled`` with what was seen. ``running`` and ``conflict`` attempts are never reconciled this way."""
     abandoned = abandoned or {}
     confirmed = confirmed or {}
     from modal._utils.async_utils import synchronize_api
@@ -1000,6 +1082,13 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
         claim = entries.get(f"submit:{key}")
         verdict, receipt, reason, evidence = _classify_attempt(client, jobs, key, entries.get(f"run:{key}"), claim)
         job_id, _, attempt = key.rpartition("/a")
+        if verdict == "unverified":
+            stale, seen = _stale_attempt({"key": key, "job_id": job_id, "attempt": int(attempt), "reason": reason},
+                                         jobs=jobs, lifetime=lifetime, local_session=local_session,
+                                         now=time.time() if now is None else now)
+            if stale is not None:
+                verdict, reason = "reconciled", stale
+                evidence["stale_check"] = seen
         digest = _evidence_sha256(evidence)
         item = {"key": key, "job_id": job_id, "attempt": int(attempt), "verdict": verdict, "reason": reason,
                 "evidence_sha256": digest}
@@ -1013,6 +1102,8 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
             continue
         if verdict == "reconciled":
             records.append(dict(item, source="reconciled", evidence=evidence))
+            if receipt is None and int(attempt) > latest.get(job_id, (0, None, None))[0]:
+                latest[job_id] = (int(attempt), None, None)  # Stale and stopped; outcome unknown (as confirmed).
         if receipt is not None and int(attempt) > latest.get(job_id, (0, None, None))[0]:
             latest[job_id] = (int(attempt), receipt.get("outcome"), claim or receipt.get("input_sha256"))
     if blocked:
@@ -1030,7 +1121,7 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
 
 
 def update_existing_worker(profile, credentials, *, expected_deployment, on_verified=None, abandoned=None,
-                           confirmed=None, on_guard_records=None):
+                           confirmed=None, on_guard_records=None, local_session=None):
     """Upgrade code only, using the pre-existing scope and storage without bootstrapping GPU.
 
     ``on_guard_records`` receives the attempts the guard let through by reconciliation or operator confirmation,
@@ -1078,8 +1169,14 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
             pass  # Deployments predating background execution have no such function.
         else:
             functions.append(verified_background)
+        lifetime = None
+        if functions[-1] is verified_background:
+            lifetime = _background_lifetime_seconds(client, app, env, verified_background.object_id)
+            if lifetime is None:
+                logger.warning("Update AI guard: deployed background timeout unreadable; stale attempts are asked")
         records = _assert_update_idle(client, ledger, identity[0], env, jobs=jobs, functions=functions,
-                                      abandoned=abandoned, confirmed=confirmed)
+                                      abandoned=abandoned, confirmed=confirmed, lifetime=lifetime,
+                                      local_session=local_session)
         if records and on_guard_records is not None:
             on_guard_records(records)
         if lookup_deployment(client, app, env) != identity:

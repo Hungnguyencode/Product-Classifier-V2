@@ -742,7 +742,7 @@ class C05ProductionEngineAdapter:
                                                       on_verified=adopt_transport,
                                                       abandoned=self._abandoned_attempts(),
                                                       confirmed=dict(confirm_attempts or {}),
-                                                      on_guard_records=audit)
+                                                      on_guard_records=audit, local_session=self._local_session)
                     except ConnectionError as exc:
                         if exc.attempts:
                             self._name_blocking_sessions(exc)

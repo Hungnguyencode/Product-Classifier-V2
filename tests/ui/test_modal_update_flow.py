@@ -31,6 +31,8 @@ from tests.ui.test_modal_onboarding import _approved_scope
     # RC.28: Modal Dict entries expire after 7 days without access, and old call records disappear.
     ("claim_expired_receipts_agree", None), ("call_not_found", "ATTEMPT_UNVERIFIED"),
     ("call_not_found_confirmed", None), ("call_not_found_evidence_changed", "ATTEMPT_UNVERIFIED"),
+    # RC.28 final: older than the deployed timeout over every retry, call unknown to Modal, app idle: no dialog.
+    ("stale_call_not_found", None),
     ("stuck_container", "JOB_ACTIVE_OR_UNKNOWN"), ("deploy_error", "DEPLOY_FAILED"), ("wrong_bundle", "WORKER_BUNDLE_MISMATCH"),
 ])
 def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path, monkeypatch, scenario, failure):
@@ -72,6 +74,10 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
             return api_pb2.AppListResponse(apps=[api_pb2.AppListResponse.AppListItem(
                 app_id="ap-company", state=api_pb2.APP_STATE_DEPLOYED, n_running_tasks=idle_probe)])
 
+        async def FunctionGet(self, req, *, retry, timeout):  # The deployed background function (timeout 8h05m).
+            return api_pb2.FunctionGetResponse(function_id=f"fu-{req.object_tag}-{version}",
+                                               function=api_pb2.FunctionData(timeout_secs=29100))
+
     def make_client(token, secret):
         assert (token, secret) == ("ak-fixture", "PRIVATE-SECRET")
         client = SimpleNamespace(_stub=Stub(), closed=False)
@@ -88,6 +94,10 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
 
         def items(self):
             return entries.items()
+
+        def listdir(self, path, recursive=False):  # Last write: 2 days ago for the stale case, else just now.
+            age = 2 * 86400 if scenario == "stale_call_not_found" else 0
+            return [SimpleNamespace(path=path.strip("/") + "/started.json", mtime=int(time.time() - age))]
 
         def read_file(self, path):
             if path not in remote_files:
@@ -144,7 +154,7 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
     monkeypatch.setattr(mo, "inspect_workspace", inspect)
     monkeypatch.setattr(mo, "_deploy_packaged_app", deploy)
     monkeypatch.setattr(mo, "_call_status", lambda client, call: (
-        "running" if scenario == "unknown_call" else "not_found" if scenario.startswith("call_not_found")
+        "running" if scenario == "unknown_call" else "not_found" if "call_not_found" in scenario
         else "ended" if call == "fc-old" else "unknown"))
     engine = build_managed_modal_engine(tmp_path / "work", config_dir)
     engine._connection = (profile, connect(profile, engine.profiles.credentials(profile)),
@@ -231,11 +241,14 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
             if scenario == "paused_abandoned":
                 assert backend.status()["state"] == "PARTIAL" and backend.abandonment() is not None
                 assert (backend.root / "job.json").is_file()  # History kept; nothing was deleted.
-            if scenario in ("claim_expired_receipts_agree", "call_not_found_confirmed"):
+            if scenario in ("claim_expired_receipts_agree", "call_not_found_confirmed", "stale_call_not_found"):
                 [record] = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
                 assert record["key"] == key and record["deployment_version"] == 7
-                assert record["source"] == ("reconciled" if scenario == "claim_expired_receipts_agree"
-                                            else "operator_confirmed")
+                assert record["source"] == ("operator_confirmed" if scenario == "call_not_found_confirmed"
+                                            else "reconciled")
+                if scenario == "stale_call_not_found":
+                    assert record["reason"] == "stale_call_not_found"
+                    assert record["evidence"]["stale_check"]["lifetime_seconds"] == 4 * 29100 + 3 * 30
                 assert "PRIVATE-SECRET" not in audit.read_text(encoding="utf-8")
                 assert entries[f"run:{key}"] == started  # Nothing on Modal was rewritten or deleted.
             elif scenario != "call_not_found_evidence_changed":
