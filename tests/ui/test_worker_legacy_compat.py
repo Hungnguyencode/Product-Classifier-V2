@@ -21,7 +21,15 @@ class Probe:
 
 def test_candidates_start_with_current_and_pin_released_worker():
     candidates = worker_compatibility_candidates()
-    assert candidates[0] == worker_compatibility_sha256() and candidates[1:] == LEGACY_WORKER_SHA256
+    assert candidates[0] == worker_compatibility_sha256() and candidates[1:] == LEGACY_WORKER_SHA256[::-1]
+    # RC.28: the newest released worker (RC.27, production v21) is the first legacy probe, not the fifteenth.
+    assert candidates[1] == "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109"
+
+
+def test_a_new_machine_reaches_the_rc27_worker_with_two_probes():
+    probe = Probe("997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109")
+    assert verify_scope_and_worker(probe, "s" * 64, worker_compatibility_candidates()) == probe.own
+    assert len(probe.calls) == 2
 
 
 def test_released_v6_worker_is_accepted_and_pinned_by_its_own_fingerprint():

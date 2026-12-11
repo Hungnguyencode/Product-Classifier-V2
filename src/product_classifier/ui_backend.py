@@ -768,17 +768,26 @@ class C05ProductionEngineAdapter:
                 runner = lambda saved, pair: guided_setup(
                     saved, pair, directory=self.profiles.directory, action=action,
                     hosts=hosts, upload_sha256=upload_sha256, keep_deployment=keep_deployment)
-            started = self._get_setup_manager().start(
-                action=action,
-                profile=profile,
-                credentials=credentials,
-                confirm_workspace=confirm_workspace,
-                acknowledge_cost_and_permissions=acknowledge_cost_and_permissions,
-                guided_runner=runner,
-            )
-            if release_connection and self._connection is previous:
+            released = release_connection and self._connection is previous
+            if released:
+                # Released before the setup thread exists, so the setup never runs while still connected (a thread
+                # scheduled at once used to see CONNECTED). A refused start gives the same connection back.
                 self._connection = None
                 self._connection_error = None
+            try:
+                started = self._get_setup_manager().start(
+                    action=action,
+                    profile=profile,
+                    credentials=credentials,
+                    confirm_workspace=confirm_workspace,
+                    acknowledge_cost_and_permissions=acknowledge_cost_and_permissions,
+                    guided_runner=runner,
+                )
+            except BaseException:
+                if released and self._connection is None:
+                    self._connection = previous
+                raise
+            if released:
                 close_client(previous[1].client)
                 started = dict(started, released_connection=True)
             return started

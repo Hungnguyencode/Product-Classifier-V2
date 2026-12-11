@@ -279,3 +279,21 @@ def test_approval_summary_marks_guided_profiles(tmp_path):
                                      expires_at="2099-01-01T00:00:00+00:00")
     assert mo.profile_approval_summary(guided_profile)["guided"] is True
     assert mo.profile_approval_summary(external)["guided"] is False
+
+
+def test_the_connection_is_released_before_the_setup_thread_can_run(guided, monkeypatch):
+    """Regression (flaky under load in the full suite): the setup thread was started before the connection was
+    released, so a thread scheduled at once ran the setup while still connected. Run it synchronously."""
+    class Immediate:
+        def __init__(self, target, daemon=None, name=None):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(mo.threading, "Thread", Immediate)
+    engine = guided.engine
+    assert engine.change_connection("select", "fresh")["state"] == "CONNECTED"
+    started = _setup(engine)
+    assert started["state"] == "COMPLETED" and started["released_connection"] is True
+    assert guided.runs[0]["connected_during_setup"] == "DISCONNECTED"
