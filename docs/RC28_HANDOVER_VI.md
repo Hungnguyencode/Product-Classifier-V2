@@ -187,6 +187,36 @@ Chỉ làm khi không có job đang chạy.
    - (b) Admin cập nhật Secret theo bản ghi kiểm toán, rồi trên Desktop bấm Kết nối lại. Hồ sơ cục bộ tự nhận phạm vi từ Secret.
 3. Job tạo trên v23 cùng bundle với v22, nhưng phạm vi khác: phiên tạm dừng trên v23 không tiếp tục được trên v22. Hoàn tất hoặc bỏ phiên trước khi rollback.
 
+**Lệnh chuẩn bị sẵn** (`scripts/rc28_restore_v22_scope.py`, test trong `tests/ui/test_rc28_restore_scope.py`):
+
+- **Mặc định là dry-run.** Script chỉ đọc cấu hình Desktop, không in tên host.
+- **Kiểm tra trước khi ghi:** danh sách dựng lại phải cho đúng `previous_scope_sha256` trong bản ghi kiểm toán. Nếu không khớp, script dừng và không ghi gì.
+- **Với `--apply --confirm-workspace <workspace>`**, script làm theo thứ tự:
+  1. kiểm quyền Owner/Manager;
+  2. ghi bản ghi kiểm toán `media_policy_restore`;
+  3. ghi Secret;
+  4. xác minh bằng 1 probe phạm vi trên CPU;
+  5. lưu hồ sơ cục bộ.
+- **Không deploy, không rollback.** Lệnh rollback chỉ được in ra.
+
+```
+# Bước 0 — chỉ đọc
+runtime\r25-test-env\Scripts\python.exe scripts\rc28_restore_v22_scope.py
+modal container list --env main
+
+# Bước 1 — trả Secret về danh sách cũ (v23 chạy phạm vi danh sách y như v22)
+runtime\r25-test-env\Scripts\python.exe scripts\rc28_restore_v22_scope.py --apply --confirm-workspace <workspace>
+
+# Bước 2 — rollback worker
+modal app history pc-c05-r03-v1 --env main
+modal app rollback pc-c05-r03-v1 v22 --env main
+modal app history pc-c05-r03-v1 --env main
+
+# Bước 3 — Desktop: Kết nối lại, phải CONNECTED trên worker 712edee4… (legacy)
+```
+
+Ghi Secret trước, rollback sau. Theo thứ tự này, không có lúc nào v22 chạy với phạm vi công khai.
+
 ### 00.8 Rủi ro và giới hạn
 
 - **Thiết lập AI ghi Secret trước khi kiểm/deploy worker** (như RC.27). Nếu deploy thất bại, v22 sẽ chạy với phạm vi công khai cho đến khi Thiết lập AI chạy lại thành công. Trong lúc đó Desktop mới không gửi phiên.
@@ -196,6 +226,7 @@ Chỉ làm khi không có job đang chạy.
   - chưa cài trên máy sạch.
 - **Chế độ công khai mở rộng phạm vi tải ảnh** từ danh sách tên miền sang mọi tên miền công khai. Phần chặn mạng nội bộ, DNS rebinding, redirect và userinfo giữ nguyên.
 - **Phép đo "sau" của mục 1 chưa có.**
+- **Backlog RC.29:** `docs/RC29_BACKLOG_VI.md` (B1 thứ tự ghi Secret, B2 26/97 dòng http FAILED).
 
 ## 0. Sau khi production lên v22 (11/12/2026, chỉ sửa Desktop)
 
