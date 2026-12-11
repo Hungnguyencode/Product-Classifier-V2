@@ -2,6 +2,32 @@
 
 RC.28 giữ nguyên policy C, 4 model và kết quả phân loại của RC.27. Bản này chỉ tăng tốc và làm cứng thêm.
 
+## Desktop mới (11/12/2026): kết nối lúc mở app, nguồn ảnh HTTPS công khai
+
+Nhánh `claude/rc28-desktop-ux`, build từ `f613215`. Chưa deploy: PO cài bản này rồi tự bấm Cập nhật AI để lên v23. **Người thử phải dùng bản Desktop mới**; hướng dẫn ở `docs/HUONG_DAN_NGUOI_THU_RC28_DESKTOP_VI.md`.
+
+- `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe`: sha256 `ccdf8c04022796338b67968bc0c4a172bef7e151707b77e757643f89cdd68e34`
+- `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip`: sha256 `c6411be5d7076efb724359820413ac2ca8a56f28957c25efcb2d30aeccbb3248`
+- Worker v23 (Cập nhật AI deploy): `bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830`. Job bundle không đổi (`0b9e1d33…`).
+- Desktop mới vẫn làm việc với v22 (`712edee4…`) trước khi cập nhật và sau khi rollback.
+
+Thay đổi:
+
+- **Mở app:**
+  - Kết nối đã lưu và đã xác minh trước đó dùng được ngay; app xác minh lại ở nền.
+  - Header hiện "Đang kết nối lại…", không còn "Demo" thoáng qua. Các nút kết nối bị khóa trong lúc xác minh.
+  - Xác minh thất bại thì báo lý do. Bấm Chạy trong lúc xác minh thì lệnh gửi chờ kết quả xác minh.
+- **Nguồn ảnh:**
+  - Bỏ hộp "Xác nhận nguồn ảnh". Không còn chuyển sang Cài đặt hay chạy Thiết lập AI vì tên miền mới.
+  - Sau Cập nhật AI, worker tải ảnh từ mọi tên miền HTTPS công khai (chỉ cổng 443). Mọi bước chuyển hướng (tối đa 4 yêu cầu) đều được kiểm lại.
+  - Luôn chặn: localhost, mạng nội bộ, loopback, link-local, metadata, DNS rebinding, userinfo, mọi scheme khác https.
+  - Dòng bị chặn ra FAILED kèm lý do (`MEDIA_ADDRESS_BLOCKED`, `MEDIA_URL_BLOCKED`, `MEDIA_HOST_NOT_APPROVED`).
+  - Thay đổi phạm vi được ghi vào nhật ký kiểm toán. Mã băm phạm vi thể hiện chế độ mới.
+- **Không đổi:** Policy C, 4 model, prompt, logic PER/FIX. Phạm vi danh sách tên miền chạy y như v22.
+- **Rollback về v22:** phải trả Secret phạm vi về danh sách cũ. Xem `docs/RC28_HANDOVER_VI.md` mục 00.7.
+
+Bản `20928da` bên dưới (Setup `cfc6ee51…`) nay nằm trong `…-stale-20928da`.
+
 **Production đã lên v22** (11/12/2026 12:35 +07; PO tự bấm Cập nhật AI):
 - Worker `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b`, job bundle `0b9e1d33…` (giống RC.27).
 - Phiên kiểm tra `c893134ac8eb48b9` (21 dòng 600–620): 21 FIX, 0 FAILED, 0 dòng lệch so với `3ea24d65c50c4119`.

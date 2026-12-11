@@ -8,10 +8,10 @@ Nhập tệp, chạy, Tạm dừng/Tiếp tục, Recovery, xuất file, Policy C
 
 1. Đóng ứng dụng.
 2. Đối chiếu SHA256 của tệp tải về (PowerShell: `Get-FileHash .\<tên tệp> -Algorithm SHA256`):
-   - `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe`: `SETUP_SHA256`
-   - `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip`: `PORTABLE_SHA256`
+   - `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe`: `ccdf8c04022796338b67968bc0c4a172bef7e151707b77e757643f89cdd68e34`
+   - `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip`: `c6411be5d7076efb724359820413ac2ca8a56f28957c25efcb2d30aeccbb3248`
 3. Chạy Setup (không cần quyền admin). Tài khoản Modal, lịch sử phiên và tệp xuất trong `%LOCALAPPDATA%\ProductClassifierV2` được giữ nguyên.
-4. Số phiên bản vẫn là `0.4.0-rc.28`. Để chắc đã cài đúng bản mới, kiểm tra SHA256 của `%LOCALAPPDATA%\Programs\ProductClassifierV2\app\ProductClassifierV2.exe` là `EXE_SHA256`.
+4. Số phiên bản vẫn là `0.4.0-rc.28`. Để chắc đã cài đúng bản mới, kiểm tra SHA256 của `%LOCALAPPDATA%\Programs\ProductClassifierV2\app\ProductClassifierV2.exe` là `1c8fa3c22f1bc21209f2bb6de66ec666c328ac6d81eb9707522564418f4776ef`.
 
 ## 2. Mở ứng dụng
 

@@ -1,9 +1,201 @@
 # RC.28 — Bàn giao (11/12/2026)
 
 - **Nhánh:** `claude/rc28-perf-research` (chỉ local, chưa push, chưa tag).
-- **Bộ cài hiện hành:** build từ commit `20928da` (cây sạch), xem mục 0.4. Bản `670d6c4` đã được thay và đổi tên thành `…-stale-670d6c4`.
+- **Bộ cài hiện hành:** Desktop mới, build từ `f613215` trên nhánh `claude/rc28-desktop-ux` (mục 00.5; Setup `ccdf8c04…`). **Người thử phải dùng bản này** (`docs/HUONG_DAN_NGUOI_THU_RC28_DESKTOP_VI.md`). Bản `20928da` đã đổi tên thành `…-stale-20928da`, bản `670d6c4` thành `…-stale-670d6c4`.
 - **Production:** **v22** (worker RC.28 `712edee4…`). PO tự bấm Cập nhật AI lúc 12:35 (+07) ngày 11/12/2026.
   - Rollback về v21 (RC.27): xem mục 0.5.
+
+## 00. Desktop mới: kết nối lúc mở app, nguồn ảnh HTTPS công khai (11/12/2026, chờ PO cài và bấm Cập nhật AI)
+
+- **Nhánh:** `claude/rc28-desktop-ux` (tạo từ `66c1abc`; chỉ local, chưa push, chưa tag).
+- **Commit:**
+  - `d7bc666`: kết nối đã lưu dùng được ngay khi mở app, xác minh ở nền.
+  - `8b1ce25`: sửa script đo thời gian.
+  - `7accc72`: chế độ nguồn ảnh HTTPS công khai; bỏ hộp xác nhận nguồn ảnh.
+  - `85247d9`: không gửi phạm vi công khai tới worker cũ.
+  - `f613215`: hướng dẫn người thử.
+  - Commit tài liệu này.
+- **Production:** vẫn là **v22** (`712edee4…`). Không ai tự deploy. PO cài Desktop mới rồi tự bấm Cập nhật AI để lên v23.
+- **Không đổi:** Policy C, 4 model, prompt và logic PER/FIX.
+
+### 00.1 Mục 1: kết nối khi mở app (chỉ Desktop)
+
+Thay đổi:
+- Khi mở app, nếu có kết nối đã lưu thì header hiện "Đang kết nối lại…", không hiện "Demo". Trong lúc đó Kết nối / Kiểm tra / Ngắt bị khóa.
+- Kết nối đã lưu, còn hợp lệ và **đã được xác minh trước đó** thì dùng được ngay. App tiếp tục xác minh ở nền.
+
+Một kết nối chỉ được coi là "đã xác minh trước đó" khi khớp tất cả các điều kiện sau:
+- có bản ghi `verified` trong `last-profile`;
+- digest hồ sơ khớp;
+- có file credentials;
+- phê duyệt còn hạn;
+- worker nằm trong danh sách được chấp nhận;
+- binding (workspace/app/env) khớp;
+- không có job đang chạy.
+
+Khi xác minh ở nền:
+- Thất bại: trạng thái chuyển sang chưa kết nối, ghi lý do và hiện thông báo.
+- Bấm Chạy trước khi xác minh xong: lệnh gửi chờ kết quả xác minh. Mọi kiểm tra trước khi gửi giữ nguyên.
+
+Số đo mở app → dùng được (`scripts/rc28_measure_startup.py`, `<thư mục nghiên cứu riêng>\startup\startup_timing.jsonl`):
+
+| Bản | Lần 1 | Lần 2 | Lần 3 | Trung vị |
+|---|---|---|---|---|
+| Trước (`20928da`, bản đang cài) | 17.79 s | 15.00 s | 15.46 s | **15.46 s** (UI hiện sau 1.62 s) |
+| Sau (bản mới) | chưa đo | | | |
+
+Phép đo "sau" cần bản mới chạy trên kết nối đã lưu, tức là sau khi PO cài, hoặc khi PO cho phép chạy Portable mới trên dữ liệu thật.
+
+### 00.2 Mục 2: nguồn ảnh (phương án A, PO chọn 11/12/2026)
+
+**Allowlist cũ nằm ở đâu (trả lời 2d):**
+- Danh sách tên miền là trường `media_hosts` trong phạm vi (`ProductionConfig`).
+- Trên Modal: Secret `<app>-scope`, biến `C05_MODAL_ADMIN_JSON`. Container đọc biến này khi khởi động.
+- Mã băm `scope_sha` của phạm vi được gắn vào kết nối và vào từng job.
+- Bản sao cục bộ: `config\modal-profiles.json`, cùng các bản ghi kiểm toán trong `config\modal-scope-audit\`.
+- Dict `<app>-attempts` chỉ là sổ attempt, không chứa allowlist.
+- Desktop cũ báo `MEDIA_SCOPE_REQUIRED` khi tệp có tên miền mới, rồi mở hộp xác nhận và chạy Thiết lập AI.
+
+**Chế độ mới:**
+- `media_hosts` = đúng một tên `policy.public-https.internal`. Tên này nằm trong phạm vi, nên mã băm phạm vi cho biết rõ worker chạy ở chế độ nào.
+- Worker tải ảnh từ mọi tên miền công khai, **chỉ https/443**.
+
+Mọi yêu cầu, kể cả từng bước chuyển hướng, đều được kiểm lại:
+- scheme, cổng, userinfo, fragment;
+- mọi địa chỉ phân giải ra phải là địa chỉ công khai. Bị chặn: localhost, mạng riêng, loopback, link-local, metadata, multicast;
+- kết nối đi tới đúng địa chỉ đã kiểm, nên không bị DNS rebinding.
+
+Mỗi URL tối đa 4 yêu cầu (tức tối đa 3 lần chuyển hướng), giống v22.
+
+**URL http:**
+- Không mở http/80.
+- Như v22, khi Recovery thì đường dẫn `http://` được thử lại qua `https://` cổng 443. Trước đây chỉ áp dụng cho tên miền đã duyệt; nay áp dụng cho mọi tên miền công khai.
+
+**Số URL http trong 3 tệp đầu vào** (designs + thumbnail):
+
+| Tệp | URL http | Ghi chú |
+|---|---|---|
+| bộ dữ liệu A | 97 (97 dòng, 1.3%, 7 tên miền, tất cả trong designs) | Thêm 8 mục không có scheme |
+| bộ dữ liệu B | 0 | |
+| bộ dữ liệu C | 0 | |
+
+- Ở RC.27, 97 dòng này của bộ dữ liệu A ra 68 FIX, 3 PER và 26 FAILED, nhờ cơ chế http→https nói trên.
+
+**Dòng bị chặn:**
+- Ra FAILED như cũ (`MEDIA_ERROR`, `NO_DECODABLE_MEDIA`), có thêm lý do:
+  - `MEDIA_ADDRESS_BLOCKED`;
+  - `MEDIA_URL_BLOCKED`;
+  - `MEDIA_HOST_NOT_APPROVED`: chỉ khi phạm vi vẫn là danh sách.
+- Chỉ dòng FAILED không còn ảnh nào giải mã được mới có thêm lý do. Nhãn, độ tin cậy và các dòng khác không đổi.
+- Checkpoint của engine không bị ghi lại; worker publish một bản sao.
+
+**Desktop:**
+- Không còn `MEDIA_SCOPE_REQUIRED`, không còn hộp "Xác nhận nguồn ảnh". Không chuyển sang Cài đặt và không chạy Thiết lập AI vì tên miền mới.
+- Thiết lập AI đặt luôn chế độ công khai. Bản ghi kiểm toán có thêm `media_policy` và `scope_sha256`.
+
+**Cập nhật AI** chỉ chuyển phạm vi do Desktop quản lý (phê duyệt dạng `audit-…`). Phạm vi do IT phê duyệt bên ngoài giữ nguyên danh sách. Thứ tự:
+1. deploy;
+2. xác minh worker mới trên phạm vi cũ;
+3. ghi bản ghi kiểm toán `kind: media_policy`, gồm `previous_media_hosts`, `previous_scope_sha256` và `scope_sha256`;
+4. cập nhật Secret;
+5. xác minh lại trên phạm vi mới;
+6. lưu hồ sơ.
+
+Probe phạm vi chạy `single_use_containers`, nên mỗi lần kiểm là một container mới đọc Secret mới.
+
+Máy khác còn giữ hồ sơ cũ sẽ gặp `SCOPE_MISMATCH` khi kết nối và tự nhận phạm vi mới từ Secret, nếu máy đó không có phiên chưa đồng bộ.
+
+**Chặn an toàn (Desktop):**
+- Phạm vi công khai + worker v22 hoặc cũ hơn (ví dụ sau rollback): không gửi, báo "Worker AI trên Modal là phiên bản cũ…". Nếu gửi, v22 sẽ chặn mọi ảnh.
+- Phạm vi chỉ có `policy.auto-https.internal` (thiết lập trước bản này, chưa từng có nguồn): không gửi, báo cần Cập nhật AI.
+
+**Tương đương v22 với phạm vi danh sách** (`tests/ui/test_rc29_public_https.py`):
+- Transport vẫn là đúng lớp `ApprovedMedia`.
+- Một test so sánh trực tiếp: nạp `production_recovery.py` của v22 (`git show 66c1abc:`) và bản mới. Với 8 dòng giả lập gồm https, http, Dropbox, tên miền ngoài danh sách, 404, timeout, userinfo và thumbnail, kết quả artwork / eligible / causes / oversized trùng khớp.
+- `production_media`, `media`, `classifier_v2`, `fast_v2/classifier` và `engine_v2` giống byte với v22.
+
+### 00.3 Fingerprint và tương thích
+
+- **Worker v23 (Cập nhật AI sẽ deploy):** `bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830`
+- **Job bundle:** `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` (giống RC.27, RC.28).
+- **v22** `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b` được thêm vào `LEGACY_WORKER_SHA256`, cùng bundle.
+
+Desktop mới với từng worker (`tests/ui/test_rc29_compat.py`, `tests/ui/test_worker_legacy_compat.py`):
+
+| Worker | Kết nối | Gửi phiên |
+|---|---|---|
+| v23 | 1 probe | Được |
+| v22 | 3 probe, rồi ghim v22 | Được với phạm vi danh sách; bị chặn với phạm vi công khai |
+| v21 | 4 probe | Được |
+| RC.26 | 5 probe | Không (bundle khác) |
+
+### 00.4 Kiểm thử
+
+- Test mới: `tests/ui/test_rc28_startup_connection.py` (mục 1) và `tests/ui/test_rc29_public_https.py` (55 test, mục 2).
+- Test node UI: `final_ui_cloud_connection.cjs`, đã thay kịch bản "xác nhận nguồn ảnh" bằng "không bao giờ hỏi".
+- **Full suite 3 lần liên tiếp tại `85247d9`:**
+  - 1057 passed, 2 skipped (327.73 s)
+  - 1057 passed, 2 skipped (314.74 s)
+  - 1057 passed, 2 skipped (321.10 s)
+- Trước đó, tại `7accc72`: 1053 passed, 2 skipped × 3.
+
+### 00.5 Bộ cài mới
+
+Build từ `f613215`, cây sạch. Code giống `85247d9`; commit này chỉ thêm hướng dẫn.
+
+**Artifact trong `dist\RC28\`** (giống hệt `runtime/r04-dist/0.4.0-rc.28`):
+
+| File | Byte | SHA256 |
+|---|---|---|
+| `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe` | 21,920,904 | `ccdf8c04022796338b67968bc0c4a172bef7e151707b77e757643f89cdd68e34` |
+| `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip` | 26,036,661 | `c6411be5d7076efb724359820413ac2ca8a56f28957c25efcb2d30aeccbb3248` |
+| `SHA256.json` (`source_dirty` false, worker `bc677a2a…`, bundle `0b9e1d33…`) | — | `d226a5d5418086181673325e9ad76601cd78a5300f002b5e3972738c15d9018b` |
+| `ProductClassifierV2.exe` | 12,201,872 | `1c8fa3c22f1bc21209f2bb6de66ec666c328ac6d81eb9707522564418f4776ef` |
+| `PAYLOAD-SHA256.txt` (1,175 file) | — | `797b83bcf6c1fe1b5e7704e1859916067ed4c71646b7126d9d86c12d26edafd7` |
+
+**Bản cũ được đổi tên, không xóa:**
+- `dist/RC28-stale-20928da` và `runtime/r04-dist/0.4.0-rc.28-stale-20928da`: bản trước đó.
+- `dist/RC28-stale-7accc72` và `runtime/r04-dist/0.4.0-rc.28-stale-7accc72`: bản build trung gian, chưa giao cho ai, đã được thay vì có thêm commit `85247d9`.
+
+Hash 45 file (RC.27 và mọi bản `…-stale-*`) lấy trước và sau build khớp nhau.
+
+**Smoke (không deploy):**
+- `-DesktopSmoke` đạt: edgechromium, Demo COMPLETED, upload 2 dòng, tải về HTTP 200.
+- Portable giải nén ra thư mục tạm: exe `1c8fa3c2…`, self-check exit 0.
+
+Chưa cài lên máy và chưa connect production.
+
+### 00.6 Sau khi PO bấm Cập nhật AI
+
+1. Kiểm tra chỉ đọc:
+   - `modal app history` ra v23;
+   - fingerprint `bc677a2a…`;
+   - bản ghi kiểm toán `media_policy`;
+   - hồ sơ chuyển sang chế độ công khai.
+2. PO chạy 2 phiên: dòng 600–620 của tệp kiểm tra 1 và dòng 4101–4121 của tệp kiểm tra 2.
+3. Đối chiếu từng dòng với kết quả trước. Lệch bất kỳ dòng nào thì báo PO và đề xuất rollback về v22.
+
+### 00.7 Rollback về v22
+
+Chỉ làm khi không có job đang chạy.
+
+1. Quay worker về v22: `modal app rollback pc-c05-r03-v1 v22 --env main`, rồi `modal app history pc-c05-r03-v1 --env main` để kiểm.
+2. **Bắt buộc:** trả Secret `<app>-scope` về danh sách tên miền cũ, lấy từ `previous_media_hosts` trong bản ghi kiểm toán `media_policy`. Lý do: v22 với phạm vi công khai chặn mọi ảnh. Desktop mới sẽ từ chối gửi trong trường hợp này, nhưng Desktop cũ thì không.
+
+   Có hai cách:
+   - (a) Dùng Desktop `20928da` (`dist/RC28-stale-20928da`, Setup `cfc6ee51…`). Lần gửi đầu tiên mở hộp xác nhận nguồn ảnh; Owner/Manager xác nhận, Thiết lập AI ghi lại danh sách.
+   - (b) Admin cập nhật Secret theo bản ghi kiểm toán, rồi trên Desktop bấm Kết nối lại. Hồ sơ cục bộ tự nhận phạm vi từ Secret.
+3. Job tạo trên v23 cùng bundle với v22, nhưng phạm vi khác: phiên tạm dừng trên v23 không tiếp tục được trên v22. Hoàn tất hoặc bỏ phiên trước khi rollback.
+
+### 00.8 Rủi ro và giới hạn
+
+- **Thiết lập AI ghi Secret trước khi kiểm/deploy worker** (như RC.27). Nếu deploy thất bại, v22 sẽ chạy với phạm vi công khai cho đến khi Thiết lập AI chạy lại thành công. Trong lúc đó Desktop mới không gửi phiên.
+- **Chưa chạy trên Modal thật:**
+  - hành vi chặn, chuyển hướng và địa chỉ nội bộ mới chỉ được kiểm bằng test giả lập (DNS và kết nối giả);
+  - Cập nhật AI có chuyển chế độ chưa chạy trên Modal thật;
+  - chưa cài trên máy sạch.
+- **Chế độ công khai mở rộng phạm vi tải ảnh** từ danh sách tên miền sang mọi tên miền công khai. Phần chặn mạng nội bộ, DNS rebinding, redirect và userinfo giữ nguyên.
+- **Phép đo "sau" của mục 1 chưa có.**
 
 ## 0. Sau khi production lên v22 (11/12/2026, chỉ sửa Desktop)
 
@@ -444,7 +636,7 @@ Telemetry thật [đo n=5]:
 | Worker RC.27 (v21) | `997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109` | `0b9e1d33…` | legacy |
 | Worker RC.26 | `4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b` | `3b91e87f…` | legacy |
 
-- Các fingerprint này được ghim trong `tests/ui/test_worker_legacy_compat.py` và `tests/ui/test_rc28_compat.py`.
+- Các fingerprint này được ghim trong `tests/ui/test_worker_legacy_compat.py` và `tests/ui/test_rc28_compat.py` (nay là `tests/ui/test_rc29_compat.py`, mục 00.3).
 - `SHA256.json` của bản build ghi `worker_sha256`, `worker_bundle_sha256` và `release_profile=l4-v20`.
 
 **Tương thích:**
