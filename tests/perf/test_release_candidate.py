@@ -24,6 +24,7 @@ from product_classifier.production_recovery import RecoveryMedia
 from .fakes import FakeQwen, media, runtime
 
 V18_DIGEST = "e06fb5678dcc83940b880c30ec2fbc8a4567e9814416f86f6a2d4f43ceb1836b"  # desktop.log, deployment 18.
+V20_DIGEST = "2ea8e4474ebfed8676bd963065193cfe381e5c340ff5faf0414c6398e42e50ba"
 V19_DIGEST = "06498cf15ea226ec2e2f04d74923968caa4297268cfa3e2271252d035cc04d0c"  # desktop.log, deployment 19.
 
 
@@ -338,10 +339,16 @@ def test_production_hook_passes_precheck_only_when_requested(monkeypatch):
 
 # --- Release deployment profiles ---------------------------------------------------------------------------------
 
-def test_release_profile_is_exactly_the_deployed_v19_configuration():
-    # Section 20: deployment v19 (l4-v19-candidate) was measured on production and is the release default.
-    assert deploy_profiles.RELEASE_PROFILE == "l4-v19"
-    assert deploy_config.expected_sha256(deploy_profiles.PROFILES["l4-v19"]) == V19_DIGEST
+def test_release_profile_is_v19_plus_the_parallel_scope_check():
+    # RC.28 (research section 22): l4-v20 = v19 + PC_FAST_PARALLEL_SCOPE, measured on L4, rows identical to v19.
+    assert deploy_profiles.RELEASE_PROFILE == "l4-v20"
+    assert deploy_config.expected_sha256(deploy_profiles.PROFILES["l4-v20"]) == V20_DIGEST
+    assert deploy_profiles.PROFILES["l4-v20"] == dict(deploy_profiles.PROFILES["l4-v19"], PC_FAST_PARALLEL_SCOPE="1")
+    assert deploy_profiles.PROFILES["l4-v20-candidate"] == deploy_profiles.PROFILES["l4-v20"]  # Research name.
+    warm = deploy_profiles.PROFILES["l4-v20-warm"]
+    assert warm == dict(deploy_profiles.PROFILES["l4-v20"], PC_FAST_WARM_REUSE="1", PC_MODAL_WARM_SECONDS="120")
+    assert "PC_FAST_PREWARM" not in warm and "PC_MODAL_CPU" not in warm  # No measured benefit (phase 2).
+    assert deploy_config.expected_sha256(deploy_profiles.PROFILES["l4-v19"]) == V19_DIGEST  # RC.27 rollback.
     assert deploy_profiles.PROFILES["l4-v19-candidate"] == deploy_profiles.PROFILES["l4-v19"]  # Old name still works.
     assert deploy_config.expected_sha256(deploy_profiles.PROFILES["l4-v18"]) == V18_DIGEST  # Rollback unchanged.
     for name, mapping in deploy_profiles.PROFILES.items():
@@ -372,7 +379,7 @@ def test_profiles_are_desktop_only_and_outside_the_worker_fingerprint():
 
 def test_profile_precedence(tmp_path):
     resolve = deploy_profiles.resolve_profile
-    assert resolve({})["profile"] == "l4-v19" and resolve({})["source"] == "default"
+    assert resolve({})["profile"] == "l4-v20" and resolve({})["source"] == "default"
     manual = resolve({"PC_FAST_BATCH": "12"}, requested="l4-v18", config_dir=tmp_path)
     assert manual == {"profile": "env", "source": "environment", "variables": ["PC_FAST_BATCH"], "error": None}
     (tmp_path / deploy_profiles.PROFILE_FILE).write_text('{"profile": "t4-v13"}', encoding="utf-8")
@@ -396,9 +403,9 @@ def test_apply_never_overwrites_and_logs_one_line(caplog):
     environ = {"PC_MODAL_APP": "pc-c05-r03-v1"}
     with caplog.at_level(logging.INFO):
         resolution = deploy_profiles.apply_desktop_profile(environ, logger=logging.getLogger("t"))
-    assert resolution["sha256"] == V19_DIGEST and environ == {"PC_MODAL_APP": "pc-c05-r03-v1",
-                                                              **deploy_profiles.PROFILES["l4-v19"]}
-    assert any("Deploy profile: l4-v19 (source=default) deploy_config=" + V19_DIGEST in r.message
+    assert resolution["sha256"] == V20_DIGEST and environ == {"PC_MODAL_APP": "pc-c05-r03-v1",
+                                                              **deploy_profiles.PROFILES["l4-v20"]}
+    assert any("Deploy profile: l4-v20 (source=default) deploy_config=" + V20_DIGEST in r.message
                for r in caplog.records)
     assert deploy_profiles.apply_profile(environ, {"profile": "t4-v13"}) == {}  # Already set: untouched.
     assert environ["PC_MODAL_GPU"] == "L4"
@@ -406,7 +413,7 @@ def test_apply_never_overwrites_and_logs_one_line(caplog):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop host")
 @pytest.mark.parametrize("argv, preset, expected", [
-    ([], {}, "l4-v19"),
+    ([], {}, "l4-v20"),
     (["--deploy-profile", "l4-v18"], {}, "l4-v18"),
     (["--deploy-profile", "t4-v13"], {}, "t4-v13"),
     ([], {"PC_ENGINE": "fast", "PC_FAST_BATCH": "12"}, "env"),
@@ -562,11 +569,11 @@ def test_desktop_starts_from_a_source_checkout_without_pythonpath(tmp_path):
                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     assert Path(done.stdout.strip().splitlines()[-1]).resolve() == root / "src/product_classifier/__init__.py"
-    assert "l4-v19" in done.stdout  # The help names the release profile.
+    assert "l4-v20" in done.stdout  # The help names the release profile.
 
 
 @pytest.mark.parametrize("argv, preset, expected", [
-    ([], {}, "l4-v19"),
+    ([], {}, "l4-v20"),
     (["--deploy-profile", "t4-v13"], {}, "t4-v13"),
     ([], {"PC_ENGINE": "fast"}, "env"),
 ])

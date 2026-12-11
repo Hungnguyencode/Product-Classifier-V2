@@ -29,20 +29,27 @@ V18 = {
     "PC_RECOVERY_POLICY": "adaptive",
 }
 V19 = {**V18, "PC_FAST_HOST_DISPATCH": "1", "PC_FAST_LENGTH_PRECHECK": "1"}
-# RC.28 research candidates (not the release default; nothing changes until a PO decision). Prewarm and 4 CPU stay
-# off: phase 2 measured no benefit. Parallel scope check: about -4 s of worker time, identical rows (phase 2).
+# RC.28 release default. V19 + parallel scope check: about -4 s of worker time (phase 2). Measured on L4 (RC.28
+# research section 22): R21 cold elapsed 44-47 s, per-row results identical to RC.27 (l4-v19). Prewarm and 4 CPU stay
+# off: phase 2 measured no benefit.
 V20 = {**V19, "PC_FAST_PARALLEL_SCOPE": "1"}
-# Warm reuse after the RC.28 root-cause rework (fast_v2/warm.py): a container kept 120 s after a job reuses its
-# verified models for the next job. Idle GPU time is billed up to 120 s after every job. Not measured on a GPU yet.
+# Opt-in (profile file or --deploy-profile): warm reuse (fast_v2/warm.py). A container stays 120 s after a job and the
+# next job reuses its verified models: R21 spawn->COMPLETED 30-36 s instead of 68-109 s, identical rows, one model
+# load, flat VRAM (section 22). Up to 120 s of idle GPU time (about $0.03) is billed after every job.
 V20_WARM = {**V20, "PC_FAST_WARM_REUSE": "1", "PC_MODAL_WARM_SECONDS": "120"}
 PROFILES = {
-    # Release default. Deployment v19 (digest 06498cf1...), MEASURED: rows 600-620 41.2 s, R21 47.8 s, 100 rows 115 s,
-    # 816 rows 9m12s; labels identical to v18 on all 958 compared rows (section 20).
+    # Release default from RC.28 (see V20).
+    "l4-v20": V20,
+    # Opt-in warm reuse for sessions of consecutive jobs (see V20_WARM).
+    "l4-v20-warm": V20_WARM,
+    # The same variables under their RC.28 benchmark names, kept so research commands and profile files still work.
+    "l4-v20-candidate": V20,
+    "l4-v20-warm-candidate": V20_WARM,
+    # RC.26/RC.27 release default. Deployment v19 (digest 06498cf1...), MEASURED: rows 600-620 41.2 s, R21 47.8 s,
+    # 100 rows 115 s, 816 rows 9m12s; labels identical to v18 on all 958 compared rows (section 20).
     "l4-v19": V19,
     # The same variables under the section-19 benchmark name, kept so existing commands and profile files still work.
     "l4-v19-candidate": V19,
-    "l4-v20-candidate": V20,
-    "l4-v20-warm-candidate": V20_WARM,
     # Previous production baseline (deployment v18, digest e06fb567...): R21 50.0 s, 100 rows 114 s, 816 rows 12m34s.
     "l4-v18": V18,
     # Rollback: Fast v13 on T4 NF4 (sections 10-13).
@@ -50,7 +57,7 @@ PROFILES = {
     # No profile: the process environment decides (no variables = the frozen Original V2 behaviour).
     "env": {},
 }
-RELEASE_PROFILE = "l4-v19"
+RELEASE_PROFILE = "l4-v20"
 PROFILE_FILE = "deploy-profile.json"
 MAX_PROFILE_FILE = 4096
 

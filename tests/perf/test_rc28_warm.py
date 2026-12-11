@@ -451,7 +451,7 @@ def test_weights_checksum_on_real_torch_tensors():
 def test_rc28_candidate_profiles_are_opt_in_and_leave_prewarm_and_cpu_off():
     from product_classifier import deploy_profiles as dp
 
-    assert dp.RELEASE_PROFILE == "l4-v19"  # No release decision yet.
+    assert dp.RELEASE_PROFILE == "l4-v20"  # RC.28: warm reuse stays opt-in (l4-v20-warm).
     assert dp.PROFILES["l4-v20-candidate"] == dict(dp.PROFILES["l4-v19"], PC_FAST_PARALLEL_SCOPE="1")
     assert dp.PROFILES["l4-v20-warm-candidate"] == dict(dp.PROFILES["l4-v20-candidate"], PC_FAST_WARM_REUSE="1",
                                                         PC_MODAL_WARM_SECONDS="120")
