@@ -44,7 +44,7 @@ Tạo file `%LOCALAPPDATA%\ProductClassifierV2\config\deploy-profile.json` với
 
 1. Hoàn tất hoặc tạm dừng xong các job đang chạy. Job RC.27 đang tạm dừng nên được **Tiếp tục** cho xong trước, vì app chặn Cập nhật AI khi còn job tạm dừng.
 2. Cài `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe` đè lên RC.27.
-3. Mở app, bấm **Kết nối**. Worker RC.27 vẫn được chấp nhận, và app đề nghị **Cập nhật AI** vì cấu hình khác.
+3. Mở app, bấm **Kết nối**. Worker RC.27 vẫn được chấp nhận (bản cũ còn tương thích), và app đề nghị **Cập nhật AI**.
 4. Bấm **Cập nhật AI** để triển khai worker `8c29b5c0…` với cấu hình `l4-v20` (`deploy_config` `2ea8e447…`).
 5. **Quay lui:** cài lại bộ cài RC.27 (`219f256`), rồi bấm Cập nhật AI khi không có job đang chạy hoặc đang tạm dừng.
 
