@@ -431,3 +431,143 @@ giảm thật phía Desktop.
 | **Cộng** | **khoảng $0,20–0,25** |
 
 Đề xuất trần **$0,40**. Dừng sớm nếu bất kỳ call ấm nào nạp model lần hai, VRAM tăng, hoặc kết quả lệch với lạnh.
+
+## 22. Giai đoạn 4: sửa trước GPU và benchmark GPU cuối (đã chạy, 2026-12-11)
+
+### 22.1 Sửa trước khi gọi GPU (commit `9364d49`)
+
+- **Mốc checksum lúc nạp.** Mốc được lấy ngay sau khi mọi hash trọng số đã ghim đạt và trước mọi dòng khách hàng. Với Qwen, mốc nằm trong chuỗi `after` của loader staged, sau `check.result` và `synchronize`, trước khi worker dùng được. Với CLIP, mốc lấy trước khi runtime vào engine. Mốc không bao giờ lấy lại. Runtime chỉ được giữ khi tensor cuối job vẫn bằng mốc lúc nạp, và chỉ được dùng lại khi tensor ở đầu call kế tiếp vẫn bằng mốc đó. Trạng thái cuối job không bao giờ trở thành mốc mới.
+- **Ràng buộc phiên bản.** Khóa reuse gồm:
+  - bundle của job; bundle chứa `c05_worker.py` với bảng SHA-256 từng file trọng số, và `validate_attempt` buộc bundle cài đặt phải bằng bundle của job;
+  - `MODEL_REVISIONS`;
+  - các trường runtime;
+  - biến `PC_*`.
+
+  Ngoài ra còn kiểm tra báo cáo phụ thuộc (`resume_runtime`) và mốc checksum.
+- **Test hồi quy:** tensor bị đổi trong job đầu thì không được giữ và không được dùng lại; job 2 tự nạp và tự kiểm. Thiếu mốc hoặc mốc không đủ (thiếu CLIP) thì không giữ. Test kiểm thứ tự trong loader: hash → mốc → sẵn sàng.
+- **Lỗi CUDA/OOM** (`fast_v2/fault.py`, chỉ phía Modal, job bundle không đổi `0b9e1d33…`):
+  - Lỗi CUDA, hoặc OOM của một ảnh ở cỡ retry 512 px, đánh dấu container lỗi qua điểm nối `profile` sẵn có của engine.
+  - Lần ghi checkpoint kế tiếp sẽ báo lỗi, nên không dòng nào tính sau sự cố được ghi. Engine kết thúc FAILED, không COMPLETED.
+  - Các dòng ghi trước sự cố được checkpoint. Call báo lỗi để Modal retry có giới hạn (`retries=3`, `MAX_EXECUTIONS=4`) chạy tiếp cùng call id trên container mới, nên không sinh job trùng. Container lỗi bị cho nghỉ và từ chối mọi call khác.
+  - Hết lượt thực thi thì quy tắc cũ áp dụng: chỉ các dòng đã xác minh được công bố, dưới dạng PARTIAL, không bao giờ COMPLETED.
+- **Kiểm thử:** toàn bộ suite trong `runtime/r25-test-env` cho 893 passed, 2 skipped. Các test warm và fault chạy với torch 2.11 thật: 32 passed.
+
+### 22.2 Điều kiện chạy
+
+- Environment staging riêng `rc28-bench`; trọng số chép chỉ đọc (10,09 GB, 27,5 s, CPU).
+- Worker `8c29b5c0…`, bundle `0b9e1d33…`.
+- **W** = `l4-v20-warm-candidate`; **N** = `l4-v20-candidate`. Cả hai đều 2 CPU, không prewarm, áp dụng qua `apply_profile` như Desktop. Hai arm chỉ khác nhau ở `PC_FAST_WARM_REUSE=1` và `PC_MODAL_WARM_SECONDS=120`.
+- Policy C và model không đổi. Production `pc-c05-r03-v1` vẫn v21 trước và sau khi chạy.
+- Đã xóa toàn bộ environment và xác nhận không còn container nào.
+
+### 22.3 Thời gian (giây; R21 = 21 dòng)
+
+| Job | Loại | Submit (`PC_SUBMIT_TIMING`) | Queue GPU (spawn → process) | Spawn → worker | Setup | Inference | Worker wall | Spawn → COMPLETED | Submit → COMPLETED |
+|---|---|---|---|---|---|---|---|---|---|
+| w-r21-1 | lạnh, W | 11,46 | 4,3 | 9,0 | 23,7 | 21,9 | 51,3 | 68,4 | 79,4 |
+| w-r21-6 | lạnh, W | 9,66 | 31,9 | 41,4 | 20,8 | 18,4 | 45,1 | 93,6 | 102,9 |
+| n-r21-1 | lạnh, N | 9,92 | 5,6 | 10,4 | 23,0 | 24,3 | 54,8 | 70,8 | 80,2 |
+| n-r21-3 | lạnh, N | 9,40 | 45,1 | 49,1 | 22,6 | 21,5 | 50,2 | 109,2 | 118,1 |
+| w-r21-2 | ấm | 9,03 | 0 | 3,8 | 0 | 16,2 | 21,8 | 34,3 | 42,8 |
+| w-r21-3 | ấm | 9,50 | 0 | 3,5 | 0 | 16,0 | 25,7 | 36,2 | 45,2 |
+| w-r21-4 | ấm | 8,71 | 0 | 3,5 | 0 | 16,4 | 22,9 | 33,0 | 41,3 |
+| w-r21-5 | ấm | 11,04 | 0 | 3,5 | 0 | 15,6 | 20,8 | 29,9 | 40,4 |
+| w-b160 | ấm, 160 dòng | (mất*) | 0 | 3,6 | 0 | 126,9 | 142,2 | (mất*) | (mất*) |
+
+(*) Tiến trình điều phối local bị Claude Code dừng vì máy thiếu RAM sau khi job đã được gửi. Kết quả được tải lại bằng `--fetch-only`, không gửi lại job, nên mất mốc thời gian phía Desktop.
+
+- **Lạnh so với ấm (R21):** spawn→COMPLETED là 68–71 s khi lạnh và không phải chờ GPU, 94–109 s khi phải chờ L4 32–45 s; khi ấm là 30–36 s. Submit→COMPLETED là 79–118 s khi lạnh, 40–45 s khi ấm. Khi ấm, inference cũng nhanh hơn (15,6–16,4 s so với 18,4–24,3 s) vì kernel và cache đã sẵn.
+- **160 dòng ấm:** elapsed 126,9 s (setup 0). Phase 2 lạnh: A 163,3 s (setup 29,7), B 159,0 s (setup 34,2). Inference tương đương (126,9 so với 133,5 và 124,8); phần tiết kiệm chính là setup.
+- **Submit phía Desktop (thực tế, 10 lần):** 8,7–11,5 s, trung vị 9,7 s; phase 2 là 17–21 s. Phân rã:
+  - check 4,5–7,3 s, trong đó probe kết hợp gọi 1 lần mất 3,1–6,2 s và các lookup song song mất 0,5–0,7 s;
+  - upload 2,3–2,6 s;
+  - claim, resolve và spawn mỗi bước khoảng 0,6 s.
+
+  Kết nối lúc mở ứng dụng mất 13,9–15,7 s và không nằm trong submit.
+- **Queue:** 2/4 job lạnh chờ L4 32–45 s, và một lần gửi khác (n-r21-2) chờ 300 s không có container nên phải hủy (không tốn GPU). Đây là biến động sức chứa của Modal. Warm reuse không gặp độ trễ này.
+
+### 22.4 Xác minh warm reuse
+
+- Chuỗi W: 5 job trên **cùng một container** (`call_index` 1→5), Qwen nạp **1 lần** (chỉ job lạnh có `qwen_load`). Bốn job ấm đều có `warm_reuse` và `models_reload: skipped_reuse`.
+- **VRAM không tăng:** allocated 8667,1 MB và reserved 9286 MB, giống hệt ở cả 5 job (chuỗi thứ hai là 8667,8 / 9286 MB).
+- **Checksum:** mốc lúc nạp mất 1,13–1,64 s. Kiểm tra đầu call và cuối job mất 0,37–0,46 s mỗi lần. `baseline_seconds` = 0 khi giữ lại sau call ấm, nghĩa là mốc lúc nạp được dùng lại, không lấy mốc mới.
+- **Không tái sử dụng kết quả:** mọi job ấm đều phân loại lại toàn bộ dòng (inference 15,6–16,4 s, đủ số dòng), và cache kết quả không được giữ giữa các job.
+- **Không có `PC_DEVICE_FAULT`**, không reject, không release bất thường.
+- Log của call 160 dòng thiếu các dòng đầu (Modal không trả về). Tuy vậy các bằng chứng còn lại vẫn cho thấy đó là call ấm: cùng container với `w-r21-6`, setup 0, `baseline_seconds` 0, VRAM 8667,8 MB.
+
+### 22.5 Chất lượng từng dòng (nhãn, confidence, needs_review, FAILED, mã lỗi)
+
+| So sánh | Số dòng | Khác biệt |
+|---|---|---|
+| w-r21-1 (lạnh) với 4 job ấm, w-r21-6, n-r21-1, n-r21-3 | 21 × 7 | **0** |
+| A1 phase 2 (`l4-v19`, RC.27) với w-r21-1 / n-r21-1 | 21 | **0** |
+| w-b160 với b-b160 (phase 2) | 160 | 1 dòng (148, chỉ confidence) |
+| w-b160 với a-b160 (phase 2) | 160 | 1 dòng (82: nhãn, confidence, needs_review) |
+| a-b160 với b-b160 (hai baseline phase 2) | 160 | **cùng 2 dòng 82 và 148** |
+
+- Hai dòng lệch là dao động có sẵn giữa hai baseline phase 2. Trên mỗi dòng, w-b160 trùng hẳn với một baseline:
+  - dòng 82 trùng B (PER 0,6, cần review);
+  - dòng 148 trùng A (FIX 0,95).
+
+  Không có khác biệt mới.
+- w-b160: 95 FIX, 51 PER, 14 FAILED, 57 cần review (B: 95/51/14/57; A: 96/50/14/56). 14 dòng FAILED trùng đúng index ở cả 3 lần chạy, và đều do media (`MEDIA_ERROR`, `NO_DECODABLE_MEDIA`), không phải GPU.
+
+### 22.6 Chi phí (billing Modal, environment `rc28-bench`)
+
+| Giờ (UTC) | L4 | CPU | RAM | Mạng | Sao chép model | Cộng |
+|---|---|---|---|---|---|---|
+| 00:00 (chuỗi lạnh + 4 ấm, deploy, probe) | $0,0978 | $0,0174 | $0,0085 | $0,0001 | $0,0004 | $0,1242 |
+| 01:00 (lạnh + 160 dòng ấm, deploy N, 2 lạnh N) | $0,1141 | $0,0289 | $0,0110 | $0,0002 | – | $0,1541 |
+| **Tổng thực tế** | | | | | | **$0,2783** (trần $0,40) |
+
+Tách theo thời gian container. Tổng 1031 s L4, đơn giá trộn thực tế khoảng $0,000269/s ($0,97/h, gồm CPU và RAM). Đây là phân bổ ước tính theo log:
+
+| Khoản | Giây | Chi phí |
+|---|---|---|
+| Xử lý (worker wall của 9 call) | 435 | khoảng $0,117 |
+| **GPU rảnh**, cộng dồn | 460 | **khoảng $0,124** |
+| – trong đó đuôi rảnh 120 s sau job ấm cuối (2 lần) | 240 | khoảng $0,065 |
+| – khoảng chờ giữa các job ấm (Desktop kết nối và submit) | 200 | khoảng $0,054 |
+| – scaledown 10 s của arm N (2 lần) | 20 | khoảng $0,005 |
+| Khởi động container (gắn GPU, nạp image) | 136 | khoảng $0,037 |
+
+Chi phí ước tính cho mỗi job R21:
+- lạnh không warm khoảng $0,024 (khởi động khoảng 26 s, wall khoảng 52 s, rảnh 10 s);
+- ấm khoảng $0,006 tiền xử lý, cộng tiền rảnh cho tới job sau (tối đa 120 s, khoảng $0,032).
+
+Warm có lợi về chi phí khi job kế tiếp đến trong khoảng 65 s. Sau mỗi đợt làm việc, warm luôn trả thêm khoảng $0,03 cho 120 s rảnh.
+
+### 22.7 Sự cố trong khi chạy (không ảnh hưởng kết quả)
+
+- Lần gửi 160 dòng đầu tiên bị từ chối ở bước chuẩn bị (dòng 51 cần cờ fallback như phase 2), trước khi gọi GPU. Lúc đó container ấm đã hết hạn, nên phải chạy thêm một job lạnh (`w-r21-6`) để có container ấm cho 160 dòng.
+- Tiến trình điều phối local bị dừng vì thiếu RAM khi `w-b160` đang chạy. Kết quả được tải bằng `--fetch-only`, không gửi lại job.
+- `n-r21-2` chờ L4 300 s, không có container nào khởi động. Call đã hủy và chạy lại một lần (`n-r21-3`).
+
+### 22.8 Giới hạn
+
+- Mỗi cấu hình có số mẫu nhỏ (4 job lạnh, 5 job ấm, 1 job 160 dòng). Queue GPU dao động lớn (4–45 s).
+- Khoảng cách giữa các job ấm trong đợt đo khoảng 36–40 s (máy chạy liên tiếp). Người dùng thật có thể để cách xa hơn 120 s; khi đó job sau sẽ lạnh và vẫn mất phí rảnh 120 s.
+- Chưa đo trên Desktop đã cài đặt; mới đo qua API production của mã nguồn và đúng profile.
+- Chưa chạy 816 dòng với V20.
+
+### 22.9 Đề xuất cấu hình RC.28 (chờ PO quyết định; chưa phát hành, chưa deploy production)
+
+1. **Desktop:** phát hành đường pre-spawn mới (một probe kết hợp, lookup song song; lỗi thì quay lại kiểm tra cũ). Đo thật: submit 8,7–11,5 s (trước là 17–21 s), mọi bước kiểm giữ nguyên.
+2. **Worker:** phát hành worker `8c29b5c0…` (mốc checksum lúc nạp, xử lý lỗi GPU, kiểm scope song song). Job bundle không đổi `0b9e1d33…`, nên:
+   - Desktop RC.28 vẫn chạy với production v21 (RC.27) trước khi cập nhật AI;
+   - job RC.27 đang tạm dừng vẫn tiếp tục được.
+3. **Profile mặc định:** chuyển `RELEASE_PROFILE` từ `l4-v19` sang **`l4-v20-candidate`** (V19 + kiểm scope song song). Nhãn, confidence và needs_review giống hệt A1/RC.27 trên R21. Không có chi phí rảnh thêm.
+4. **Warm reuse (`l4-v20-warm-candidate`):** đúng và ổn định trên L4. Các con số đo được:
+   - 1 lần nạp, VRAM phẳng, không lệch kết quả;
+   - mỗi job liên tiếp nhanh hơn khoảng 35–75 s (spawn→COMPLETED 30–36 s so với 68–109 s);
+   - đổi lại mất tối đa 120 s GPU rảnh, khoảng $0,03, sau mỗi job.
+
+   Đề xuất để làm **profile tùy chọn** cho phiên có nhiều job nhỏ liên tiếp, **không làm mặc định**: job lớn (816 dòng) chỉ lợi khoảng 25 s trên khoảng 9 phút, còn job đơn lẻ thì luôn tốn thêm phí rảnh. PO quyết định.
+5. **Giữ tắt:** prewarm và 4 CPU (không có lợi ích, phase 2). Không thay policy C hay model.
+6. **Trước khi phát hành:**
+   - đưa fingerprint worker mới vào danh sách release;
+   - đổi `RELEASE_PROFILE` theo quyết định ở mục 3;
+   - chạy toàn bộ suite;
+   - deploy production qua "Cập nhật AI" (cần PO duyệt);
+   - build bộ cài RC.28 mới, không ghi đè bộ cài RC.27 `219f256`;
+   - kiểm tra cài sạch.
