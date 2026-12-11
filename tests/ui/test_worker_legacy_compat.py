@@ -138,10 +138,10 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    # RC.28 research (branch only, never released): 13869db2... ran only on the deleted rc28-bench staging app, so it
-    # is not a legacy worker; neither is 083e96c2... (never deployed). The current value adds the warm-reuse rework,
-    # the load-time weight baseline, GPU-fault handling (fast_v2/fault.py, Modal-side only: the job bundle is unchanged)
-    # and the parallel Desktop checks.
+    # RC.28 release worker (full fingerprint, the value Cập nhật AI deploys). Research values 13869db2..., 083e96c2...
+    # and 8c29b5c0... ran only on deleted staging apps or never deployed: none is a legacy worker. Adds to RC.27:
+    # warm-reuse rework, load-time weight baseline, GPU-fault handling, per-step setup telemetry (fast_v2/telemetry.py)
+    # and the parallel Desktop checks; Modal-side only, so the job bundle is RC.27's.
     assert worker_compatibility_sha256() == "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b"
     v8 ="a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
     rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"  # Deployed before the fast engine.

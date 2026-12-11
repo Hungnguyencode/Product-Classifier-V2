@@ -192,8 +192,8 @@ def worker_compatibility_candidates():
     """Current fingerprint first, then the explicitly pinned released fingerprints, newest first.
 
     Each candidate costs one cold single-use probe container (~5 s). Without a remembered hint (new machine, first
-    connect), the oldest-first order made an RC.28 Desktop probe 15 times (~76 s measured on staging) before reaching
-    the RC.27 worker. Order never changes what is accepted: each probe must match one exact pinned fingerprint."""
+    connect), the oldest-first order made an RC.28 Desktop send 16 probes (76.23 s measured on staging) before
+    reaching the RC.27 worker; newest first, 3. Order never changes what is accepted: each probe must match one exact pinned fingerprint."""
     return (worker_compatibility_sha256(), *reversed(LEGACY_WORKER_SHA256))
 
 

@@ -132,8 +132,13 @@ $zip = "$out/ProductClassifierV2-$Version-x64-Portable.zip"
 Compress-Archive -LiteralPath $payload -DestinationPath $zip -Force
 $commit = (git -C $root rev-parse HEAD).Trim()
 $dirty = [bool](git -C $root status --porcelain)
+# The worker this Desktop deploys with Cập nhật AI, by full fingerprint (what the release allowlists and pins).
+$worker = & $Python -c "import sys; sys.path.insert(0,r'$root/src'); from product_classifier import production as p, deploy_profiles as d; print(p.worker_compatibility_sha256(), p.worker_bundle_sha256(), d.RELEASE_PROFILE)"
+if ($LASTEXITCODE -or !$worker) { throw 'Could not compute the worker fingerprint' }
+$worker = $worker.Split(' ')
 $manifest = [ordered]@{ version=$Version; windows_version=$numeric; architecture='x64';
-    source_commit=$commit; source_dirty=$dirty; signed=$false; artifacts=@() }
+    source_commit=$commit; source_dirty=$dirty; signed=$false;
+    worker_sha256=$worker[0]; worker_bundle_sha256=$worker[1]; release_profile=$worker[2]; artifacts=@() }
 foreach ($artifact in @($setup, $zip, "$payload/ProductClassifierV2.exe")) {
     $entry = Get-Item -LiteralPath $artifact
     $manifest.artifacts += [ordered]@{ name=$entry.Name; bytes=$entry.Length;
