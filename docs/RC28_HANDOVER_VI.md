@@ -1,13 +1,13 @@
 # RC.28 — Bàn giao (11/12/2026)
 
-- **Nhánh:** `claude/rc28-perf-research` (chỉ local, chưa push, chưa tag).
+- **Nhánh:** `claude/rc28-desktop-ux` (đã push; `main` fast-forward tới nhánh này). Tag `v0.4.0-rc.28` trỏ commit build `f613215` (mục 00.10).
 - **Bộ cài hiện hành:** Desktop mới, build từ `f613215` trên nhánh `claude/rc28-desktop-ux` (mục 00.5; Setup `ccdf8c04…`). **Người thử phải dùng bản này** (`docs/HUONG_DAN_NGUOI_THU_RC28_DESKTOP_VI.md`). Bản `20928da` đã đổi tên thành `…-stale-20928da`, bản `670d6c4` thành `…-stale-670d6c4`.
-- **Production:** **v22** (worker RC.28 `712edee4…`). PO tự bấm Cập nhật AI lúc 12:35 (+07) ngày 11/12/2026.
-  - Rollback về v21 (RC.27): xem mục 0.5.
+- **Production:** **v23** (worker `bc677a2a…`, nguồn ảnh HTTPS công khai). PO tự bấm Cập nhật AI lúc 19:02 (+07) ngày 11/12/2026; kết quả ở mục 00.9.
+  - Rollback về v22: xem mục 00.7. Trước đó production là v22 (`712edee4…`, từ 12:35); rollback v22 → v21 ở mục 0.5.
 
-## 00. Desktop mới: kết nối lúc mở app, nguồn ảnh HTTPS công khai (11/12/2026, chờ PO cài và bấm Cập nhật AI)
+## 00. Desktop mới: kết nối lúc mở app, nguồn ảnh HTTPS công khai (11/12/2026; production v23 từ 19:02)
 
-- **Nhánh:** `claude/rc28-desktop-ux` (tạo từ `66c1abc`; chỉ local, chưa push, chưa tag).
+- **Nhánh:** `claude/rc28-desktop-ux` (tạo từ `66c1abc`; đã push, xem mục 00.10).
 - **Commit:**
   - `d7bc666`: kết nối đã lưu dùng được ngay khi mở app, xác minh ở nền.
   - `8b1ce25`: sửa script đo thời gian.
@@ -15,7 +15,7 @@
   - `85247d9`: không gửi phạm vi công khai tới worker cũ.
   - `f613215`: hướng dẫn người thử.
   - Commit tài liệu này.
-- **Production:** vẫn là **v22** (`712edee4…`). Không ai tự deploy. PO cài Desktop mới rồi tự bấm Cập nhật AI để lên v23.
+- **Production:** **v23** (`bc677a2a…`) từ 19:02 (+07) 11/12/2026. PO cài Desktop mới rồi tự bấm Cập nhật AI; không ai khác deploy.
 - **Không đổi:** Policy C, 4 model, prompt và logic PER/FIX.
 
 ### 00.1 Mục 1: kết nối khi mở app (chỉ Desktop)
@@ -42,9 +42,16 @@ Số đo mở app → dùng được (`scripts/rc28_measure_startup.py`, `<thư 
 | Bản | Lần 1 | Lần 2 | Lần 3 | Trung vị |
 |---|---|---|---|---|
 | Trước (`20928da`, bản đang cài) | 17.79 s | 15.00 s | 15.46 s | **15.46 s** (UI hiện sau 1.62 s) |
-| Sau (bản mới) | chưa đo | | | |
+| Sau (bản mới `f613215`, đã cài, worker **v22**) | 28.74 s | 21.26 s | 20.00 s | **21.26 s** (UI hiện sau 1.15 s) |
+| Sau (bản mới, worker **v23**) | chưa đo | | | |
 
-Phép đo "sau" cần bản mới chạy trên kết nối đã lưu, tức là sau khi PO cài, hoặc khi PO cho phép chạy Portable mới trên dữ liệu thật.
+- Đo 11/12/2026 trên máy PO (n=3 mỗi bản, chỉ kiểm phạm vi trên CPU, không GPU, không gửi dữ liệu). Nhãn `after-f613215` trong `startup_timing.jsonl`.
+- **Với v22, bản mới chậm hơn khoảng 6 s và chưa có chế độ "dùng được ngay":**
+  - v22 là worker cũ với bản mới, nên `change_connection` không ghi bản ghi `verified`. Mỗi lần mở app phải xác minh đầy đủ.
+  - Kết nối thử v23 trước rồi mới nhận v22: 3 probe thay vì 1.
+- **Với v23:** dự kiến 1 probe. Bản ghi `verified` được ghi ở lần kết nối đầy đủ đầu tiên sau khi mở app, nên chế độ "dùng được ngay" bắt đầu từ lần mở sau đó.
+  - Sau Cập nhật AI (19:02), `last-profile.json` đã có `worker_sha256` `bc677a2a…` nhưng chưa có `verified`, vì Cập nhật AI không đi qua `change_connection`.
+  - Chưa đo; cần PO cho phép mở app thêm 3 lần.
 
 ### 00.2 Mục 2: nguồn ảnh (phương án A, PO chọn 11/12/2026)
 
@@ -116,7 +123,7 @@ Máy khác còn giữ hồ sơ cũ sẽ gặp `SCOPE_MISMATCH` khi kết nối v
 
 ### 00.3 Fingerprint và tương thích
 
-- **Worker v23 (Cập nhật AI sẽ deploy):** `bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830`
+- **Worker v23 (production từ 19:02 11/12/2026):** `bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830`
 - **Job bundle:** `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` (giống RC.27, RC.28).
 - **v22** `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b` được thêm vào `LEGACY_WORKER_SHA256`, cùng bundle.
 
@@ -163,7 +170,7 @@ Hash 45 file (RC.27 và mọi bản `…-stale-*`) lấy trước và sau build 
 - `-DesktopSmoke` đạt: edgechromium, Demo COMPLETED, upload 2 dòng, tải về HTTP 200.
 - Portable giải nén ra thư mục tạm: exe `1c8fa3c2…`, self-check exit 0.
 
-Chưa cài lên máy và chưa connect production.
+PO đã cài bản này lên máy (exe `1c8fa3c2…` đã kiểm), kết nối production trên v22, rồi bấm Cập nhật AI lên v23 (mục 00.9). Chưa cài trên máy sạch.
 
 ### 00.6 Sau khi PO bấm Cập nhật AI
 
@@ -220,13 +227,59 @@ Ghi Secret trước, rollback sau. Theo thứ tự này, không có lúc nào v2
 ### 00.8 Rủi ro và giới hạn
 
 - **Thiết lập AI ghi Secret trước khi kiểm/deploy worker** (như RC.27). Nếu deploy thất bại, v22 sẽ chạy với phạm vi công khai cho đến khi Thiết lập AI chạy lại thành công. Trong lúc đó Desktop mới không gửi phiên.
-- **Chưa chạy trên Modal thật:**
-  - hành vi chặn, chuyển hướng và địa chỉ nội bộ mới chỉ được kiểm bằng test giả lập (DNS và kết nối giả);
-  - Cập nhật AI có chuyển chế độ chưa chạy trên Modal thật;
-  - chưa cài trên máy sạch.
+- **Đã chạy trên Modal thật** (mục 00.9): Cập nhật AI có chuyển chế độ, và 2 phiên × 21 dòng trên v23.
+- **Vẫn chưa kiểm trên Modal thật:**
+  - hành vi chặn, chuyển hướng và địa chỉ nội bộ mới chỉ được kiểm bằng test giả lập (DNS và kết nối giả); 2 phiên thật không có dòng nào bị chặn;
+  - chưa cài trên máy sạch; bộ cài chưa ký số.
 - **Chế độ công khai mở rộng phạm vi tải ảnh** từ danh sách tên miền sang mọi tên miền công khai. Phần chặn mạng nội bộ, DNS rebinding, redirect và userinfo giữ nguyên.
-- **Phép đo "sau" của mục 1 chưa có.**
+- **Phép đo "sau" của mục 1 mới có với v22**; với v23 chưa đo.
 - **Backlog RC.29:** `docs/RC29_BACKLOG_VI.md` (B1 thứ tự ghi Secret, B2 26/97 dòng http FAILED).
+
+### 00.9 Sau Cập nhật AI lên v23 (11/12/2026, xác minh chỉ đọc)
+
+**Production (đã kiểm):**
+
+| Kiểm tra | Kết quả | Nguồn |
+|---|---|---|
+| Phiên bản deploy | **v23** lúc 19:02 (+07). v22 lúc 12:35 vẫn còn trong lịch sử để rollback | `modal app history` |
+| Fingerprint worker | `bc677a2a…`, khớp bản build | `last-profile.json` (Desktop ghi sau khi xác minh worker); job ghi `deployment_version` 23 |
+| Chế độ nguồn ảnh | Công khai. Phạm vi `3afc11a4…` → `166667e4…`, có bản ghi kiểm toán `media_policy` (`via update_ai`) | `desktop.log` 19:02:19; script khôi phục chạy dry-run |
+| Khôi phục về danh sách cũ | Sẵn sàng: dựng lại 2 tên miền, mã băm khớp `previous_scope_sha256` = `3afc11a4…`, đúng phạm vi của phiên v22 trước đó | `scripts/rc28_restore_v22_scope.py` (dry-run, không ghi) |
+| Container | 0 container đang chạy; app có 0 task | `modal container list`, `modal app list` |
+| Job / call treo | Không có. Hai phiên v23 đều COMPLETED; không có job nào đang QUEUED/RUNNING trên máy | `job.json` |
+| update_guard lúc Cập nhật AI | Tự đối soát 19 attempt cũ (18 `claim_expired_worker_receipts_agree`, 1 `stale_call_not_found`), mỗi attempt có ghi audit | `desktop.log` 19:01:44 |
+
+**Phiên trên v23** (PO chạy; không hiện hộp duyệt tên miền):
+
+| Phiên | Dữ liệu | Kết quả | Đối chiếu |
+|---|---|---|---|
+| `5bb32834c5ab4121` | tệp kiểm tra 2, dòng 4101–4121 (input `57182f4c…`) | 21 FIX, 0 PER, 0 FAILED | **0/21 dòng lệch** so với phiên v22 `cc3e349835a64851` (cùng input) trên cả 8 trường: status, classification, confidence, needs_review, reason, errors, source_used, row_index |
+| `d34f03aa61984d98` | một tệp khác, dòng 6200–6220 (input `edd0c421…`) | 21 FIX, 0 PER, 0 FAILED | Không có phiên nào trước đó trên dữ liệu này để đối chiếu |
+
+- Phiên tệp kiểm tra 1, dòng 600–620, chưa chạy trên v23.
+
+**Thời gian, cùng 21 dòng** (n=1 mỗi bên, không đủ để kết luận):
+
+| Chỉ số (s) | v22 `cc3e3498` | v23 `5bb32834` |
+|---|---|---|
+| Gửi (Desktop) | 8.1 | 10.0 (probe phạm vi 5.3) |
+| Queue + container | 10.7 | 12.1 |
+| Setup worker | 12.5 | 20.1 |
+| Suy luận | 17.7 | 22.5 |
+| Elapsed worker | 30.2 | 42.6 |
+| Gửi → Hoàn tất | 66.5 | 76.9 |
+
+- Setup 12.5 s của phiên v22 thấp bất thường. Các phiên v22 khác trên 21 dòng có elapsed 42.1–46.3 s, nên 42.6 s của v23 nằm trong khoảng đó.
+- Suy luận +4.8 s chưa tách được khỏi dao động. Muốn tách cần chạy lại cùng 21 dòng vài lần, tốn GPU; chỉ làm khi PO cho phép.
+
+### 00.10 Công bố GitHub (11/12/2026)
+
+- **Repo public.** `main` fast-forward từ `dd27822` (RC.26) tới nhánh `claude/rc28-desktop-ux`, không force-push.
+- **Tag `v0.4.0-rc.28`** (annotated) trỏ commit build `f613215`. Nội dung tag ghi hash bộ cài.
+- **Nhánh sao lưu đã push:** `claude/rc28-desktop-ux`, `claude/rc28-perf-research`, `claude/rc29-template-consistency`. Nhánh RC.29 không merge.
+- **Các commit sau build và commit RC.29 được tạo lại bản đã che** tên dữ liệu khách và đường dẫn máy. Bản gốc chưa che chỉ giữ trên máy (`backup/…-unredacted`), không push.
+- **Tài liệu từ nay không ghi tên tệp hay tên bộ dữ liệu của khách.** Dùng "tệp kiểm tra 1/2" và "bộ dữ liệu A/B/C".
+- PO tự tạo GitHub Release và upload bộ cài.
 
 ## 0. Sau khi production lên v22 (11/12/2026, chỉ sửa Desktop)
 

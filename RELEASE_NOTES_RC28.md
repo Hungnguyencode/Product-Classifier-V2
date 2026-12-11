@@ -4,11 +4,13 @@ RC.28 giữ nguyên policy C, 4 model và kết quả phân loại của RC.27. 
 
 ## Desktop mới (11/12/2026): kết nối lúc mở app, nguồn ảnh HTTPS công khai
 
-Nhánh `claude/rc28-desktop-ux`, build từ `f613215`. Chưa deploy: PO cài bản này rồi tự bấm Cập nhật AI để lên v23. **Người thử phải dùng bản Desktop mới**; hướng dẫn ở `docs/HUONG_DAN_NGUOI_THU_RC28_DESKTOP_VI.md`.
+Nhánh `claude/rc28-desktop-ux`, build từ `f613215` (tag `v0.4.0-rc.28`). **Production đã lên v23** lúc 19:02 (+07) 11/12/2026: PO cài bản này rồi tự bấm Cập nhật AI. Kiểm tra sau deploy: phiên 21 dòng trên v23 có 0/21 dòng lệch so với v22, không còn container nào chạy (`docs/RC28_HANDOVER_VI.md` mục 00.9). **Người thử phải dùng bản Desktop mới**; hướng dẫn ở `docs/HUONG_DAN_NGUOI_THU_RC28_DESKTOP_VI.md`.
+
+Còn là pre-release vì chưa thử cài trên máy sạch và bộ cài chưa ký số (SmartScreen: More info → Run anyway).
 
 - `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe`: sha256 `ccdf8c04022796338b67968bc0c4a172bef7e151707b77e757643f89cdd68e34`
 - `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip`: sha256 `c6411be5d7076efb724359820413ac2ca8a56f28957c25efcb2d30aeccbb3248`
-- Worker v23 (Cập nhật AI deploy): `bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830`. Job bundle không đổi (`0b9e1d33…`).
+- Worker v23 (production từ 19:02 11/12/2026): `bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830`. Job bundle không đổi (`0b9e1d33…`).
 - Desktop mới vẫn làm việc với v22 (`712edee4…`) trước khi cập nhật và sau khi rollback.
 
 Thay đổi:
