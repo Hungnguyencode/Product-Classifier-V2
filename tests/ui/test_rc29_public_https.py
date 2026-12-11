@@ -473,3 +473,28 @@ def test_a_scope_without_any_source_is_refused_with_a_message_not_a_dialog(tmp_p
     with pytest.raises(RemoteError, match="Cập nhật AI"):
         engine.start(ROWS_NEW_HOSTS, filename="new.csv")
     assert not submitted and user_messages.MEDIA_POLICY_UPDATE_REQUIRED
+
+
+@pytest.mark.parametrize(("worker", "refused"), [
+    ("712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b", True),   # v22 (e.g. after a rollback).
+    ("997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109", True),   # v21.
+    ("bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830", False),  # v23: knows the policy.
+])
+def test_a_public_scope_is_never_sent_to_a_worker_that_would_block_every_image(tmp_path, monkeypatch, worker, refused):
+    from product_classifier.production import RemoteError
+
+    engine, submitted = _engine(tmp_path, monkeypatch, _scope((PUBLIC_HTTPS,)))
+    engine._connection[1].worker_sha256 = worker
+    if refused:
+        with pytest.raises(RemoteError, match="Cập nhật AI"):
+            engine.start(ROWS_NEW_HOSTS, filename="new.csv")
+        assert not submitted
+    else:
+        assert engine.start(ROWS_NEW_HOSTS, filename="new.csv") and len(submitted) == 1
+
+
+def test_a_list_scope_still_goes_to_v22_before_the_update():
+    from product_classifier.production import WORKERS_WITHOUT_PUBLIC_HTTPS, worker_compatibility_sha256
+
+    assert "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b" in WORKERS_WITHOUT_PUBLIC_HTTPS
+    assert worker_compatibility_sha256() not in WORKERS_WITHOUT_PUBLIC_HTTPS

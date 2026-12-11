@@ -22,6 +22,10 @@ MEDIA_POLICY_UPDATE_REQUIRED = (
     "Phạm vi AI của tài khoản này chưa bật nguồn ảnh. Owner/Manager vào Cài đặt và nhấn Cập nhật AI (hoặc Thiết lập AI "
     "nếu worker đã là bản mới nhất) để bật nguồn ảnh HTTPS công khai, rồi gửi lại. Chưa có dữ liệu nào được gửi."
 )
+PUBLIC_POLICY_NEEDS_CURRENT_WORKER = (
+    "Worker AI trên Modal là phiên bản cũ, chưa hỗ trợ chế độ nguồn ảnh HTTPS công khai: mọi ảnh sẽ bị chặn. "
+    "Owner/Manager bấm Cập nhật AI trong Cài đặt rồi gửi lại. Chưa có dữ liệu nào được gửi."
+)
 APPROVAL_EXPIRED_OBSERVE_ONLY = (
     "Phê duyệt dùng AI của tài khoản này đã hết hạn. Kết nối hiện tại chỉ để theo dõi và tải kết quả của phiên đã "
     "gửi; không gửi phiên mới và không tiếp tục phiên. Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày, rồi "

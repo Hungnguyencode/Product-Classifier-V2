@@ -146,6 +146,13 @@ LEGACY_WORKER_SHA256 = (
 )
 
 
+# Released workers that predate the public HTTPS media policy (RC.29): with a public scope (for example after a
+# rollback to v22 while the Secret already names the policy) they would refuse every image and fail every row, so the
+# Desktop sends them nothing under that scope. Explicit up to RC.28 (v22): later workers support the policy.
+WORKERS_WITHOUT_PUBLIC_HTTPS = frozenset(LEGACY_WORKER_SHA256[:LEGACY_WORKER_SHA256.index(
+    "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b") + 1])
+
+
 # Released workers that predate commit b452ecc ("empty-checkpoint Resume"): they reject a Resume whose parent was
 # stopped before the model loaded ({"initialized": False}). Deployment v6 only; v7 and every later worker accept it.
 WORKERS_WITHOUT_EMPTY_CHECKPOINT_RESUME = frozenset({

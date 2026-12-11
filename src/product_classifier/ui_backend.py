@@ -1463,6 +1463,11 @@ class C05ProductionEngineAdapter:
                     # A scope set up before RC.29 without any source: every row would fail. Not a host question:
                     # the update moves it to the public HTTPS policy. Only a message; no dialog, no redirect.
                     raise RemoteError(user_messages.MEDIA_POLICY_UPDATE_REQUIRED)
+                from .production import WORKERS_WITHOUT_PUBLIC_HTTPS
+
+                if (is_public_https(profile.config.media_hosts)
+                        and getattr(transport, "worker_sha256", None) in WORKERS_WITHOUT_PUBLIC_HTTPS):
+                    raise RemoteError(user_messages.PUBLIC_POLICY_NEEDS_CURRENT_WORKER)
                 allow_fallback = (profile.config.written_approval.startswith("audit-")
                                   or is_public_https(profile.config.media_hosts))
                 backend = ProductionBackend(job_dir, profile.config, transport=transport)
