@@ -34,7 +34,7 @@ MAX_EXECUTIONS = 4
 EXPORT_NAMES = ("Personalized.csv", "Fixed.csv", "Failed.csv", "Combined.csv", "Combined.xlsx")
 # Opt-in warm reuse (PC_FAST_WARM_REUSE=1): see fast_v2/warm.py for the key, lifetime, Volume reload, weight checksum
 # and VRAM rules. No result, row, media or cache of a job is ever kept.
-from .fast_v2 import warm
+from .fast_v2 import telemetry, warm
 from .fast_v2.fault import DEVICE_FAULT, FAULT, FaultGate
 
 
@@ -52,8 +52,10 @@ def _print_effective_config():
 
 def _restore_triton(triton):
     tick = time.perf_counter()
-    stats = triton.restore()
+    with telemetry.step("triton_restore"):
+        stats = triton.restore()
     extra = {"key_seconds": triton.key_seconds} if getattr(triton, "key_seconds", None) is not None else {}
+    telemetry.record(triton_restore_status=stats.get("status"), triton_key_seconds=extra.get("key_seconds"))
     print("PC_FAST_TRITON_CACHE restore", json.dumps(dict(stats, seconds=round(
         time.perf_counter() - tick, 2), **extra), sort_keys=True), flush=True)
 
@@ -315,6 +317,11 @@ class Run:
 
     def scope_verdict(self):
         """None when the deployed scope is still current, else the stop reason (remote check, with retries)."""
+        first = "approval_scope_check" not in telemetry.snapshot()
+        with (telemetry.step("approval_scope_check") if first else telemetry.step("approval_scope_recheck")):
+            return Run._scope_verdict(self)
+
+    def _scope_verdict(self):
         for delay in (1, 2, 0):
             try:
                 return None if self.check_scope() else "AUTHORIZATION_ENDED"
@@ -393,6 +400,8 @@ class Run:
                     pinned.get("torch"))):
                 raise RuntimeError("Resume requires the same runtime versions")
             print("PC_FAST_SETUP", json.dumps({"warm_reuse": 1.0}), flush=True)
+            telemetry.record(warm_reuse=True)
+            telemetry.watch_launchers()
             self.weights_baseline = warm.Baseline(warm.STATE["baseline"])  # The load-time baseline, never a new one.
             self.triton = warm.STATE.get("triton")  # Already restored and verified in this container.
             if self.triton is not None:
@@ -422,10 +431,12 @@ class Run:
                 deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
                                          timings=timings, precision=FastConfig.from_env().precision,
                                          **({"readers": readers} if readers else {}), **verified)
+                telemetry.mark("qwen_ready")
                 print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in timings.items()}), flush=True)
                 print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
                 if self.triton is not None:  # After the weights passed their hash checks, before the first batch.
                     _restore_triton(self.triton)
+                telemetry.watch_launchers()
             else:
                 # Staged: the Triton restore overlaps the model load too and is joined before Qwen is usable.
                 from concurrent.futures import ThreadPoolExecutor
@@ -447,6 +458,8 @@ class Run:
                     hooks += (warming.join,)
 
                 def ready(values):  # Runs once Qwen is loaded, verified and the cache restored.
+                    telemetry.mark("qwen_ready")
+                    telemetry.watch_launchers()  # Before the first batch; observation only.
                     print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in values.items()}), flush=True)
                     print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
                     Run.record_initialization(self, before + time.perf_counter() - started)
@@ -456,6 +469,7 @@ class Run:
                                          timings=timings, precision=FastConfig.from_env().precision,
                                          readers=readers, staged=True, on_ready=ready,
                                          before_ready=hooks, **verified)
+                telemetry.mark("helpers_ready")
                 print("PC_FAST_STAGED", json.dumps({"helpers_ready": round(timings.get("helpers_ready", 0), 2),
                                                     "verify_readers": readers}), flush=True)
             if getattr(self, "weights_baseline", None) is not None:
@@ -498,7 +512,13 @@ class Run:
         options = _engine_options(phase) if build is make_engine else {}
         if build is make_engine:
             options["profile"] = FaultGate()  # A GPU fault stops the engine before any later row is written.
-        engine = build(self.work / phase, load_row=media.load_row,
+        load_row = media.load_row
+
+        def first_customer_row(*args, **kwargs):  # Telemetry: when customer data is first touched.
+            telemetry.mark("customer_rows_started")
+            return load_row(*args, **kwargs)
+
+        engine = build(self.work / phase, load_row=first_customer_row,
                        config=engine_config(job, self.work / "models"), runtime_factory=self.load_models, **options)
         restored = self.restore(phase, job, rows, engine)
         engine_id = restored[0] if restored else None
@@ -557,6 +577,12 @@ class Run:
         if dispatch:
             print("PC_FAST_DISPATCH", phase, json.dumps(dispatch, sort_keys=True), flush=True)
         batching = getattr(engine, "perf", {}).get("batching")
+        if batching and phase == "normal":
+            first = next((stats["timeline"][0] for stats in batching if stats.get("timeline")), None)
+            if first is not None and "first_batch_seconds" not in telemetry.snapshot():
+                telemetry.record(first_batch_seconds=first.get("seconds"), first_batch_rows=first.get("size"),
+                                 first_batch_new_native_files=first.get("new_native_files"),
+                                 qwen_wait_seconds=batching[0].get("ready_seconds"))
         if batching:  # Per-batch timeline of the last window (size, seconds, kernels compiled during the batch).
             print("PC_FAST_BATCHES", phase, json.dumps([{key: stats.get(key) for key in (
                 "batches", "sizes", "gpu_seconds", "queue_wait_seconds", "ready_seconds", "timeline")}
@@ -685,7 +711,25 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
                        *, max_seconds=JOB_SECONDS):
     if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{16}/a[1-9][0-9]{0,3}", key):
         raise ValueError("Invalid background attempt")
-    jobs.reload()
+    launchers = telemetry.begin_call()
+    try:
+        return _execute_background(key, call_id, root, jobs, cache_root, cache, ledger, config, check_scope,
+                                   max_seconds=max_seconds)
+    finally:
+        launchers.remove()
+        try:
+            import sys
+
+            steps = dict(telemetry.snapshot(), **launchers.report(), call_seconds=telemetry.now(),
+                         **telemetry.cpu_profile(sys.modules.get("torch"), sys.modules.get("cv2")))
+            print("PC_SETUP_STEPS", json.dumps(steps, sort_keys=True, default=str), flush=True)
+        except Exception:  # noqa: BLE001  Telemetry never fails a call.
+            pass
+
+
+def _execute_background(key, call_id, root, jobs, cache_root, cache, ledger, config, check_scope, *, max_seconds):
+    with telemetry.step("volume_jobs_reload"):
+        jobs.reload()
     folder = root / key
     job = _read(folder / "attempt.json")
     expiry = job.get("modal_authorization_expires_at")
@@ -698,6 +742,7 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
         raise ValueError("Invalid background scope")
     identity = {"key": key, "input_sha256": job["input_sha256"], "call_id": call_id,
                 "function_id": job["modal_function_id"]}
+    telemetry.mark("attempt_validated")
     running = dict(identity, state="RUNNING")
     started = folder / "started.json"
     if started.exists() and _read(started) != running:
@@ -720,9 +765,11 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
             if DEVICE_FAULT.is_set():  # Never process another call on a GPU that already failed here.
                 warm.retire()
                 raise RuntimeError("GPU fault earlier in this container")
-            data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
-            validate_attempt(job, data, config, target=TARGET)
-            _reload_models(cache, job)
+            with telemetry.step("input_read_validate"):
+                data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
+                validate_attempt(job, data, config, target=TARGET)
+            with telemetry.step("models_volume_reload"):
+                _reload_models(cache, job)
             _print_effective_config()
             with tempfile.TemporaryDirectory(prefix="c05-background-") as folder_name:
                 run = Run(folder, job, data, Path(folder_name), jobs=jobs, cache=cache_root, ledger=ledger,

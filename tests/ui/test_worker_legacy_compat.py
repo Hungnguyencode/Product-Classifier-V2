@@ -134,7 +134,7 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     # is not a legacy worker; neither is 083e96c2... (never deployed). The current value adds the warm-reuse rework,
     # the load-time weight baseline, GPU-fault handling (fast_v2/fault.py, Modal-side only: the job bundle is unchanged)
     # and the parallel Desktop checks.
-    assert worker_compatibility_sha256() == "8c29b5c0b630e15545ce442fbe90fdbd6d9c99f3634953524e81de5c95ed485f"
+    assert worker_compatibility_sha256() == "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b"
     v8 ="a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
     rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"  # Deployed before the fast engine.
     previous_bundle = "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"

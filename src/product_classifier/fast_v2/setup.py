@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..config import CLIP_ID, MODEL_ID
 from ..runtime_v2 import CLIP_REV, QWEN_REV, QwenV2Adapter, Runtime, _load_qwen, load_helpers, select_devices
+from . import telemetry
 from .precision import load_qwen
 from .staged import blocks_reader, start_deferred
 
@@ -84,6 +85,47 @@ def load_runtime_parallel(config, timings=None, *, precision="nf4"):
     return Runtime(tuple(workers), helper_set, actual, fallback)
 
 
+@contextmanager
+def _timed_helpers():
+    """Per-model load times inside ``load_helpers`` (RapidOCR, CLIP processor and model); YuNet and the CLIP text
+    features are the remainder. Observation only: the same constructors run with the same arguments."""
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        try:
+            import rapidocr
+            from transformers import CLIPModel, CLIPProcessor
+
+            stack.enter_context(telemetry.timed_attribute(rapidocr, "RapidOCR", "load_rapidocr"))
+            stack.enter_context(telemetry.timed_attribute(CLIPProcessor, "from_pretrained", "load_clip_processor"))
+            stack.enter_context(telemetry.timed_attribute(CLIPModel, "from_pretrained", "load_clip_model"))
+        except Exception:  # noqa: BLE001  Diagnostics only.
+            pass
+        yield
+
+
+def align_cpu_threads(environ=None):
+    """``PC_FAST_CPU_THREADS=auto`` (opt-in): torch and OpenCV use as many CPU threads as the container can actually
+    run (cgroup quota and affinity), instead of their defaults sized for the host's cores. Unset: unchanged.
+    Returns the thread count applied, or None. ONNX Runtime (RapidOCR) is configured in the job bundle and keeps
+    its default."""
+    import math
+    import os
+
+    environ = os.environ if environ is None else environ
+    if environ.get("PC_ENGINE", "").strip() != "fast" or environ.get("PC_FAST_CPU_THREADS", "").strip() != "auto":
+        return None
+    import cv2
+    import torch
+
+    usable = telemetry.cpu_profile()["effective_cpus"] or 1
+    threads = max(1, math.ceil(usable))
+    torch.set_num_threads(threads)
+    cv2.setNumThreads(threads)
+    telemetry.record(cpu_threads_applied=threads)
+    return threads
+
+
 def _cached(hub, repo, revision):
     return (Path(hub) / f"models--{repo.replace('/', '--')}" / "snapshots" / revision).is_dir()
 
@@ -104,6 +146,7 @@ def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4",
 
     from ..production_worker import YUNET_REV, _verify_hf_snapshot, prepare_runtime
 
+    align_cpu_threads()
     timings = timings if timings is not None else {}
     began = time.perf_counter()
     stage = _timer(timings, began)
@@ -115,14 +158,21 @@ def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4",
     clip_verified = threading.Event()
 
     def verify(paths):
+        telemetry.record(checksum_clip_bytes=telemetry.snapshot_bytes(paths[1]),
+                         checksum_qwen_bytes=telemetry.snapshot_bytes(paths[0]))
         with stage("verify_overlapped"):
             if modern:  # CLIP (0.6 GB) first: CPU features may start once it passed; Qwen is used only later.
-                _verify_hf_snapshot(paths[1], CLIP_REV, workers=2, blocks=blocks)
+                with telemetry.step("checksum_clip"):
+                    _verify_hf_snapshot(paths[1], CLIP_REV, workers=2, blocks=blocks)
                 clip_verified.set()
-                _verify_hf_snapshot(paths[0], QWEN_REV, workers=2, blocks=blocks)
+                with telemetry.step("checksum_qwen"):
+                    _verify_hf_snapshot(paths[0], QWEN_REV, workers=2, blocks=blocks)
             else:
-                _verify_hf_snapshot(paths[0], QWEN_REV, workers=2)
-                _verify_hf_snapshot(paths[1], CLIP_REV, workers=2)
+                with telemetry.step("checksum_qwen"):
+                    _verify_hf_snapshot(paths[0], QWEN_REV, workers=2)
+                with telemetry.step("checksum_clip"):
+                    _verify_hf_snapshot(paths[1], CLIP_REV, workers=2)
+        telemetry.mark("checksum_done")  # Every pinned weight hash passed.
 
     def snapshot_paths():
         return (snapshot_download(MODEL_ID, revision=QWEN_REV, allow_patterns=QWEN_PATTERNS),
@@ -169,12 +219,15 @@ def _staged_runtime(config, timings, precision, check, clip_verified, before_rea
     """Helpers now, Qwen later (see ``fast_load``). None for a two-GPU runtime, which keeps the joint load."""
     stage = _timer(timings, began)
     with stage("runtime_imports"):  # Imports and CUDA initialization: measured, they precede the Qwen load.
-        import torch
-        from transformers import (  # noqa: F401  Import once here so two threads never race on lazy imports.
-            AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig, CLIPModel, CLIPProcessor,
-        )
+        with telemetry.step("import_torch"):
+            import torch
+        with telemetry.step("import_transformers"):
+            from transformers import (  # noqa: F401  Import once here so two threads never race on lazy imports.
+                AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig, CLIPModel, CLIPProcessor,
+            )
 
-        devices = select_devices(config, torch.cuda.device_count() if torch.cuda.is_available() else 0)
+        with telemetry.step("cuda_init"):
+            devices = select_devices(config, torch.cuda.device_count() if torch.cuda.is_available() else 0)
     RUNTIME_IMPORTED.set()
     if len(devices) != 1:
         return None
@@ -186,7 +239,7 @@ def _staged_runtime(config, timings, precision, check, clip_verified, before_rea
     loaded = []
 
     def load():
-        with stage("qwen_load"):
+        with stage("qwen_load"), telemetry.step("load_qwen"):
             worker = (_load_qwen(torch, device, QwenV2Adapter) if precision == "nf4"
                       else load_qwen(torch, device, precision, QwenV2Adapter))
         loaded.append(worker)
@@ -203,7 +256,7 @@ def _staged_runtime(config, timings, precision, check, clip_verified, before_rea
         lambda: torch.cuda.synchronize(device),
         *verified,  # Warm reuse baseline: verified weights, not yet usable by any row.
         *before_ready, report))
-    with stage("helpers_load"):
+    with stage("helpers_load"), telemetry.step("load_helpers"), _timed_helpers():
         helpers = load_helpers(config, torch)
     while not clip_verified.wait(0.05):  # Features use CLIP: never before its pinned hash passed.
         if check.done():
