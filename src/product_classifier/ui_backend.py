@@ -32,6 +32,7 @@ from .engine_v2 import _lease
 # One INFO line per observed state change of a Cloud job (desktop.log): separates provider queueing, worker run,
 # artifact download and local sync. Job id, states, durations and exception type names only.
 timeline = logging.getLogger("product_classifier.timeline")
+logger = logging.getLogger(__name__)
 from .io import ExportSummary, export_results
 from .production import ProductionBackend, ProductionConfig
 from .remote import RemoteError, kaggle_cli
@@ -644,6 +645,7 @@ class C05ProductionEngineAdapter:
         upload_sha256: str | None,
         expected_app: str,
         expected_environment: str,
+        confirm_attempts: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         from .modal_connection import ConnectionError, close_client
         from .modal_onboarding import guided_setup, update_existing_worker
@@ -703,10 +705,23 @@ class C05ProductionEngineAdapter:
                         self._remember_profile(saved.id, transport.worker_sha256)
                         if previous is not None:
                             close_client(previous[1].client)
+                    def audit(records):
+                        self._write_guard_audit(saved, identity, records)
                     try:
                         return update_existing_worker(saved, pair, expected_deployment=identity,
                                                       on_verified=adopt_transport,
-                                                      abandoned=self._abandoned_attempts())
+                                                      abandoned=self._abandoned_attempts(),
+                                                      confirmed=dict(confirm_attempts or {}),
+                                                      on_guard_records=audit)
+                    except ConnectionError as exc:
+                        if exc.attempts:
+                            self._name_blocking_sessions(exc)
+                        if previous is not None:
+                            try:
+                                self._check_connection()
+                            except ConnectionError:
+                                pass
+                        raise
                     except Exception:
                         # Keep the old client unless its deployment, profile or scope is no longer valid.
                         if previous is not None:
@@ -715,6 +730,8 @@ class C05ProductionEngineAdapter:
                             except ConnectionError:
                                 pass  # An invalid prior binding stays unavailable for submission.
                         raise
+            elif confirm_attempts:
+                raise ConnectionError("INVALID_SETUP_REQUEST")  # Confirming attempts only applies to Update AI.
             elif worker_mismatch:
                 raise ConnectionError("WORKER_VERSION_MISMATCH")
             else:
@@ -735,6 +752,55 @@ class C05ProductionEngineAdapter:
                 close_client(previous[1].client)
                 started = dict(started, released_connection=True)
             return started
+
+    def _local_session(self, job_id):
+        """Public summary of the local session that owns a remote attempt (local files only, no network)."""
+        if not re.fullmatch(r"[0-9a-f]{16}", str(job_id)):
+            return None
+        self._scan_persisted_jobs()
+        backend, folder = self._backends.get(job_id), self._job_dirs.get(job_id)
+        if backend is None:
+            return None
+        try:
+            job = backend.status()
+        except Exception:
+            return {"folder": folder.name if folder else None, "state": "UNREADABLE"}
+        return {"folder": folder.name if folder else None, "created_at": job.get("created_at"),
+                "row_count": job.get("row_count"), "state": job.get("state"), "attempt": job.get("attempt")}
+
+    def _name_blocking_sessions(self, exc):
+        """Rewrite a guard refusal so it names the session each blocking attempt belongs to."""
+        lines = []
+        for item in exc.attempts:
+            local = self._local_session(item.get("job_id"))
+            item["local_session"] = local
+            what = {"running": "đang chạy trên Modal", "conflict": "biên nhận không nhất quán",
+                    "unverified": "không xác định được đã dừng", "paused": "còn checkpoint có thể Tiếp tục"
+                    }.get(item.get("verdict"), "chưa xác minh")
+            where = (f"phiên cục bộ {local.get('folder')}, tạo {str(local.get('created_at') or '?')[:16]}, "
+                     f"{local.get('row_count')} dòng, trạng thái cục bộ {local.get('state')}"
+                     if local else "không có phiên cục bộ tương ứng trên máy này")
+            lines.append(f"Phiên {item['job_id']} lần chạy a{item['attempt']} ({where}): {what}"
+                         f"{' – ' + item['reason'] if item.get('reason') else ''}.")
+        exc.detail = " ".join(lines[:5]) + (f" (+{len(lines) - 5} lần chạy khác)" if len(lines) > 5 else "")
+
+    def _write_guard_audit(self, profile, identity, records):
+        """Append, before anything is deployed, why each attempt was let through. Never deletes or rewrites."""
+        path = Path(self.profiles.directory) / "audit" / "update_guard.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc).isoformat()
+        lines = [json.dumps({"recorded_at": now, "profile_id": profile.id, "workspace": profile.workspace,
+                             "app": profile.config.modal_app, "environment": profile.config.modal_environment,
+                             "app_id": identity[0], "deployment_version": identity[1],
+                             "local_session": self._local_session(record["job_id"]), **record},
+                            ensure_ascii=False, sort_keys=True) for record in records]
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("".join(line + "\n" for line in lines))
+            handle.flush()
+            os.fsync(handle.fileno())
+        for record in records:
+            logger.warning("Update AI guard: attempt %s passed as %s (%s) evidence=%s", record["key"],
+                           record["source"], record.get("reason") or "-", record["evidence_sha256"])
 
     def _reconcile_update_jobs(self, profile, action):
         from .modal_connection import ConnectionError

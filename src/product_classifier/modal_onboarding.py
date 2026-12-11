@@ -815,38 +815,148 @@ def _deploy_packaged_app(client, app, environment):
                     os.environ[key] = value
 
 
-def _call_ended(client, call_id):
-    """True only when the provider reports this function call as finished or failed (not pending/unknown)."""
+def _call_status(client, call_id):
+    """What the provider says about one recorded function call: ``ended`` (returned, failed or timed out),
+    ``running`` (still pending), ``not_found`` (the provider holds no record of it any more) or ``unknown``."""
     import re
 
     import modal
     from .modal_backend import BACKGROUND_INTERRUPTED
 
     if not isinstance(call_id, str):
-        return False
+        return "unknown"
     try:
         modal.FunctionCall.from_id(call_id, client=client).get(timeout=0)
-        return True
+        return "ended"
     except modal.exception.FunctionTimeoutError:
-        return True
+        return "ended"
     except (TimeoutError, modal.exception.TimeoutError):
-        return False
+        return "running"
+    except modal.exception.NotFoundError:
+        return "not_found"
+    except modal.exception.InputCancellation:
+        return "unknown"  # Cancelled is not proof that the worker stopped writing; the operator decides.
     except Exception as exc:
-        return bool(isinstance(exc, modal.exception.RemoteError) or (
+        return "ended" if (isinstance(exc, modal.exception.RemoteError) or (
             type(exc) is RuntimeError and re.fullmatch(
-                re.escape(BACKGROUND_INTERRUPTED) + r" \([A-Za-z_][A-Za-z0-9_]{0,63}\)", str(exc))))
+                re.escape(BACKGROUND_INTERRUPTED) + r" \([A-Za-z_][A-Za-z0-9_]{0,63}\)", str(exc)))) else "unknown"
+
+
+def _call_ended(client, call_id):
+    """True only when the provider reports this function call as finished or failed (not pending/unknown)."""
+    return _call_status(client, call_id) == "ended"
 
 
 UPDATE_CONTAINER_DRAIN_SECONDS = 60.0
 UPDATE_CONTAINER_POLL_SECONDS = 3.0
+_ATTEMPT_KEY = r"[0-9a-f]{16}/a[1-9][0-9]{0,3}"
+_RECEIPT_FIELDS = ("key", "input_sha256", "call_id", "function_id")
+_TERMINAL = ("OUTPUT_READY", "FAILED")
+# Severity order of attempt verdicts. ``running`` and ``conflict`` can never be confirmed by the operator:
+# the provider says the call is still going, or two worker records for one attempt disagree.
+_HARD_VERDICTS = ("conflict", "running")
 
 
-def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, functions=(), abandoned=None):
-    """``abandoned`` maps job_id -> (attempt, input_sha256) for paused jobs the operator explicitly abandoned. Such a
+def _terminal_receipt(receipt, key):
+    return (isinstance(receipt, dict) and receipt.get("key") == key and receipt.get("state") in _TERMINAL and
+            (receipt["state"] != "OUTPUT_READY" or re.fullmatch(r"[0-9a-f]{64}", str(receipt.get("artifact_sha256")))))
+
+
+def _evidence_sha256(evidence):
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":"),
+                                     default=str).encode("utf-8")).hexdigest()
+
+
+def _classify_attempt(client, jobs, key, receipt, claim):
+    """Decide one attempt from what the provider holds. Returns (verdict, terminal receipt or None, reason, evidence).
+
+    ``verified``: the submit claim and a terminal (or provider-ended) worker receipt agree, as before RC.28.
+    ``reconciled``: the submit claim expired (Modal Dict entries expire after 7 days without access), but two
+    worker-written terminal records (ledger and Volume) agree, or the provider reports the recorded call ended.
+    ``running``: the provider reports the call is still pending. ``conflict``: worker records disagree with each
+    other or with the claim. ``unverified``: not enough left to decide (no record, call no longer known)."""
+    stored = started = {}
+    if jobs is not None and (not isinstance(receipt, dict) or receipt.get("state") == "RUNNING" or not claim):
+        try:
+            stored = read_receipt(jobs, f"/{key}/receipt.json")
+            if stored or not isinstance(receipt, dict):
+                started = read_receipt(jobs, f"/{key}/started.json")
+        except Exception:
+            raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard", error_type="volume_unreadable",
+                                  detail=f"Không đọc được biên nhận của attempt {key} trên Modal Volume.") from None
+    ledger = receipt if isinstance(receipt, dict) else None
+    evidence = {"key": key, "claim": claim if isinstance(claim, str) else None, "ledger": ledger,
+                "volume_receipt": stored or None, "volume_started": started or None}
+    if stored:
+        origin = ledger or started
+        if (not origin or not all(origin.get(field) and origin[field] == stored.get(field) for field in _RECEIPT_FIELDS)
+                or not _terminal_receipt(stored, key)):
+            return "conflict", None, "worker_records_disagree", evidence
+        receipt = stored
+    elif ledger is None and started:
+        receipt = started  # The worker started this attempt; only the provider can say whether it ended.
+    if isinstance(receipt, dict) and receipt.get("key") != key:
+        return "conflict", None, "receipt_for_other_attempt", evidence
+    if isinstance(receipt, dict) and claim and receipt.get("input_sha256") != claim:
+        return "conflict", None, "receipt_input_differs_from_claim", evidence
+    if not isinstance(receipt, dict):
+        return "unverified", None, "no_worker_record", evidence
+    if receipt.get("state") in _TERMINAL:
+        if claim:
+            return "verified", receipt, None, evidence  # Unchanged pre-RC.28 rule: claim and receipt agree.
+        if not _terminal_receipt(receipt, key):
+            return "conflict", None, "malformed_terminal_receipt", evidence
+        # No claim left: a ledger receipt alone is one record; it needs the worker's Volume copy to agree.
+        if stored:
+            return "reconciled", receipt, "claim_expired_worker_receipts_agree", evidence
+        status = _call_status(client, receipt.get("call_id"))
+        evidence["call"] = status
+        if status == "ended":
+            return "reconciled", receipt, "claim_expired_provider_call_ended", evidence
+        return ("running" if status == "running" else "unverified"), None, f"claim_expired_call_{status}", evidence
+    if receipt.get("state") != "RUNNING":
+        return "conflict", None, "unexpected_receipt_state", evidence
+    # A worker that died or exhausted the provider's retries leaves RUNNING behind. Only a call the provider
+    # reports as ended may be treated as finished.
+    status = _call_status(client, receipt.get("call_id"))
+    evidence["call"] = status
+    if status == "ended":
+        return ("verified" if claim else "reconciled"), None, (None if claim else "claim_expired_provider_call_ended"), evidence
+    if status == "running":
+        return "running", None, "provider_call_running", evidence
+    return "unverified", None, f"call_{status}", evidence
+
+
+def _blocked_attempts_error(blocked):
+    hard = [item for item in blocked if item["verdict"] in _HARD_VERDICTS]
+    shown = hard or blocked
+    first = shown[0]
+    names = ", ".join(item["key"] for item in shown[:5]) + (f" (+{len(shown) - 5})" if len(shown) > 5 else "")
+    if hard:
+        error_type = "attempt_running" if first["verdict"] == "running" else "attempt_conflict"
+        detail = (f"Attempt {names} vẫn đang chạy trên Modal." if first["verdict"] == "running" else
+                  f"Attempt {names} có biên nhận không nhất quán trên Modal.")
+        return ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard", error_type=error_type, detail=detail,
+                               attempts=shown)
+    return ConnectionError("ATTEMPT_UNVERIFIED", stage="update_guard", error_type="attempt_unverified",
+                           detail=f"Không xác định được attempt {names} đã dừng hay chưa.", attempts=shown)
+
+
+def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, functions=(), abandoned=None,
+                        confirmed=None):
+    """Block the update unless nothing on the provider can still be running. Returns the audit records of the
+    attempts that passed by reconciliation or by explicit operator confirmation (nothing is written here).
+
+    ``abandoned`` maps job_id -> (attempt, input_sha256) for paused jobs the operator explicitly abandoned. Such a
     job stops blocking only when the provider's own record agrees: the *latest* attempt is exactly the abandoned
     one, it ended as a verified terminal PARTIAL receipt, and it was claimed for the same input. Anything else
-    (a newer attempt, another input, a missing or running receipt) keeps blocking, as before."""
+    (a newer attempt, another input, a missing or running receipt) keeps blocking, as before.
+
+    ``confirmed`` maps attempt key -> evidence_sha256 the operator confirmed as stopped. It lets an ``unverified``
+    attempt pass only while the provider's evidence is exactly what the operator saw; ``running`` and ``conflict``
+    attempts, queued work and running containers are never confirmable."""
     abandoned = abandoned or {}
+    confirmed = confirmed or {}
     from modal._utils.async_utils import synchronize_api
     from modal_proto import api_pb2
 
@@ -856,7 +966,7 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
     def snapshot():
         found = [app for app in synchronize_api(list_apps)(client).apps if app.app_id == app_id]
         if len(found) != 1 or found[0].state != api_pb2.APP_STATE_DEPLOYED:
-            raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard")
+            raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard", error_type="app_state_unknown")
         return found[0].n_running_tasks, [function.get_current_stats() for function in functions]
 
     try:
@@ -869,67 +979,62 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
         while True:
             tasks, stats = snapshot()
             if any(s.backlog or s.num_running_inputs for s in stats):
-                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard", error_type="queue_active",
                                       detail="Modal reports queued work or running inputs.")
             if not tasks:
                 break
             if time.monotonic() >= deadline:
-                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+                raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard", error_type="container_active",
                                       detail=f"Modal still reports {tasks} running container(s) with no queued work.")
             time.sleep(UPDATE_CONTAINER_POLL_SECONDS)
     except ConnectionError:
         raise
     except Exception:
-        raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
+        raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard", error_type="provider_unreadable") from None
     keys = {key.split(":", 1)[1] for key in entries}
-    latest = {}
+    latest, blocked, records = {}, [], []
     for key in sorted(keys):
-        receipt = entries.get(f"run:{key}")
+        if not re.fullmatch(_ATTEMPT_KEY, key):
+            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard", error_type="attempt_conflict",
+                                  detail="The attempt ledger holds a key that is not an attempt.")
         claim = entries.get(f"submit:{key}")
-        blocked = ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
-                                  detail=f"Attempt {key} has no verified terminal receipt."
-                                  if re.fullmatch(r"[0-9a-f]{16}/a[1-9][0-9]{0,3}", key) else None)
-        if not re.fullmatch(r"[0-9a-f]{16}/a[1-9][0-9]{0,3}", key):
-            raise blocked
-        if jobs is not None and (not isinstance(receipt, dict) or receipt.get("state") == "RUNNING"):
-            try:
-                stored = read_receipt(jobs, f"/{key}/receipt.json")
-                if stored:
-                    started = receipt or read_receipt(jobs, f"/{key}/started.json")
-                    if (not started or not all(started.get(field) and started[field] == stored.get(field)
-                                               for field in ("key", "input_sha256", "call_id", "function_id"))
-                            or stored.get("state") not in ("OUTPUT_READY", "FAILED")
-                            or (stored["state"] == "OUTPUT_READY" and not re.fullmatch(
-                                r"[0-9a-f]{64}", str(stored.get("artifact_sha256"))))):
-                        raise blocked
-                    receipt = stored
-            except ConnectionError:
-                raise
-            except Exception:
-                raise ConnectionError("UPDATE_ACTIVITY_UNKNOWN", stage="update_guard") from None
-        if (not isinstance(receipt, dict) or receipt.get("key") != key or
-                not claim or receipt.get("input_sha256") != claim):
-            raise blocked
-        if receipt.get("state") not in ("OUTPUT_READY", "FAILED"):
-            # A worker that died or exhausted the provider's retries leaves RUNNING behind. Only a call the
-            # provider reports as ended may be treated as finished; anything else still blocks the update.
-            if receipt.get("state") != "RUNNING" or not _call_ended(client, receipt.get("call_id")):
-                raise blocked
+        verdict, receipt, reason, evidence = _classify_attempt(client, jobs, key, entries.get(f"run:{key}"), claim)
+        job_id, _, attempt = key.rpartition("/a")
+        digest = _evidence_sha256(evidence)
+        item = {"key": key, "job_id": job_id, "attempt": int(attempt), "verdict": verdict, "reason": reason,
+                "evidence_sha256": digest}
+        if verdict == "unverified" and confirmed.get(key) == digest:
+            records.append(dict(item, source="operator_confirmed", evidence=evidence))
+            if int(attempt) > latest.get(job_id, (0, None, None))[0]:
+                latest[job_id] = (int(attempt), None, None)  # Superseded earlier attempts; outcome unknown.
             continue
-        job_id, separator, attempt = key.rpartition("/a")
-        if separator and attempt.isdigit() and int(attempt) > latest.get(job_id, (0, None, None))[0]:
-            latest[job_id] = (int(attempt), receipt.get("outcome"), claim)
+        if verdict not in ("verified", "reconciled"):
+            blocked.append(item)
+            continue
+        if verdict == "reconciled":
+            records.append(dict(item, source="reconciled", evidence=evidence))
+        if receipt is not None and int(attempt) > latest.get(job_id, (0, None, None))[0]:
+            latest[job_id] = (int(attempt), receipt.get("outcome"), claim or receipt.get("input_sha256"))
+    if blocked:
+        raise _blocked_attempts_error(blocked)
     for job_id, (attempt, outcome, claim) in latest.items():
         if outcome == "PARTIAL":
             if tuple(abandoned.get(job_id) or ()) == (attempt, claim):
                 continue
-            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard",
+            raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN", stage="update_guard", error_type="attempt_paused",
                                   detail=f"Attempt {job_id}/a{attempt} has a resumable checkpoint. "
-                                         "Tiếp tục phiên để hoàn tất, hoặc Bỏ phiên (kết quả đã lưu được giữ lại).")
+                                         "Tiếp tục phiên để hoàn tất, hoặc Bỏ phiên (kết quả đã lưu được giữ lại).",
+                                  attempts=[{"key": f"{job_id}/a{attempt}", "job_id": job_id, "attempt": attempt,
+                                             "verdict": "paused", "reason": "resumable_checkpoint"}])
+    return records
 
 
-def update_existing_worker(profile, credentials, *, expected_deployment, on_verified=None, abandoned=None):
-    """Upgrade code only, using the pre-existing scope and storage without bootstrapping GPU."""
+def update_existing_worker(profile, credentials, *, expected_deployment, on_verified=None, abandoned=None,
+                           confirmed=None, on_guard_records=None):
+    """Upgrade code only, using the pre-existing scope and storage without bootstrapping GPU.
+
+    ``on_guard_records`` receives the attempts the guard let through by reconciliation or operator confirmation,
+    before anything is written to Modal; if it raises (e.g. the audit log cannot be written), nothing is deployed."""
     from .modal_connection import connect
 
     _require_workspace_setup_approval(profile)
@@ -973,7 +1078,10 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
             pass  # Deployments predating background execution have no such function.
         else:
             functions.append(verified_background)
-        _assert_update_idle(client, ledger, identity[0], env, jobs=jobs, functions=functions, abandoned=abandoned)
+        records = _assert_update_idle(client, ledger, identity[0], env, jobs=jobs, functions=functions,
+                                      abandoned=abandoned, confirmed=confirmed)
+        if records and on_guard_records is not None:
+            on_guard_records(records)
         if lookup_deployment(client, app, env) != identity:
             raise ConnectionError("DEPLOYMENT_CHANGED")
         _require_workspace_setup_approval(profile)
@@ -1007,7 +1115,7 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
         finally:
             if transport is not None:
                 close_client(transport.client)
-        return {"inspection": inspection, "deployment_version": current[1],
+        return {"inspection": inspection, "deployment_version": current[1], "guard_records": len(records or ()),
                 "compatibility_sha256": expected_worker, "bundle_sha256": expected_bundle}
     finally:
         close_client(client)
@@ -1641,6 +1749,7 @@ class WorkspaceSetupManager:
                 "error_stage": None,
                 "error_type": None,
                 "error_detail": None,
+                "error_attempts": None,
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "finished_at": None,
             }
@@ -1662,6 +1771,7 @@ class WorkspaceSetupManager:
                     job["error_stage"] = exc.stage
                     job["error_type"] = exc.error_type
                     job["error_detail"] = exc.detail
+                    job["error_attempts"] = exc.attempts
                     job["finished_at"] = datetime.now(timezone.utc).isoformat()
             except Exception as exc:
                 exc_type = _safe_exc_name(exc)

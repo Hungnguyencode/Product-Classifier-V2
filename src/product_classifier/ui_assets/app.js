@@ -92,6 +92,7 @@
     SETUP_REQUIRED: "Workspace này chưa có hạ tầng AI. Nhấn Thiết lập AI để cài đặt tự động.",
     WORKER_VERSION_MISMATCH: "Worker AI trên Modal là phiên bản khác với ứng dụng này. Bấm Cập nhật AI khi không có phiên đang chạy hoặc tạm dừng. Lịch sử phiên vẫn xem được.",
     UPDATE_ACTIVITY_UNKNOWN: "Chưa xác minh được các lượt trên Modal. Đối soát trước khi cập nhật.",
+    ATTEMPT_UNVERIFIED: "Đã đối soát với Modal nhưng chưa xác định được một số lần chạy cũ đã dừng hay chưa. Chưa có gì được triển khai. Nếu chắc chắn không còn phiên nào đang chạy, Owner/Manager có thể bấm Xác nhận đã dừng.",
     UPDATE_NOT_REQUIRED: "Kiểm tra kết nối lại để xác nhận phiên bản hiện tại.",
   };
 
@@ -946,6 +947,19 @@
   function openScopeDialog(action = "setup_ai") {
     const insp = selectedInspection();
     if (!insp?.workspace_matches) return;
+    if (action === "update_ai_confirm") {
+      const blocked = (state.modalOnboarding.setupJob?.error_attempts || []).filter((item) => item.verdict === "unverified");
+      if (!blocked.length) return;
+      $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Xác nhận các lần chạy cũ đã dừng</h2>
+        <p>Modal không còn đủ dữ liệu để xác minh ${blocked.length} lần chạy dưới đây đã kết thúc. Hiện Modal báo không có hàng đợi, không có input đang chạy và không có container nào.</p>
+        <ul class="onboarding-notes-list">${blocked.map((item) => `<li>${escapeHtml(describeBlockedAttempt(item))}</li>`).join("")}</ul>
+        <p><strong>Cảnh báo:</strong> nếu một lần chạy trong số này thực ra vẫn đang chạy hoặc còn checkpoint dở dang, cập nhật worker có thể làm phiên đó không Tiếp tục được. Xác nhận được ghi vào nhật ký kiểm toán trên máy; không xóa dữ liệu, lịch sử hay biên nhận nào.</p>
+        <label><input id="setupAckCheckbox" type="checkbox"> Tôi xác nhận các lần chạy trên đã dừng và chịu trách nhiệm cho lần cập nhật này.</label>`;
+      state.modalOnboarding.confirmation = { action: "update_ai", insp, draft: null, hosts: [],
+        confirmAttempts: blocked.map((item) => ({ key: item.key, evidence_sha256: item.evidence_sha256 })) };
+      $("modalScopeDialog").showModal();
+      return;
+    }
     if (action === "update_ai") {
       $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Cập nhật AI</h2>
         <p>${escapeHtml(insp.actual_workspace)} · ${escapeHtml(insp.deployment.app)} / ${escapeHtml(insp.environment.target)}</p>
@@ -982,6 +996,7 @@
     if (!confirmation || setupActive) return;
     const { action, insp, draft, hosts } = confirmation;
     if (selectedInspection()?.profile_id !== insp.profile_id ||
+        (confirmation.confirmAttempts && !$("setupAckCheckbox")?.checked) ||
         (action !== "update_ai" && (!$("setupAckCheckbox")?.checked || state.importDraft.validated !== draft))) return;
     $("modalScopeDialog").close();
     state.modalOnboarding.setupSubmitting = true;
@@ -995,7 +1010,8 @@
           profile_id: insp.profile_id, action, confirm_workspace: insp.actual_workspace,
           app: insp.deployment.app, environment: insp.environment.target,
           upload_job_id: confirmation.useDraft === false ? null : (draft?.job_id || null), hosts,
-          acknowledge_cost_and_permissions: true
+          acknowledge_cost_and_permissions: true,
+          ...(confirmation.confirmAttempts ? { confirm_attempts: confirmation.confirmAttempts } : {})
         })
       });
       const data = await resp.json();
@@ -2886,10 +2902,25 @@ Gõ đúng mã phiên để xác nhận:`, "");
     const diag = job.error_stage || job.error_type
       ? ` (bước: ${job.error_stage || "—"}, loại: ${job.error_type || "—"})`
       : "";
-    const detailLine = job.error_detail
+    const attempts = Array.isArray(job.error_attempts) ? job.error_attempts : [];
+    const detailLine = attempts.length
+      ? `<ul style="margin:4px 0 0;font-size:0.82rem;opacity:0.92;">${attempts.slice(0, 8).map((item) => `<li>${escapeHtml(describeBlockedAttempt(item))}</li>`).join("")}${attempts.length > 8 ? `<li>… và ${attempts.length - 8} lần chạy khác</li>` : ""}</ul>`
+      : job.error_detail
       ? `<div style="margin-top:4px;font-size:0.82rem;opacity:0.92;">Chi tiết từ Modal: ${escapeHtml(job.error_detail)}</div>`
       : "";
-    return `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(job.error || "DEPLOY_FAILED"))}${escapeHtml(diag)}${detailLine}</div></div></div>`;
+    const confirmBtn = update && job.error === "ATTEMPT_UNVERIFIED" && attempts.some((item) => item.verdict === "unverified")
+      ? `<div style="margin-top:6px;"><button type="button" class="btn btn-secondary btn-sm" data-setup-action="update_ai_confirm">Xác nhận đã dừng…</button></div>` : "";
+    return `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(job.error || "DEPLOY_FAILED"))}${escapeHtml(diag)}${detailLine}${confirmBtn}</div></div></div>`;
+  }
+
+  function describeBlockedAttempt(item) {
+    const what = { running: "đang chạy trên Modal", conflict: "biên nhận không nhất quán",
+      unverified: "không xác định được đã dừng", paused: "còn checkpoint có thể Tiếp tục" }[item.verdict] || "chưa xác minh";
+    const local = item.local_session;
+    const where = local
+      ? `phiên cục bộ ${local.folder || "?"}, tạo ${formatTimestampVi(local.created_at) || "?"}, ${local.row_count ?? "?"} dòng, trạng thái cục bộ ${local.state || "?"}`
+      : "không có phiên cục bộ tương ứng trên máy này";
+    return `Phiên ${item.job_id} lần chạy a${item.attempt} (${where}): ${what}${item.reason ? ` [${item.reason}]` : ""}`;
   }
 
   function renderSettings() {

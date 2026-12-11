@@ -1423,7 +1423,8 @@ def test_update_worker_only_preserves_scope_storage_and_checks_remote_attempts(t
         if remote_state is not None:
             entries["run:" + claim_key] = dict(key=claim_key, input_sha256=claim, state=remote_state)
         running = 1 if remote_state == "OUTPUT_READY" else 0
-        with pytest.raises(mc.ConnectionError, match="JOB_ACTIVE_OR_UNKNOWN"):
+        # No worker record, or RUNNING with no call to ask about: undetermined (confirmable); a container: active.
+        with pytest.raises(mc.ConnectionError, match="ATTEMPT_UNVERIFIED" if running == 0 else "JOB_ACTIVE_OR_UNKNOWN"):
             mo.update_existing_worker(profile, credentials, expected_deployment=("ap-one", 4))
     with pytest.raises(mc.ConnectionError, match="DEPLOYMENT_CHANGED"):
         mo.update_existing_worker(profile, credentials, expected_deployment=("ap-one", 3))

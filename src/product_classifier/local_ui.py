@@ -1677,8 +1677,17 @@ def create_server(
                             "profile_id", "action", "confirm_workspace", "acknowledge_cost_and_permissions",
                             "app", "environment", "upload_job_id", "hosts",
                         }
+                        confirm_attempts = body.get("confirm_attempts")
                         if (
-                            body.keys() != required
+                            body.keys() - {"confirm_attempts"} != required
+                            or (confirm_attempts is not None and (
+                                body["action"] != "update_ai" or type(confirm_attempts) is not list
+                                or not 0 < len(confirm_attempts) <= 500
+                                or any(type(item) is not dict or item.keys() != {"key", "evidence_sha256"}
+                                       or type(item["key"]) is not str or type(item["evidence_sha256"]) is not str
+                                       or not re.fullmatch(r"[0-9a-f]{16}/a[1-9][0-9]{0,3}", item["key"])
+                                       or not re.fullmatch(r"[0-9a-f]{64}", item["evidence_sha256"])
+                                       for item in confirm_attempts)))
                             or any(type(body[k]) is not str for k in ("profile_id", "action", "confirm_workspace", "app", "environment"))
                             or type(body["acknowledge_cost_and_permissions"]) is not bool
                             or body["action"] not in ("setup_ai", "enable_scope", "update_ai")
@@ -1709,6 +1718,8 @@ def create_server(
                                 acknowledge_cost_and_permissions=body["acknowledge_cost_and_permissions"],
                                 hosts=selected, upload_sha256=input_hash,
                                 expected_app=body["app"], expected_environment=body["environment"],
+                                confirm_attempts={item["key"]: item["evidence_sha256"]
+                                                  for item in confirm_attempts or ()},
                             ),
                         )
                         return

@@ -28,6 +28,9 @@ from tests.ui.test_modal_onboarding import _approved_scope
     ("paused_not_abandoned", "RESUMABLE_JOB_SCOPE_LOCKED"), ("paused_abandoned", None),
     ("paused_abandoned_but_resumed_remotely", "JOB_ACTIVE_OR_UNKNOWN"),
     ("unknown_call", "JOB_ACTIVE_OR_UNKNOWN"), ("conflicting_receipt", "JOB_ACTIVE_OR_UNKNOWN"),
+    # RC.28: Modal Dict entries expire after 7 days without access, and old call records disappear.
+    ("claim_expired_receipts_agree", None), ("call_not_found", "ATTEMPT_UNVERIFIED"),
+    ("call_not_found_confirmed", None), ("call_not_found_evidence_changed", "ATTEMPT_UNVERIFIED"),
     ("stuck_container", "JOB_ACTIVE_OR_UNKNOWN"), ("deploy_error", "DEPLOY_FAILED"), ("wrong_bundle", "WORKER_BUNDLE_MISMATCH"),
 ])
 def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path, monkeypatch, scenario, failure):
@@ -51,7 +54,9 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
     entries = {f"submit:{key}": started["input_sha256"], f"run:{key}": started}
     remote_files = {f"/{key}/started.json": started}
     paused = scenario.startswith("paused_")
-    if scenario in ("volume_receipt", "partial", "conflicting_receipt"):
+    if scenario == "claim_expired_receipts_agree":
+        del entries[f"submit:{key}"]
+    if scenario in ("volume_receipt", "partial", "conflicting_receipt", "claim_expired_receipts_agree"):
         remote_files[f"/{key}/receipt.json"] = dict(
             started, state="OUTPUT_READY", artifact_sha256="c" * 64,
             outcome="PARTIAL" if scenario == "partial" else "COMPLETED",
@@ -138,7 +143,9 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
     monkeypatch.setattr(mo, "_role_and_identity", lambda *args: None)
     monkeypatch.setattr(mo, "inspect_workspace", inspect)
     monkeypatch.setattr(mo, "_deploy_packaged_app", deploy)
-    monkeypatch.setattr(mo, "_call_ended", lambda client, call: call == "fc-old" and scenario != "unknown_call")
+    monkeypatch.setattr(mo, "_call_status", lambda client, call: (
+        "running" if scenario == "unknown_call" else "not_found" if scenario.startswith("call_not_found")
+        else "ended" if call == "fc-old" else "unknown"))
     engine = build_managed_modal_engine(tmp_path / "work", config_dir)
     engine._connection = (profile, connect(profile, engine.profiles.credentials(profile)),
                           engine._credential_digest(engine.profiles.credentials(profile)))
@@ -189,15 +196,50 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
                 assert "Bỏ phiên" in setup["error_detail"] and not deploys and not submissions
                 return
             assert status == 200, setup
-            end = time.monotonic() + 5
-            while setup["state"] not in ("COMPLETED", "FAILED") and time.monotonic() < end:
-                _, setup = _get_json(url + "/api/modal/onboarding/setup/status/" + setup["setup_id"])
-                time.sleep(0.02)
+
+            def wait(setup):
+                end = time.monotonic() + 5
+                while setup["state"] not in ("COMPLETED", "FAILED") and time.monotonic() < end:
+                    _, setup = _get_json(url + "/api/modal/onboarding/setup/status/" + setup["setup_id"])
+                    time.sleep(0.02)
+                return setup
+
+            setup = wait(setup)
+            audit = config_dir / "audit" / "update_guard.jsonl"
+            if scenario.startswith("call_not_found"):
+                # Undetermined: blocked before any deploy, named, typed and confirmable with the evidence shown.
+                assert setup["state"] == "FAILED" and setup["error"] == "ATTEMPT_UNVERIFIED", setup
+                assert setup["error_stage"] == "update_guard" and setup["error_type"] == "attempt_unverified"
+                [item] = setup["error_attempts"]
+                assert (item["key"], item["verdict"], item["reason"]) == (key, "unverified", "call_not_found")
+                assert item["local_session"] is None and key.split("/")[0] in setup["error_detail"]
+                assert not deploys and not audit.exists()
+                if scenario != "call_not_found":
+                    if scenario == "call_not_found_evidence_changed":  # The ledger moved after the operator looked.
+                        entries[f"run:{key}"] = dict(started, function_id="fu-newer")
+                    _, connection = _get_json(url + "/api/modal/connection")
+                    status, setup = _post_json(url + "/api/modal/onboarding/setup/start", {
+                        "profile_id": profile.id, "action": "update_ai", "confirm_workspace": profile.workspace,
+                        "app": cfg.modal_app, "environment": cfg.modal_environment, "upload_job_id": None,
+                        "hosts": [], "acknowledge_cost_and_permissions": True,
+                        "confirm_attempts": [{"key": key, "evidence_sha256": item["evidence_sha256"]}],
+                    }, headers={"Origin": url})
+                    assert status == 200, setup
+                    setup = wait(setup)
             _, connection = _get_json(url + "/api/modal/connection")
             assert "PRIVATE-SECRET" not in json.dumps([setup, connection])
             if scenario == "paused_abandoned":
                 assert backend.status()["state"] == "PARTIAL" and backend.abandonment() is not None
                 assert (backend.root / "job.json").is_file()  # History kept; nothing was deleted.
+            if scenario in ("claim_expired_receipts_agree", "call_not_found_confirmed"):
+                [record] = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
+                assert record["key"] == key and record["deployment_version"] == 7
+                assert record["source"] == ("reconciled" if scenario == "claim_expired_receipts_agree"
+                                            else "operator_confirmed")
+                assert "PRIVATE-SECRET" not in audit.read_text(encoding="utf-8")
+                assert entries[f"run:{key}"] == started  # Nothing on Modal was rewritten or deleted.
+            elif scenario != "call_not_found_evidence_changed":
+                assert not audit.exists()
             if failure:
                 assert setup["state"] == "FAILED" and setup["error"] == failure
                 assert connection["state"] == ("INVALID" if scenario == "wrong_bundle" else "CONNECTED")

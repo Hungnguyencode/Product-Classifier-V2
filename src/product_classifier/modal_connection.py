@@ -74,11 +74,13 @@ class ConnectionError(RuntimeError):
         stage: str | None = None,
         error_type: str | None = None,
         detail: str | None = None,
+        attempts: list | None = None,
     ):
         self.code = code
         self.stage = stage
         self.error_type = error_type
         self.detail = detail
+        self.attempts = attempts  # Update guard: the remote attempts that block, each named for the UI.
         super().__init__(code)
 
 
