@@ -13,6 +13,16 @@ admin.json
 *.xlsx
 *.jsonl
 *.sqlite*
+# Cấu hình Modal/Desktop cục bộ: hồ sơ, thông tin xác thực, bản ghi kiểm toán
+modal-profiles.json
+last-profile.json
+modal-credentials/
+modal-scope-audit/
+.modal.toml
+# Dữ liệu bảng khác
+*.xls
+*.xlsm
+*.parquet
 
 # --- Model / checkpoint ---
 *.safetensors
@@ -37,6 +47,12 @@ __pycache__/
 .venv/
 venv/
 *.log
+*.tmp
+*.temp
+.mypy_cache/
+.ruff_cache/
+.cache/
+node_modules/
 .vscode/
 .idea/
 Thumbs.db
