@@ -2,12 +2,40 @@
 
 RC.28 giữ nguyên policy C, 4 model và kết quả phân loại của RC.27. Bản này chỉ tăng tốc và làm cứng thêm.
 
-**Bản phát hành cuối** (11/12/2026), build từ commit `670d6c4`:
+**Production đã lên v22** (11/12/2026 12:35 +07; PO tự bấm Cập nhật AI):
 - Worker `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b`, job bundle `0b9e1d33…` (giống RC.27).
-- Bàn giao, số đo trên 21 dòng 600–620 và kế hoạch deploy: `docs/RC28_HANDOVER_VI.md`.
+- Phiên kiểm tra `c893134ac8eb48b9` (21 dòng 600–620): 21 FIX, 0 FAILED, 0 dòng lệch so với `3ea24d65c50c4119`.
+- **Rollback về v21 (RC.27):** chạy khi không có job đang chạy:
+
+  ```
+  modal app rollback pc-c05-r03-v1 v21 --env main
+  ```
+
+  Hoặc cài bộ cài RC.27 (`219f256`), rồi bấm Cập nhật AI.
+
+**Bộ cài hiện hành** (chỉ đổi Desktop, không cần deploy lại), build từ commit `20928da`:
+- `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe`: sha256 `cfc6ee51969729ffe3cba68ad5fd2d4dae4567fe7983956bcc8069cdaea093d5`
+- `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip`: sha256 `4af0c5ea66ae0a6a147ea6203febb584ba67a8dcfe8fdda9e5f1a4df9746df79`
+- Bản `670d6c4` trước đó được giữ lại trong `…-stale-670d6c4`.
+- Bàn giao và số đo: `docs/RC28_HANDOVER_VI.md` (mục 0 là phần sau deploy v22).
+
+## Thay đổi so với bản `670d6c4` (chỉ Desktop)
+
+- **Không còn lỗi đỏ UNKNOWN thoáng qua lúc kết thúc:** khi thấy call đã xong, Desktop đọc lại biên nhận. Đây là race giữa poll của Desktop và lúc worker ghi biên nhận; không có exception nào, và không liên quan đến v22.
+- **Lỗi poll tạm thời:** hiện màu vàng "Đang kết nối lại…", giữ nguyên trạng thái và tiến độ đã xác minh. Chỉ chuyển đỏ từ lần thất bại liên tiếp thứ 6 (khoảng 30 s) hoặc khi hết lượt retry.
+- **"Gửi → Hoàn tất" hiển thị được:** trước đây payload gửi xuống UI bỏ sót trường này. Mốc submit giờ được ghi vào `job.json` ngay từ bước SUBMITTING.
+- **Cập nhật AI:** tự đối soát, không hỏi, một attempt chưa xác minh khi cùng lúc thỏa ba điều kiện:
+  - quá thời gian sống tối đa của call (đọc timeout từ deployment) cộng 1 h;
+  - đã kết thúc trên máy này hoặc Modal không còn biết call;
+  - app không có gì đang chạy.
+
+  Mỗi lần tự đối soát đều ghi audit. Các trường hợp khác vẫn hỏi hoặc chặn như trước.
+- **Kiểm thử:** full suite 3 lần liên tiếp, mỗi lần 984 passed, 2 skipped.
+
+**Bản `670d6c4`** (đã thay):
 - Các mục 1–7 bên dưới mô tả bản thử nghiệm trước đó (worker `8c29b5c0…`, build `1afcad6`), đo trên bộ R21 (input `c12813ec…`), khác bộ 21 dòng 600–620. Bản thử nghiệm đó đã được thay bằng bản cuối, và các file build của nó được giữ lại trong `runtime/r04-dist/0.4.0-rc.28-stale-1afcad6`.
 
-## 0. Thay đổi so với bản thử nghiệm (`1afcad6`)
+## Thay đổi của bản `670d6c4` so với bản thử nghiệm (`1afcad6`)
 
 - **Cập nhật AI (update_guard):**
   - Đối chiếu được các attempt có claim đã hết hạn.

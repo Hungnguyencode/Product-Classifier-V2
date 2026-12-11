@@ -1,8 +1,145 @@
 # RC.28 — Bàn giao (11/12/2026)
 
 - **Nhánh:** `claude/rc28-perf-research` (chỉ local, chưa push, chưa tag).
-- **Bộ cài:** build từ commit `670d6c4` (cây sạch).
-- **Production:** chưa đụng tới. `pc-c05-r03-v1/main` vẫn là **v21** (RC.27), kiểm lại sau khi dọn staging.
+- **Bộ cài hiện hành:** build từ commit `20928da` (cây sạch), xem mục 0.4. Bản `670d6c4` đã được thay và đổi tên thành `…-stale-670d6c4`.
+- **Production:** **v22** (worker RC.28 `712edee4…`). PO tự bấm Cập nhật AI lúc 12:35 (+07) ngày 11/12/2026.
+  - Rollback về v21 (RC.27): xem mục 0.5.
+
+## 0. Sau khi production lên v22 (11/12/2026, chỉ sửa Desktop)
+
+### 0.1 Xác minh (chỉ đọc)
+
+| Kiểm tra | Kết quả | Nguồn |
+|---|---|---|
+| Phiên bản deploy | v22 (12:35 +07), trước đó v21 (10/12 23:12) | `modal app history pc-c05-r03-v1 --env main` |
+| Fingerprint worker v22 | `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b` | (a) Cập nhật AI hoàn tất: bước này kiểm scope probe mới với worker và bundle `0b9e1d33…`. (b) Desktop đã ghim `worker_sha256` này trong `last-profile.json`. (c) Log của call `fc-01M9HSNSCZPR40VK6FCWKDV40J` có `PC_SETUP_STEPS`; chỉ worker `712edee4` mới in dòng này. |
+| Container / call treo | Không có | `modal container list --env main` rỗng. Chạy thử guard (chỉ đọc): app không có container, backlog hay input đang chạy. Ledger có 142 attempt: 141 OUTPUT_READY, 1 RUNNING (`cd56d29f…/a1`, Modal không còn biết call này, lần ghi cuối cách đây 188.29 h). |
+| 21 dòng `c893134ac8eb48b9` so với `3ea24d65c50c4119` (status, classification, confidence, needs_review) | **0 dòng lệch / 21.** Cùng input `c5c3b933…`; 21 FIX; needs_review 10. | `result-a1.zip` của hai phiên |
+| Thời gian phiên v22 | Submit → Hoàn tất 76.7 s: gửi 7.9, chờ GPU + khởi động 9.5, setup 23.5, xử lý 22.8, đồng bộ 6.9. Worker 52.3 (elapsed 46.30). [prod n=1] | `desktop.log` (dòng COMPLETED) và `job.json` |
+| Telemetry worker v22 | Dòng khách đầu tiên lúc 20.437 s; hash xong lúc 25.546; Qwen dùng được lúc 29.386; 8 lần build launcher, tổng 2.37 s; `effective_cpus` 18; `torch_threads` 2 [prod n=1] | `PC_SETUP_STEPS` |
+
+### 0.2 Lỗi đỏ "Tạm mất kết nối … (UNKNOWN)" khi đã 21/21
+
+- **Lệnh và lỗi:** `desktop.log` ghi `RUNNING -> UNKNOWN {"reason": "CALL_DONE_NO_RECEIPT"}` lúc 12:38:08.633, rồi `UNKNOWN -> COMPLETED` lúc 12:38:12.501.
+  - **Không có exception nào.** `ModalTransport.poll_attempt` đọc `ledger.get("run:<key>")` (thấy RUNNING) và `volume.read_file("/<key>/receipt.json")` (chưa có).
+  - Ngay sau đó worker ghi biên nhận (Volume, rồi ledger) và return.
+  - Đến lượt `FunctionCall.get(timeout=0)` thì call đã kết thúc. Kết quả là "call xong mà không có biên nhận".
+- **Liên quan v22 hay thứ tự dò probe?** Không.
+  - Đây là race về thứ tự quan sát trong poll phía Desktop, đã có từ trước RC.28 (ở giai đoạn nghiên cứu đã thấy UNKNOWN thoáng qua cùng nguyên nhân).
+  - Thứ tự dò probe chỉ chạy lúc Connect hoặc Submit, không chạy lúc poll.
+- **Sửa tận gốc (commit `785b4b4`, `modal_backend.py`):** khi thấy call đã kết thúc, poll đọc lại biên nhận ledger/Volume thêm một lần, với đúng các kiểm tra danh tính như trước (key, input, call id, function id).
+  - Nếu vẫn không có biên nhận thì vẫn là UNKNOWN như trước.
+  - Biên nhận của call khác thì vẫn là `RECEIPT_MISMATCH`.
+- **Hiển thị:**
+  - Một lần poll lỗi được hiển thị như sau:
+    - giữ trạng thái và tiến độ đã xác minh gần nhất;
+    - hiện thông báo vàng "Đang kết nối lại…" và số lần thử;
+    - không hiện lỗi đỏ, không hiện "Chưa xác định".
+  - Backoff giữ nguyên: 1, 2, 4, 8, 15, 30… s.
+  - **Ngưỡng chuyển đỏ (đề xuất và đã áp dụng):** từ lần thất bại liên tiếp thứ 6, tức sau 1+2+4+8+15 = 30 s không có câu trả lời xác minh, hoặc khi đã hết lượt retry. Chỉ cần một câu trả lời xác minh là bộ đếm về 0.
+- **Test:** `tests/ui/test_rc28_reconnect_timing.py`.
+  - Race: call kết thúc trong lúc poll, biên nhận FAILED, không có biên nhận, biên nhận lệch theo 3 trường.
+  - Hiển thị: 1 lần lỗi là vàng; 5 lần vàng rồi đỏ từ lần thứ 6; hết retry là đỏ.
+  - **Kiểm đột biến:** tắt phần đọc lại biên nhận thì 5 test fail.
+
+### 0.3 "Gửi → Hoàn tất" hiện "Chưa có dữ liệu"
+
+- **Nguyên nhân:** không phải mất mốc submit. `job.json` của phiên có đủ `submit_requested_at` và `results_ready_at`, và `desktop.log` cũng đã ghi timing lúc COMPLETED.
+  - Lỗi nằm ở `EngineManagedJob.to_dict` (`local_ui.py`): hàm này chọn từng trường để gửi xuống UI và bỏ sót `timing`, nên UI luôn nhận `null`.
+  - Test của commit `c9bbf53` chỉ kiểm `job_timing` và snapshot, không kiểm payload HTTP, nên không bắt được lỗi này.
+- **Sửa (commit `785b4b4`):**
+  - Payload UI có `timing`, và trường này được giữ qua lúc reconnect.
+  - Mốc submit được ghi vào `job.json` ngay ở bản ghi đầu tiên của attempt (SUBMITTING, trước spawn), nên không mất khi mất phản hồi spawn, khi reconnect, khi app nhận lại call hay khi mở lại app.
+  - Mốc này **không** gửi cho worker (`attempt.json` giữ đúng hình dạng cũ).
+- **Test:** timing đi tới UI và còn sau khi mở lại app. Mốc submit có trong `job.json` khi spawn mất phản hồi, và không nằm trong payload gửi worker.
+
+### 0.4 update_guard tự đối soát attempt quá hạn (commit `20928da`)
+
+Một attempt `unverified` được cho qua **không cần hỏi** chỉ khi **cùng lúc** thỏa cả ba điều kiện:
+
+1. **Tuổi vượt thời gian sống tối đa của một call:** lần ghi Volume mới nhất của attempt (thư mục attempt và `input.json` của job) cũ hơn:
+
+   > (số retry + 1) × (`timeout_secs` + `startup_timeout_secs`) + số retry × 30 s, cộng biên an toàn 1 h
+
+   - `timeout_secs` và `startup_timeout_secs` được **đọc từ function đã deploy** (`FunctionGet`), và function id phải khớp với function đã hydrate.
+   - Trên v22 đọc được: `timeout_secs` 29100, `startup_timeout_secs` 0. Thời gian sống 116490 s = 32.36 h, cộng biên là 33.36 h.
+   - Số retry (3) là giá trị duy nhất lấy từ source, vì API Modal không trả retry policy (đã kiểm `FunctionData`). `modal_app_entry` nằm trong fingerprint, và có test giữ hai giá trị này bằng nhau.
+2. **Đã kết thúc:** trạng thái cục bộ trên máy này đã kết thúc (COMPLETED, PARTIAL, FAILED, CANCELLED, hoặc đã có attempt mới hơn), hoặc Modal báo `call_not_found`.
+3. **App rảnh:** Modal báo app không có container, hàng đợi hay input đang chạy. Bước này luôn kiểm trước, như cũ.
+
+Khi tự đối soát:
+
+- Ghi audit `update_guard.jsonl` như hiện tại: `source: reconciled`, `reason: stale_call_not_found` hoặc `stale_local_ended`, kèm `stale_check` gồm tuổi, ngưỡng, trạng thái cục bộ và trạng thái app rảnh.
+
+Các trường hợp không đổi:
+
+- Còn trong thời gian timeout, hoặc thiếu bằng chứng (không liệt kê được Volume, không đọc được timeout) → vẫn hiện hộp thoại xác nhận.
+- `running` và `conflict` → vẫn chặn.
+- Bằng chứng mà người vận hành xác nhận **không chứa** giá trị thay đổi theo thời gian, nên xác nhận không bị mất hiệu lực sau vài giây. Lỗi này tôi phát hiện trong lúc test và đã sửa trước khi commit.
+
+**Kiểm chứng:**
+
+- **Chạy thử (chỉ đọc) trên v22:** guard pass. `cd56…/a1` → `reconciled` / `stale_call_not_found`. `8a4f…/a91` → `claim_expired_worker_receipts_agree` (như trước).
+  - Phiên `19d9827b…/a1` (đã Bỏ phiên trên máy này) chỉ qua được khi truyền thông tin bỏ phiên, giống như Desktop làm.
+- **Test:** `tests/ui/test_rc28_stale_attempts.py` (30 test) và kịch bản `stale_call_not_found` trong `tests/ui/test_modal_update_flow.py` (Cập nhật AI đi hết luồng, có audit).
+
+### 0.5 Bộ cài mới, kiểm thử và rollback
+
+**Full suite chạy 3 lần liên tiếp tại `20928da`:**
+
+- 984 passed, 2 skipped (320.68 s)
+- 984 passed, 2 skipped (320.97 s)
+- 984 passed, 2 skipped (311.74 s)
+
+**Fingerprint:** worker vẫn là `712edee4…`, bundle vẫn là `0b9e1d33…`. Không cần deploy lại.
+
+**Artifact trong `dist\RC28\`** (giống hệt `runtime/r04-dist/0.4.0-rc.28`):
+
+| File | Byte | SHA256 |
+|---|---|---|
+| `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe` | 21,908,058 | `cfc6ee51969729ffe3cba68ad5fd2d4dae4567fe7983956bcc8069cdaea093d5` |
+| `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip` | 26,024,367 | `4af0c5ea66ae0a6a147ea6203febb584ba67a8dcfe8fdda9e5f1a4df9746df79` |
+| `SHA256.json` (`source_commit` `20928da…`, `source_dirty` false, worker `712edee4…`) | — | `7592f66055730a3217ae2740e289b9ccaeddea0a84795b38de517c10e8c7e8af` |
+| `ProductClassifierV2.exe` | 12,191,941 | `482e333b47ba259f20cfbf85f2a1795bbaf800d0bd6deaa986622be80a6501ce` |
+| `PAYLOAD-SHA256.txt` (1,175 file) | — | `b5d7d023dc2b86def8181fef9c66634d9b58361e32c8f975d5b9335afa85e426` |
+
+**Bản cũ được đổi tên, không xóa:**
+
+- `runtime/r04-dist/0.4.0-rc.28-stale-670d6c4`
+- `dist/RC28-stale-670d6c4`
+
+Hash 21 file (RC.27 cùng bản `670d6c4`) lấy trước và sau build khớp nhau hoàn toàn.
+
+**Smoke (không deploy):**
+
+1. **Bản build:** self-check đạt; `-DesktopSmoke` đạt (edgechromium 159.0.4402.55, Demo COMPLETED, upload 2 dòng, 5 kiểu export, tải về HTTP 200).
+2. **Portable giải nén ra thư mục tạm:** exe `482e333b…`, self-check exit 0, smoke exit 0, kết quả như trên.
+3. **App đã cài:** `Setup.exe /S` cài đè bản `911d1f49…`.
+   - Sau khi cài: exe `482e333b…`, DisplayVersion `0.4.0-rc.28`, self-check exit 0.
+   - Smoke (thư mục dữ liệu tạm riêng) exit 0, kết quả như trên.
+   - Không connect production.
+
+**Chưa kiểm:**
+
+- Chưa mở GUI với dữ liệu thật để nhìn dòng "Gửi → Hoàn tất" và thông báo vàng. Phần này chỉ được kiểm bằng test.
+- Chưa thấy lại race UNKNOWN trên Modal thật.
+
+**Rollback production về v21 (RC.27).** Chỉ chạy khi không có job đang chạy, bằng tài khoản có quyền deploy, Modal CLI 1.6.4:
+
+```
+modal app rollback pc-c05-r03-v1 v21 --env main
+modal app history pc-c05-r03-v1 --env main   # phiên bản mới nhất (v23) là bản sao của v21
+```
+
+- Desktop RC.28 vẫn làm việc với worker v21 (legacy, cùng bundle `0b9e1d33…`).
+- Job tạo trên v22 vẫn tiếp tục được trên v21.
+- **Cách thay thế:** cài bộ cài RC.27 (`219f256`, Setup `4020e3ed…`), rồi bấm Cập nhật AI.
+
+**Commit local (chưa push, chưa tag):**
+
+- `785b4b4`: fix(desktop) race UNKNOWN, hiển thị "Đang kết nối lại…", timing
+- `20928da`: feat(update-guard) tự đối soát attempt quá hạn
+- Commit tài liệu này
 
 ## Quy ước nguồn số liệu
 
@@ -318,7 +455,7 @@ Telemetry thật [đo n=5]:
 | Desktop RC.28 ↔ worker RC.27 (v21) | 3 probe, bundle `0b9e1d33` | s5-S-1, 0 dòng lệch |
 | Desktop RC.28 ↔ worker RC.26 | test tự động | — |
 
-### 4.2 Phiên bản và build
+### 4.2 Phiên bản và build (bản `670d6c4`, đã được thay bằng bản `20928da` ở mục 0.5)
 
 - **Phiên bản:** `0.4.0-rc.28` (Windows `0.4.0.28`).
 - **Bản build thử trước đó** (từ `1afcad6`, chưa nghiệm thu) đã được đổi tên, không xóa:
@@ -326,7 +463,7 @@ Telemetry thật [đo n=5]:
   - Đặt tên theo cùng quy ước với các bản `0.4.0-rc.27-stale-*`.
 - Changelog: `RELEASE_NOTES_RC28.md`.
 
-**Artifact trong `dist\RC28\`** (bản sao giống hệt `runtime/r04-dist/0.4.0-rc.28`):
+**Artifact bản `670d6c4`** (nay ở `dist\RC28-stale-670d6c4\` và `runtime/r04-dist/0.4.0-rc.28-stale-670d6c4`):
 
 | File | Byte | SHA256 |
 |---|---|---|
@@ -393,7 +530,7 @@ Telemetry thật [đo n=5]:
 
 ---
 
-## 5. Kế hoạch deploy production (chờ PO đồng ý trong chat)
+## 5. Kế hoạch deploy production (đã thực hiện: PO bấm Cập nhật AI, production lên v22 lúc 12:35 ngày 11/12/2026; kết quả ở mục 0.1)
 
 ### Điều kiện trước (go)
 
@@ -446,7 +583,7 @@ modal app history pc-c05-r03-v1 --env main   # phiên bản mới (v23) phải l
 2. **Kiểm thử chưa đầy đủ:**
    - Chưa cài trên máy sạch. App chỉ được cài đè trên máy dev.
    - Chưa thử approval hết hạn trong lúc job đang chạy trên Modal thật.
-3. **Attempt `cd56…/a1` trên production** sẽ chặn Cập nhật AI cho tới khi PO xác nhận.
+3. **Attempt `cd56…/a1` trên production:** PO đã xác nhận khi lên v22. Từ bản `20928da`, attempt này được tự đối soát (quá hạn, Modal không còn biết call).
 4. **Billing:** số giờ 05 UTC có thể tăng thêm chút ít. Tổng bước 4 hiện là 0.321227 USD.
 5. **Ký số:** bộ cài chưa ký. Windows SmartScreen có thể cảnh báo.
 6. **Mã dò legacy:** sửa thứ tự probe làm thay đổi đường dò worker legacy. Danh sách chấp nhận không đổi [test], nhưng chưa đo lại connect trên Modal thật sau khi sửa.
