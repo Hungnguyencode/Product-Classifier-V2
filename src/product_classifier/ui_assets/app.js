@@ -1972,8 +1972,11 @@
       statusText.textContent = job.stop_reason === "COMPUTE_LIMIT"
         ? "Đã lưu tiến độ khi chạm giới hạn xử lý."
         : `Phiên tạm dừng ở ${job.processed}/${job.row_count} sản phẩm. Bạn có thể tải bản xuất một phần hoặc nhấn Tiếp tục phiên.`;
+    } else if (job.reconnecting) {
+      // A transient status-poll failure (amber): the last verified state and progress stay shown while retrying.
+      statusText.textContent = `Đang kết nối lại… (thử lại lần ${job.poll_failures || 1}; tiến độ ${job.processed ?? "?"}/${job.row_count ?? "?"} đã xác minh vẫn giữ nguyên)`;
     } else if (job.recovering) {
-      statusText.textContent = "Đang tự khôi phục kết nối";
+      statusText.textContent = "Đang kết nối lại…";
     } else if (job.pause_requested && job.coordinator_active) {
       statusText.textContent = "Đang đợi lượt hiện tại hoàn tất để tạm dừng.";
     } else if (job.recovery_active) {
@@ -2025,6 +2028,8 @@
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Chưa thể tiếp tục trên kết nối hiện tại:</strong> ${escapeHtml(resumeCheck.reason)}</div></div></div>`;
     } else if (st === "INTERRUPTED") {
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Đã lưu điểm dừng an toàn:</strong> ${escapeHtml(job.processed)}/${escapeHtml(job.row_count)} sản phẩm đã được lưu. Nhấn <strong>Tiếp tục phiên</strong> để chạy nốt phần còn lại.</div></div></div>`;
+    } else if (job.reconnecting) {
+      recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Đang kết nối lại…</strong> Một lần kiểm tra trạng thái từ xa chưa nhận được trả lời; ứng dụng tự thử lại. Không cần thao tác.</div></div></div>`;
     } else if (st === "UNKNOWN" && !job.recovering) {
       recBox.innerHTML = `<div class="banner banner-warn"><div class="banner-lead"><div><strong>Cảnh báo trạng thái chưa xác định (UNKNOWN):</strong> Tạm mất xác nhận từ máy chủ. <strong>Không tạo phiên trùng</strong> — hãy nhấn <strong>Theo dõi lại</strong>.</div></div></div>`;
     } else {

@@ -208,6 +208,21 @@ class ModalTransport:
                                 re.escape(BACKGROUND_INTERRUPTED) + r" \([A-Za-z_][A-Za-z0-9_]{0,63}\)", str(exc))):
                         return dict(current, state="FAILED")
                     raise
+            # The receipts above were read before the call status. The worker publishes its terminal receipt
+            # (Volume, then ledger) before its call returns, so a call that ended in between is read once more
+            # (RC.28: this race showed a transient UNKNOWN on almost every job's last poll).
+            if call_id:
+                late = ledger.get(f"run:{key}")
+                if not late or late.get("state") == "RUNNING":
+                    late = read_receipt(volume, f"/{key}/receipt.json") or late
+                if late and late.get("state") in ("OUTPUT_READY", "FAILED"):
+                    if (not receipt_matches(job, late) or late.get("call_id") != call_id
+                            or job.get("modal_function_id") not in (None, late.get("function_id"))):
+                        return {"state": "UNKNOWN", "unknown_reason": "RECEIPT_MISMATCH"}
+                    current.update(modal_function_id=late["function_id"])
+                    if late["state"] == "OUTPUT_READY":
+                        return dict(current, state="OUTPUT_READY", modal_artifact_sha256=late["artifact_sha256"])
+                    return dict(current, state="FAILED")
             # A completed SDK call without a verified publication receipt is ambiguous.
             return dict(current, state="UNKNOWN", unknown_reason="CALL_DONE_NO_RECEIPT")
         except Exception as exc:

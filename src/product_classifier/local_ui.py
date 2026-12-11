@@ -74,6 +74,10 @@ MAX_AUTO_RESUME_ATTEMPTS = 250  # Legacy C03/Kaggle cap.
 MODAL_ATTEMPT_LIMIT = 9999  # Modal attempt-key range.
 BACKGROUND_RECHECK_DELAYS = (60,) * 15
 MODAL_RECOVERY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30)
+# A failed status poll is shown as "Đang kết nối lại…" (amber, last verified state kept) while the backoff above
+# retries. Only the 6th consecutive failure (after 1+2+4+8+15 = 30 s of back-off with no verified answer) turns the
+# job red/UNKNOWN; so does running out of retries. One verified answer resets the count.
+UNKNOWN_ALERT_FAILURES = 6
 
 EXPORT_KEY_TO_FILENAME = {
     "personalized_csv": "Personalized.csv",
@@ -323,12 +327,17 @@ class EngineManagedJob:
     pause_requested: bool = False
     max_rows: int | None = None
     recovering: bool = False
+    poll_failures: int = 0  # Consecutive status polls without a verified answer (reset by one verified answer).
+    last_verified: dict[str, Any] | None = None  # UI and remote state of the last verified status.
 
     def observe(self, snapshot: dict[str, Any]) -> None:
+        if snapshot.get("state") not in (None, "UNKNOWN"):
+            self.last_verified = {"state": snapshot.get("state"), "remote_state": snapshot.get("remote_state")}
         if snapshot.get("processed") is None and self.status_snapshot.get("processed") is not None:
             previous = self.status_snapshot
             snapshot = dict(snapshot, **{key: previous.get(key) for key in (
                 "processed", "pending", "counts", "artifact_elapsed_seconds", "attempt_elapsed_seconds", "setup_seconds",
+                "timing",
             )}, verified_attempt=previous.get("verified_attempt", previous.get("attempt")))
         self.status_snapshot = snapshot
 
@@ -349,6 +358,15 @@ class EngineManagedJob:
             else {"PER": None, "FIX": None, "failed": None}
         )
         raw_error = self.error_message or self.status_snapshot.get("error")
+        observed_state = self.status_snapshot.get("state", "STARTING")
+        # A transient poll failure while the backoff still retries: keep the last verified state and progress, no
+        # red error. ``observed_state`` keeps the raw value for diagnostics.
+        reconnecting = bool(observed_state == "UNKNOWN" and self.recovering and self.last_verified is not None
+                            and self.poll_failures < UNKNOWN_ALERT_FAILURES and not self.error_message)
+        if reconnecting:
+            raw_error = None
+        shown = self.last_verified if reconnecting else {"state": observed_state,
+                                                          "remote_state": self.status_snapshot.get("remote_state")}
         return {
             "job_id": self.job_id,
             "engine_job_id": self.engine_job_id,
@@ -361,8 +379,11 @@ class EngineManagedJob:
             "filename": self.filename,
             "row_count": self.status_snapshot.get("row_count", len(self.loaded.rows)),
             **({"selection": self.loaded.selection} if self.loaded.selection is not None else {}),
-            "state": self.status_snapshot.get("state", "STARTING"),
-            "remote_state": self.status_snapshot.get("remote_state"),
+            "state": shown["state"],
+            "remote_state": shown["remote_state"],
+            "observed_state": observed_state,
+            "reconnecting": reconnecting,
+            "poll_failures": self.poll_failures,
             "coordinator_active": self.active,
             "can_resume_verified_parent": self.status_snapshot.get("can_resume_verified_parent", False),
             "abandoned": self.status_snapshot.get("abandoned") is True,
@@ -382,6 +403,7 @@ class EngineManagedJob:
             "setup_seconds": self.status_snapshot.get("setup_seconds"),
             "artifact_elapsed_seconds": self.status_snapshot.get("artifact_elapsed_seconds"),
             "attempt_elapsed_seconds": self.status_snapshot.get("attempt_elapsed_seconds"),
+            "timing": self.status_snapshot.get("timing"),  # Gửi → Hoàn tất (was dropped here before RC.28 final).
             "verified_attempt": self.status_snapshot.get("verified_attempt", self.status_snapshot.get("attempt"))
             if self.status_snapshot.get("processed") is not None else None,
             "elapsed_seconds": self.elapsed_seconds(),
@@ -1027,6 +1049,7 @@ class LocalUIApp:
                         delays += BACKGROUND_RECHECK_DELAYS
                     with self._lock:
                         managed.observe(snap)
+                        managed.poll_failures = failures + 1
                         managed.recovering = modal and failures < len(delays)
                     if not managed.recovering:
                         break
@@ -1037,6 +1060,7 @@ class LocalUIApp:
                 failures = 0
                 with self._lock:
                     managed.recovering = False
+                    managed.poll_failures = 0
 
                 if state in ("STARTING", "RUNNING"):
                     with self._lock:

@@ -310,14 +310,18 @@ class ProductionBackend(KaggleBackend):
         if getattr(self.transport, "check", None) is not None:
             self.transport.check()
         checked = time.perf_counter()
+        # The submit mark is part of the attempt's own record (job.json) from the first write of the attempt, so a
+        # lost spawn response, a reconnect, an adopted call or reopening the app never loses it.
         job.update(attempt=job["attempt"] + 1, state="SUBMITTING", result=None,
-                   modal_call_id=None, modal_artifact_sha256=None)
+                   modal_call_id=None, modal_artifact_sha256=None, submit_requested_at=round(requested, 3))
         job.pop("background_progress", None)
-        self._save(job)
-        receipt = self.transport.submit_attempt(dict(job, max_rows=max_rows, max_seconds=max_seconds, **resume),
-                                                data, checkpoint)
-        job.update(state="QUEUED", **receipt, submit_requested_at=round(requested, 3))
         job.pop("results_ready_at", None)  # Belongs to the previous attempt.
+        self._save(job)
+        # The Desktop-only timing mark is not sent to the worker (attempt.json keeps its former shape).
+        sent = {name: value for name, value in job.items() if name not in ("submit_requested_at", "results_ready_at")}
+        receipt = self.transport.submit_attempt(dict(sent, max_rows=max_rows, max_seconds=max_seconds, **resume),
+                                                data, checkpoint)
+        job.update(state="QUEUED", **receipt)
         saved = self._save(job)
         # Desktop telemetry (RC.28): where the time between "submit" and the spawn goes. Durations only.
         logging.getLogger(__name__).info("PC_SUBMIT_TIMING %s", json.dumps({
