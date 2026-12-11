@@ -1,6 +1,29 @@
 # Product Classifier V2 — 0.4.0-rc.28 (bản tăng tốc)
 
-RC.28 giữ nguyên policy C, 4 model và kết quả phân loại của RC.27. Bản này chỉ tăng tốc và làm cứng thêm. Chi tiết đo đạc nằm ở `docs/RC28_PERFORMANCE_RESEARCH_VI.md`, các mục 16–22.
+RC.28 giữ nguyên policy C, 4 model và kết quả phân loại của RC.27. Bản này chỉ tăng tốc và làm cứng thêm.
+
+**Bản phát hành cuối** (11/12/2026), build từ commit `670d6c4`:
+- Worker `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b`, job bundle `0b9e1d33…` (giống RC.27).
+- Bàn giao, số đo trên 21 dòng 600–620 và kế hoạch deploy: `docs/RC28_HANDOVER_VI.md`.
+- Các mục 1–7 bên dưới mô tả bản thử nghiệm trước đó (worker `8c29b5c0…`, build `1afcad6`), đo trên bộ R21 (input `c12813ec…`), khác bộ 21 dòng 600–620. Bản thử nghiệm đó đã được thay bằng bản cuối, và các file build của nó được giữ lại trong `runtime/r04-dist/0.4.0-rc.28-stale-1afcad6`.
+
+## 0. Thay đổi so với bản thử nghiệm (`1afcad6`)
+
+- **Cập nhật AI (update_guard):**
+  - Đối chiếu được các attempt có claim đã hết hạn.
+  - Thông báo nêu đúng session đang chặn và loại lỗi.
+  - Cho phép xác nhận có kiểm digest, có ghi audit.
+- **Telemetry setup:**
+  - Worker ghi `PC_SETUP_STEPS` cho từng bước.
+  - Desktop hiển thị "Gửi → Hoàn tất".
+  - Fingerprint worker đổi sang `712edee4…`. Bundle không đổi.
+- **Thiết lập AI:** nhả kết nối trước khi luồng setup chạy (sửa race condition, trước đây làm `test_connection_expiry` fail không ổn định).
+- **Connect trên máy mới:** dò worker từ mới nhất về cũ nhất. Kết nối worker RC.27 giảm từ 16 probe (76.23 s đo trên staging) xuống 3 probe.
+- **`SHA256.json`:** ghi thêm `worker_sha256`, `worker_bundle_sha256` và `release_profile`.
+- **Kiểm thử:** full suite chạy 3 lần liên tiếp, mỗi lần 942 passed, 2 skipped.
+- **Bộ cài:**
+  - `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe`: sha256 `eceb74fc816c12d88536f10c5d107f790c444c3580ab1b355f77c46e6c3efb11`
+  - `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip`: sha256 `61f3a2b476a321309f256943dd2e47d78b938d62740b1239e0bef7d0d1b1436f`
 
 ## 1. Thay đổi
 
@@ -45,7 +68,7 @@ Tạo file `%LOCALAPPDATA%\ProductClassifierV2\config\deploy-profile.json` với
 1. Hoàn tất hoặc tạm dừng xong các job đang chạy. Job RC.27 đang tạm dừng nên được **Tiếp tục** cho xong trước, vì app chặn Cập nhật AI khi còn job tạm dừng.
 2. Cài `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe` đè lên RC.27.
 3. Mở app, bấm **Kết nối**. Worker RC.27 vẫn được chấp nhận (bản cũ còn tương thích), và app đề nghị **Cập nhật AI**.
-4. Bấm **Cập nhật AI** để triển khai worker `8c29b5c0…` với cấu hình `l4-v20` (`deploy_config` `2ea8e447…`).
+4. Bấm **Cập nhật AI** để triển khai worker `712edee4…` (bản cuối; bản thử nghiệm là `8c29b5c0…`) với cấu hình `l4-v20` (`deploy_config` `2ea8e447…`).
 5. **Quay lui:** cài lại bộ cài RC.27 (`219f256`), rồi bấm Cập nhật AI khi không có job đang chạy hoặc đang tạm dừng.
 
 ## 6. Kiểm thử và đóng gói

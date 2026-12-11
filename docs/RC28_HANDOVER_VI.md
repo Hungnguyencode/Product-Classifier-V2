@@ -1,0 +1,453 @@
+# RC.28 — Bàn giao (11/12/2026)
+
+- **Nhánh:** `claude/rc28-perf-research` (chỉ local, chưa push, chưa tag).
+- **Bộ cài:** build từ commit `670d6c4` (cây sạch).
+- **Production:** chưa đụng tới. `pc-c05-r03-v1/main` vẫn là **v21** (RC.27), kiểm lại sau khi dọn staging.
+
+## Quy ước nguồn số liệu
+
+Mỗi con số trong tài liệu được gắn một trong bốn nhãn:
+
+- **[đo n=k]**: đo k lần chạy thật.
+- **[prod n=1]**: quan sát một phiên production.
+- **[test]**: kiểm thử tự động.
+- **[ước tính]**: suy luận, chưa đo.
+
+Cách ghi số đo: trung vị [min–max], đơn vị giây. Không làm tròn quá 2 chữ số thập phân.
+
+---
+
+## 1. Kết quả theo bước
+
+### Bước 2 — update_guard (commit `7491917`)
+
+**Guard chạy trước mọi lệnh ghi lên Modal.** Thứ tự thực thi:
+
+> approval → identity → lookup → kiểm scope/worker → guard → kiểm lại deployment → approval → deploy
+
+**Phân loại từng attempt:**
+
+| Verdict | Khi nào |
+|---|---|
+| verified | Như trước RC.28. |
+| reconciled | Claim trên ledger đã hết hạn sau 7 ngày, nhưng receipt trên Volume khớp. |
+| running | |
+| conflict | |
+| unverified | Không có bằng chứng kết thúc. |
+
+**Thông báo lỗi:**
+
+- Thông báo nêu đích danh session local đang chặn: thư mục, thời điểm tạo, số dòng, trạng thái.
+- Hết lỗi "loại: —". Các mã lỗi giờ là:
+  - `attempt_unverified`
+  - `attempt_running`
+  - `attempt_conflict`
+  - `queue_active`
+  - `container_active`
+  - `app_state_unknown`
+  - `provider_unreadable`
+  - `volume_unreadable`
+  - `attempt_paused`
+
+**Attempt unverified:**
+
+- Người vận hành có thể xác nhận đã dừng.
+- Xác nhận chỉ có hiệu lực khi digest bằng chứng khớp đúng attempt đó. Bằng chứng thay đổi thì xác nhận bị bỏ.
+- Mỗi lần xác nhận được ghi vào `audit/update_guard.jsonl`.
+
+**Chạy thử guard trên production (chỉ đọc) [đo n=1]:**
+
+- 141 attempt: 139 verified, 1 reconciled (`8a4fa1194cce4c10/a91`, chính là attempt gây lỗi trước đây), 1 unverified (`cd56d29f5e9f48b1/a1`, call_not_found).
+- **Hệ quả:** bấm Cập nhật AI trên production sẽ dừng ở `ATTEMPT_UNVERIFIED` và chỉ nêu tên `cd56…/a1`. Cần PO xác nhận job này đã dừng.
+
+### Bước 3 — telemetry và thời gian Submit → Hoàn tất (commit `a81bd32`, `c9bbf53`)
+
+- Worker in `PC_SETUP_STEPS` cho từng bước setup (bảng ở mục 2.2).
+- Desktop hiển thị dòng "Gửi → Hoàn tất", tách thành: gửi, chờ queue + container, setup, suy luận, đồng bộ.
+  - Phần của worker chỉ hiện khi đó là attempt 1 và không resume. Không có số nào được ước tính.
+- Fingerprint worker mới: `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b`.
+- Job bundle không đổi: `0b9e1d33…`. Policy C, prompt và PER/FIX không đổi [test].
+
+### Bước 4 — benchmark staging
+
+- **Môi trường:** env riêng `rc28-bench`, đã xóa sau khi chạy xong.
+- **Model:** copy chỉ đọc từ volume production.
+- **Dữ liệu:** 21 dòng 600–620 (input `c5c3b933…`), giống phiên `3ea24d65`.
+- Tất cả run đều lạnh và chạy tuần tự. RC.28 và RC.27 chạy xen kẽ.
+
+### Bước 5 — đóng gói
+
+Mục 4 và 5.
+
+---
+
+## 2. Số liệu
+
+### 2.1 Bảng so sánh RC.26 / RC.27 / RC.28
+
+- Tất cả trên L4, profile mặc định, cùng 21 dòng.
+- Hàng "Production" là phiên thật, n=1.
+
+| Chỉ số (s) | RC.26 v19 | RC.27 v21 | **RC.28** | Smoke: Desktop RC.28 → worker RC.27 |
+|---|---|---|---|---|
+| Nhãn | 19 FIX, 2 FAILED | 21 FIX | **21 FIX** | 21 FIX |
+| Production: setup / elapsed / wall | 20.56 / 41.16 / 46.93 [prod n=1, `1ebdcd30`] | 25.75 / 47.76 / 55.01 [prod n=1, `3ea24d65`] | chưa chạy production | — |
+| Submit phía Desktop | 17.28 [16.70–17.31] [đo n=3] | 17.53 [16.92–20.51] [đo n=5] | **9.49 [8.18–9.70]** [đo n=5] | 8.18 [đo n=1] |
+| Queue + khởi động container (spawn → worker bắt đầu) | 7.29 [6.25–9.14] | 8.38 [6.72–11.08] | 7.99 [7.35–10.66] | 10.35 |
+| Setup worker | 26.70 [25.88–28.92] | 27.73 [27.17–32.46] | **22.69 [19.26–24.10]** | 26.92 |
+| Suy luận (elapsed − setup) | 25.17 [24.94–25.82] | 22.30 [22.19–22.99] | 22.05 [21.62–22.90] | 22.51 |
+| Elapsed worker | 52.52 [50.81–54.09] | 50.38 [49.47–55.16] | **44.74 [41.99–46.15]** | 49.43 |
+| Wall worker | 61.17 [57.08–61.78] | 57.28 [55.19–62.06] | **51.47 [49.06–53.15]** | 58.12 |
+| Spawn → COMPLETED | 77.36 [68.56–78.25] | 77.45 [69.07–81.07] | **68.37 [64.26–74.03]** | 76.14 |
+| **Submit → COMPLETED** | 94.10 [84.75–94.99] | 94.45 [86.09–97.60] | **77.55 [72.30–81.98]** | 83.80 |
+| Connect | 17.66 [17.53–21.91] | 17.90 [16.60–20.16] | 13.40 [12.60–13.54] | 76.23 (lỗi, đã sửa, xem 3.3) |
+
+**Ghi chú:**
+
+1. **Ai đo:** số staging do harness đo. Harness gọi đúng code Desktop của từng phiên bản (export từ `219f256` và `36eb2fe`), nhưng không qua GUI.
+   - "Submit → COMPLETED" có sai số bằng chu kỳ poll của harness.
+2. **RC.26 staging chậm hơn RC.26 production:** trên staging, RC.26 có elapsed 52.52, cao hơn phiên production 41.16 (n=1).
+   - Vì vậy chỉ nên so sánh các run staging với nhau, đã chạy xen kẽ trong cùng một khung giờ.
+   - Không so số staging với số production.
+3. **Về độ ổn định:** với n=5, khoảng [min–max] của RC.28 và RC.27 không chồng nhau ở các chỉ số Submit, Setup, Elapsed và Submit → COMPLETED.
+   - n vẫn còn nhỏ: đây là bằng chứng chiều hướng, chưa phải ước lượng thống kê chặt.
+
+### 2.2 Các bước setup RC.28
+
+Nguồn: `PC_SETUP_STEPS`, [đo n=5]. Trung vị từng trường tính riêng. Mốc `_at` tính từ đầu lời gọi.
+
+| Bước | Thời lượng | Bắt đầu lúc |
+|---|---|---|
+| Kiểm approval/scope | 4.633 [3.511–4.89] | 2.131 |
+| Hash CLIP (608,863,580 B) | 2.928 [2.354–3.068] | 4.394 |
+| Hash Qwen (9,342,816,694 B) | 17.764 [17.086–18.283] | 7.462 |
+| Hash xong toàn bộ | — | 25.182 [23.197–26.986] |
+| Import transformers | 7.759 [7.584–9.352] | 8.354 |
+| Nạp Qwen | 12.131 [12.075–12.382] | 16.418 |
+| Nạp helpers (RapidOCR 0.424, CLIP model 1.038, CLIP processor 0.345) | 3.865 [3.653–3.988] | xong lúc 20.284 |
+| **Dòng khách đầu tiên bắt đầu** | — | **20.324 [17.57–23.218]** |
+| Qwen dùng được | — | 28.771 [26.018–31.263] |
+| Khôi phục Triton cache (tính key 4.307) | 8.402 [6.523–9.195] | 2.154 |
+| Build launcher Triton | 8 lần, 2.35 [2.334–2.566] | — |
+| Batch đầu (12 dòng, 7 file native mới) | 17.13 [16.83–18.0], trong đó chờ Qwen 8.481 [8.102–8.533] | — |
+
+- **Đường găng:** import transformers → nạp Qwen.
+- **Hash không nằm trên đường găng:** hash Qwen xong lúc 25.2 s, còn Qwen dùng được lúc 28.8 s. Vì vậy không cần nới kiểm tra toàn vẹn (ràng buộc 4).
+
+### 2.3 Kết quả phân loại
+
+So sánh từng dòng theo 4 trường: status, classification, confidence, needs_review.
+
+| Nhóm | Chuẩn so sánh | Dòng lệch |
+|---|---|---|
+| s5-N-1..5 (RC.28) | `3ea24d65` | **0 / 21 ở cả 5 run** |
+| s5-A-1..5 (RC.27) | `3ea24d65` | 0 / 21 |
+| s5-S-1 (Desktop RC.28 → worker RC.27) | `3ea24d65` | 0 / 21 |
+| s5-R-1..3 (RC.26) | `1ebdcd30` | 0 / 21 |
+
+- Không có dòng nào lệch, nên tôi tiếp tục đóng gói theo đúng điều kiện bạn đặt.
+- Hai phiên chuẩn (RC.26 policy cũ và RC.27 policy C) khác nhau ở 10 dòng. Đây là khác biệt policy đã biết, không phải hồi quy.
+
+### 2.4 Số thread đo được (mục 4)
+
+[đo n=5, giống nhau ở cả 5 run]
+
+| Đại lượng | Giá trị |
+|---|---|
+| `os_cpu_count`, `affinity_cpus`, `cgroup_cpu_quota`, `effective_cpus` | 18 |
+| `torch_threads` | 2 |
+| `torch_interop_threads` | 9 |
+| `cv2_threads` | 18 |
+| `OMP_NUM_THREADS`, `MKL_NUM_THREADS` | "2" |
+
+- `PC_FAST_CPU_THREADS` vẫn **tắt mặc định** trong RC.28 (không có trong profile `l4-v20`).
+
+### 2.5 Chi phí Modal (billing thật, theo giờ UTC)
+
+| Mục | USD |
+|---|---|
+| Mốc trước bước 4 (đến hết giờ 03, gồm 0.026242 của phiên production) | 0.304527 |
+| Bước 4: pc-rc27-bench, 6 run (5 lạnh + smoke) | 0.135774 |
+| Bước 4: pc-rc28-bench, 5 run + Cập nhật AI | 0.117665 |
+| Bước 4: pc-rc26-bench, 3 run | 0.066303 |
+| Bước 4: các app copy model | 0.001485 |
+| **Tổng bước 4** | **0.321227** (dưới trần 0.40) |
+
+- Khoảng 0.022–0.024 USD mỗi run lạnh.
+- Billing giờ 05 UTC có thể còn được cập nhật thêm vài cent lẻ, vì Modal chỉ báo đủ khi hết khoảng giờ.
+- Không có run nào fail, và không lần nào chờ L4 quá 300 s.
+- Sau khi dọn: `modal container list --env rc28-bench` trả rỗng, env đã xóa, production vẫn v21.
+
+---
+
+## 3. Trả lời 6 điểm điều chỉnh
+
+### 3.1 Bỏ 3 run warm, thay bằng 3 run lạnh RC.26
+
+- Đã làm: dựng `pc-rc26-bench` từ đúng commit RC.26 (`36eb2fe`, fingerprint `4cd1b489…`, bundle `3b91e87f…`), trong env staging riêng.
+- Không đụng production.
+- RC.26 không có `PC_SETUP_STEPS`, nên chỉ báo tổng thời gian và setup (bảng 2.1).
+
+### 3.2 Hash từng model trước khi model đó xử lý dữ liệu khách
+
+Vẫn kiểm theo từng model, không làm chế độ chặt. Bằng chứng trong code:
+
+- **RapidOCR, YuNet:** trong `runtime_v2.load_helpers`, `checked_file(...)` chạy trên từng file trước khi tạo `RapidOCR(...)` hoặc `cv2.FaceDetectorYN.create(...)`. Hash sai thì raise, không có object helper nào được tạo.
+  - Các file này cũng đã được kiểm lúc ghi, trong `prepare_runtime`.
+- **CLIP:** `fast_load` chỉ trả helpers (CLIP, OCR, YuNet) cho engine sau khi `clip_verified` đã đạt. Engine chỉ nhận helpers qua giá trị trả về đó.
+- **Qwen:** worker là một `DeferredQwen`. Nó chỉ dùng được sau khi load xong và toàn bộ hash (gồm Qwen) đã đạt (`start_deferred(after=…)`). Hash sai thì mọi lần gọi đều raise.
+
+Test `tests/perf/test_rc28_hash_before_use.py` (4 test):
+
+- Chạy `fast_load` / `load_helpers` / `start_deferred` thật với thư viện giả, trong đó hash cố ý chậm hơn load.
+- Kiểm thứ tự sự kiện: hash → tạo model → giao cho engine, và Qwen load → hash → dùng.
+- Kiểm hai trường hợp CLIP sai hash và Qwen sai hash.
+- **Kiểm đột biến:** khi tắt chốt `clip_verified`, 2 test fail.
+
+Telemetry thật [đo n=5]:
+
+- Dòng khách đầu tiên bắt đầu lúc 20.324. Lúc này hash CLIP (xong khoảng 7.3) và kiểm scope đều đã xong.
+- Qwen chỉ được dùng sau 28.771. Hash Qwen xong lúc 25.182.
+
+### 3.3 Biên dịch sẵn launcher Triton vào image (chỉ đánh giá, chưa làm)
+
+**Đo được:**
+
+- 8 lần build launcher (gcc), tổng 2.35 s [2.334–2.566] mỗi run lạnh.
+- Đây là mức tiết kiệm **tối đa**: khoảng 3.4 % của spawn → COMPLETED (68.37 s).
+- 7 "file native mới" trong batch đầu là nhóm khác: kernel/launcher ghi vào cache.
+- Batch đầu dài 17.13 s chủ yếu là **chờ Qwen** (8.48 s), không phải launcher.
+
+**Khả thi:** có.
+
+- Launcher là mã host (C gọi `libcuda`). Nó phụ thuộc phiên bản Python, Triton và header CUDA, nhưng **không phụ thuộc sm_89**.
+- Triton tìm launcher theo hash của mã C sinh ra, trong `TRITON_CACHE_DIR`.
+
+**Cách làm:**
+
+1. Ghi lại các signature launcher từ một run staging (telemetry đã có `LauncherProbe`).
+2. Thêm bước build image. Bước này gọi hàm sinh mã và biên dịch của đúng phiên bản Triton đã pin, rồi lưu kết quả vào một thư mục chỉ đọc trong image (không qua Volume).
+3. Lúc khởi động, seed thư mục đó vào cache riêng của worker.
+
+**Fallback:**
+
+- Khóa cache là hash nội dung, nên nếu không khớp (đổi Triton, Python hay signature) thì Triton tự biên dịch như hiện nay.
+- Kết quả không đổi; chỉ mất lợi ích tốc độ.
+- Telemetry `launcher_builds` cho biết có khớp hay không, và có thể thêm test staging với điều kiện `launcher_builds == 0`.
+
+**Công sức:** 1–2 ngày dev, cộng 1 lần kiểm GPU trên staging (khoảng 0.03 USD) [ước tính].
+
+**Rủi ro:**
+
+- Dùng API nội bộ của Triton (`make_launcher` / `compile_module_from_src`). API này đổi giữa các phiên bản, nên phải khóa bằng test khi nâng Triton.
+- Lúc build image không có GPU và `libcuda`. Driver Triton khởi tạo thì cần GPU, nên phải gọi thẳng lớp biên dịch và link với stub `libcuda.so`.
+- Thêm mã native vào image. Mã này do Modal build từ định nghĩa image đã pin, nên vẫn đúng quy tắc "Volume không cung cấp mã native".
+- Thời gian build image tăng.
+
+**Khuyến nghị:** ưu tiên thấp, vì lợi ích tối đa chỉ khoảng 2.35 s.
+
+- Ứng viên lớn hơn là đường găng import transformers (7.76) + nạp Qwen (12.13).
+- Hướng này cần thiết kế riêng và phải được PO duyệt, vì chạm vào cách nạp model.
+
+### 3.4 `PC_FAST_CPU_THREADS`
+
+- Giữ tắt mặc định. Số thread đo được ở mục 2.4.
+
+### 3.5 `test_connection_expiry` flaky
+
+**Nguyên nhân:** phụ thuộc **thời gian / lập lịch luồng**, không phụ thuộc thứ tự chạy test.
+
+- `start_workspace_setup` khởi động luồng setup **trước** khi nhả kết nối.
+- Khi máy tải nặng, luồng đó có thể chạy ngay và thấy trạng thái `CONNECTED`.
+- Đây là lỗi thật của sản phẩm: setup có thể chạy khi vẫn đang kết nối, không chỉ là test flaky.
+
+**Sửa (commit `4a4539d`):**
+
+- Nhả kết nối trước khi tạo luồng.
+- Nếu start bị từ chối, trả lại đúng kết nối cũ.
+
+**Test hồi quy chắc chắn:**
+
+- Ép luồng setup chạy đồng bộ.
+- Trước khi sửa, test fail 100 % (`'CONNECTED' == 'DISCONNECTED'`). Sau khi sửa, test pass.
+
+**Full suite chạy 3 lần liên tiếp ở `670d6c4`:**
+
+- 942 passed, 2 skipped (256.59 s)
+- 942 passed, 2 skipped (258.23 s)
+- 942 passed, 2 skipped (253.95 s)
+
+### 3.6 Lệnh shell fail trong báo cáo trước
+
+| Lệnh | Vì sao fail | Ảnh hưởng |
+|---|---|---|
+| `ls -d …/scratchpad/code-a` (exit 1) | Kiểm bản export code RC.27 của giai đoạn trước; thư mục đó đã bị dọn. | Đã thay bằng `git archive 219f256` vào `RC28_RESEARCH/code-rc27`, đã kiểm fingerprint `997bf661…`. |
+| `importlib.metadata.version('triton')` → PackageNotFoundError | Triton chỉ có trong image Modal, máy local không cài. | Không ảnh hưởng. |
+| `python guard_dryrun2.py` → SyntaxError | Script nháp do sed sinh ra bị thừa dấu phẩy. | Đã sửa rồi chạy lại. Lần chạy đầu truyền `app_id=None`, lần sau dùng đúng app id. |
+| Kiểm `transformers` trong torchenv → "No module named 'transformers'" | Venv test torch-CPU cố ý không cài transformers. | Không ảnh hưởng (test dùng fake). |
+| `pair.sh` tải log (exit 1, FileNotFoundError) | Truyền đường dẫn dạng `/c/...` cho python Windows. | Đã đổi sang `C:/...`. Log s5-N-1 và s5-A-1 đã tải lại thủ công. |
+
+**Lỗi mới phát hiện trong smoke và đã sửa:**
+
+- **Triệu chứng:** Desktop RC.28 mất **76.23 s** để connect vào worker RC.27.
+- **Nguyên nhân:** khi máy chưa có gợi ý worker đã nhớ (máy mới hoặc lần connect đầu), Desktop thử 14 fingerprint đã phát hành từ cũ nhất đến mới nhất. Tổng cộng là 16 probe, mỗi probe là một container lạnh khoảng 4.7 s.
+- **Sửa (commit `4a4539d`):** thử từ mới nhất về cũ nhất. Worker RC.27 giờ cần 3 probe [test].
+- Danh sách được chấp nhận không đổi.
+- Máy của bạn đã có gợi ý từ lần trước nên không bị lỗi này. Máy sạch thì sẽ bị.
+
+---
+
+## 4. Đóng gói
+
+### 4.1 Allowlist theo fingerprint đầy đủ
+
+| | Fingerprint đầy đủ | Bundle | Vai trò |
+|---|---|---|---|
+| Worker RC.28 | `712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b` | `0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a` | worker hiện hành |
+| Worker RC.27 (v21) | `997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109` | `0b9e1d33…` | legacy |
+| Worker RC.26 | `4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b` | `3b91e87f…` | legacy |
+
+- Các fingerprint này được ghim trong `tests/ui/test_worker_legacy_compat.py` và `tests/ui/test_rc28_compat.py`.
+- `SHA256.json` của bản build ghi `worker_sha256`, `worker_bundle_sha256` và `release_profile=l4-v20`.
+
+**Tương thích:**
+
+| Cặp | Test tự động | Staging |
+|---|---|---|
+| Desktop RC.28 ↔ worker RC.28 | 1 probe gộp | s5-N-1..5 |
+| Desktop RC.28 ↔ worker RC.27 (v21) | 3 probe, bundle `0b9e1d33` | s5-S-1, 0 dòng lệch |
+| Desktop RC.28 ↔ worker RC.26 | test tự động | — |
+
+### 4.2 Phiên bản và build
+
+- **Phiên bản:** `0.4.0-rc.28` (Windows `0.4.0.28`).
+- **Bản build thử trước đó** (từ `1afcad6`, chưa nghiệm thu) đã được đổi tên, không xóa:
+  - `runtime/r04-dist/0.4.0-rc.28-stale-1afcad6`
+  - Đặt tên theo cùng quy ước với các bản `0.4.0-rc.27-stale-*`.
+- Changelog: `RELEASE_NOTES_RC28.md`.
+
+**Artifact trong `dist\RC28\`** (bản sao giống hệt `runtime/r04-dist/0.4.0-rc.28`):
+
+| File | Byte | SHA256 |
+|---|---|---|
+| `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe` | 21,901,598 | `eceb74fc816c12d88536f10c5d107f790c444c3580ab1b355f77c46e6c3efb11` |
+| `ProductClassifierV2-0.4.0-rc.28-x64-Portable.zip` | 26,018,490 | `61f3a2b476a321309f256943dd2e47d78b938d62740b1239e0bef7d0d1b1436f` |
+| `SHA256.json` | 1,332 | `48e976830269a4e81b4fb4b980bb64dc59edcddcb7b8ab7132bb739b28b6a524` |
+| `ProductClassifierV2.exe` (trong payload) | 12,187,848 | `911d1f494a85d7521f190ac6dcd904c2e106f8b6fe50eb4a15df722ecd627d83` |
+| `PAYLOAD-SHA256.txt` (SHA256 của 1,175 file trong payload) | — | `09a0b8356bb1bcdc1d5b3bbd3d46eea22713e8276241e63d7674e51ca1207aea` |
+| `SHA256SUMS.txt` | — | sha256sum của Setup, Portable và SHA256.json |
+
+- Bộ cài chưa ký số (`signed=false`), giống các RC trước.
+
+### 4.3 Artifact RC.27 không đổi
+
+- Hash 18 file trong `runtime/r04-dist/0.4.0-rc.27*` được lấy trước và sau khi build. `diff` không có khác biệt.
+- Gồm:
+  - Setup `4020e3ed…`
+  - Portable `8cf8fc4a…`
+  - SHA256.json `7ee4b802…`
+- Hash lưu riêng, ngoài repo, tại `RC28_RESEARCH/rc27-artifacts-{before,after}.sha256`.
+
+### 4.4 Smoke test (không deploy)
+
+1. **Build:** exe frozen tự kiểm đạt. `-DesktopSmoke` đạt:
+   - WebView2 edgechromium 159.0.4402.55
+   - Demo COMPLETED
+   - Upload 2 dòng
+   - Đủ 5 kiểu export
+   - Tải file về HTTP 200
+2. **Portable giải nén ra thư mục tạm:** exe trùng hash `911d1f49…`, tự kiểm exit 0, smoke exit 0, kết quả giống bước 1.
+3. **App đã cài:**
+   - Chạy `Setup.exe /S` đè lên bản `0.4.0-rc.28` thử nghiệm đang cài trên máy này (exe cũ `96488293…`).
+   - Sau khi cài:
+     - exe `911d1f49…`
+     - DisplayVersion `0.4.0-rc.28`
+     - tự kiểm exit 0
+     - smoke (thư mục dữ liệu tạm riêng) exit 0, Demo COMPLETED, đủ 5 export
+   - Bộ cài giữ bản trước trong `app-backup`.
+   - Không connect production, không deploy.
+
+### 4.5 Commit (local, chưa push)
+
+| Commit | Nội dung |
+|---|---|
+| `7491917` | fix(update-guard) |
+| `a81bd32` | perf(worker) telemetry, CPU thread opt-in |
+| `c9bbf53` | feat(desktop) Gửi → Hoàn tất |
+| `4a4539d` | fix(desktop) nhả kết nối trước setup, probe worker mới nhất trước, test hash-trước-khi-dùng |
+| `670d6c4` | test(release) tương thích theo fingerprint, worker trong SHA256.json |
+| (commit tài liệu này) | chỉ docs, không đổi binary |
+
+### 4.6 Kiểm thử
+
+| Bộ test | Kết quả |
+|---|---|
+| Full suite, 3 lần liên tiếp tại `670d6c4` | 942 passed, 2 skipped, mỗi lần |
+| Test RC.28 với torch thật (CPU venv: warm, fault, telemetry, hash-trước-khi-dùng) | 45 passed |
+
+**Chưa chạy:**
+
+- Cài trên máy sạch.
+- Production.
+- Hết hạn approval trong lúc job đang chạy trên Modal thật.
+
+---
+
+## 5. Kế hoạch deploy production (chờ PO đồng ý trong chat)
+
+### Điều kiện trước (go)
+
+1. PO đồng ý bằng văn bản trong chat.
+2. Không có job đang chạy hoặc tạm dừng.
+3. Xử lý attempt `cd56d29f5e9f48b1/a1`. Guard sẽ báo `ATTEMPT_UNVERIFIED` cho attempt này. PO kiểm session local tương ứng, rồi xác nhận đã dừng trong hộp thoại.
+   - Xác nhận chỉ có hiệu lực với đúng digest bằng chứng đó, và được ghi vào audit.
+4. Ghi lại `modal app history pc-c05-r03-v1 --env main`. Phiên bản mới nhất phải là `v21`.
+
+### Các bước
+
+1. Cài `ProductClassifierV2-0.4.0-rc.28-x64-Setup.exe` (sha256 `eceb74fc…`). Máy này đã có sẵn bản này.
+2. Mở app và bấm **Kết nối**. Worker v21 được chấp nhận (legacy), và app đề nghị **Cập nhật AI**.
+3. Bấm **Cập nhật AI**. Thao tác này tạo deployment **v22** với:
+   - worker `712edee4…`
+   - profile `l4-v20` (deploy_config `2ea8e4474ebfed8676bd963065193cfe381e5c340ff5faf0414c6398e42e50ba`)
+4. Kết nối lại. Không còn đề nghị cập nhật, và worker là worker hiện hành.
+5. Chạy lại đúng 21 dòng 600–620.
+
+### Tiêu chí go / no-go sau deploy
+
+| Tiêu chí | Go | No-go |
+|---|---|---|
+| Kết quả 21 dòng so với `3ea24d65` (status, classification, confidence, needs_review) | Giống hệt 21/21 | Lệch bất kỳ dòng nào |
+| Trạng thái job | COMPLETED, 0 FAILED | FAILED/PARTIAL không do media |
+| Elapsed worker | ≤ 55 s (trần staging RC.27 là 55.16) | > 60 s ở 2 lần liên tiếp |
+| Log | Có `PC_SETUP_STEPS` và dòng "Gửi → Hoàn tất" | Thiếu |
+
+### Quay lui về v21
+
+Chỉ làm khi không có job đang chạy. Chạy bằng tài khoản Modal có quyền deploy, CLI 1.6.4:
+
+```
+modal app rollback pc-c05-r03-v1 v21 --env main
+modal app history pc-c05-r03-v1 --env main   # phiên bản mới (v23) phải là bản sao của v21
+```
+
+- Desktop RC.28 vẫn làm việc với worker v21. Đã kiểm bằng test và trên staging (s5-S-1).
+- Job tạo trên v22 vẫn tiếp tục được trên v21, vì job bundle giống nhau (`0b9e1d33…`).
+- Cập nhật AI chỉ deploy lại app (không đổi Secret, Dict hay Volume), nên rollback app là đủ.
+- **Cách thay thế:** cài lại bộ cài RC.27 (`219f256`, Setup `4020e3ed…`), rồi bấm Cập nhật AI.
+
+---
+
+## 6. Rủi ro còn lại
+
+1. **Mẫu đo nhỏ:** staging n=5 (RC.28, RC.27) và n=3 (RC.26).
+   - Production có thể khác. Ví dụ: RC.26 trên staging chậm hơn phiên production n=1 của chính nó.
+   - Thời gian chờ L4 do Modal quyết định. Từng đo được trên 300 s ở giai đoạn trước.
+2. **Kiểm thử chưa đầy đủ:**
+   - Chưa cài trên máy sạch. App chỉ được cài đè trên máy dev.
+   - Chưa thử approval hết hạn trong lúc job đang chạy trên Modal thật.
+3. **Attempt `cd56…/a1` trên production** sẽ chặn Cập nhật AI cho tới khi PO xác nhận.
+4. **Billing:** số giờ 05 UTC có thể tăng thêm chút ít. Tổng bước 4 hiện là 0.321227 USD.
+5. **Ký số:** bộ cài chưa ký. Windows SmartScreen có thể cảnh báo.
+6. **Mã dò legacy:** sửa thứ tự probe làm thay đổi đường dò worker legacy. Danh sách chấp nhận không đổi [test], nhưng chưa đo lại connect trên Modal thật sau khi sửa.
+7. **Tài liệu cũ:** `docs/RC28_PERFORMANCE_RESEARCH_VI.md` (mục 16–22) so với bộ R21 (input `c12813ec…`), khác bộ 21 dòng 600–620 ở đây. Đừng trộn số của hai bộ.
