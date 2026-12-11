@@ -35,6 +35,7 @@ EXPORT_NAMES = ("Personalized.csv", "Fixed.csv", "Failed.csv", "Combined.csv", "
 # Opt-in warm reuse (PC_FAST_WARM_REUSE=1): see fast_v2/warm.py for the key, lifetime, Volume reload, weight checksum
 # and VRAM rules. No result, row, media or cache of a job is ever kept.
 from .fast_v2 import warm
+from .fast_v2.fault import DEVICE_FAULT, FAULT, FaultGate
 
 
 def _print_effective_config():
@@ -197,6 +198,7 @@ class Run:
         self.triton = None  # Opt-in persistent Triton cache (fast_v2/triton_cache.py).
         self.deps = None
         self.warm_key = None  # Set when this call may keep its runtime (warm reuse on).
+        self.weights_baseline = None  # warm.Baseline: checksums taken right after the verified load.
         self.early_scope = self.preload = None  # PC_FAST_PARALLEL_SCOPE (start_early).
 
     def save(self):
@@ -391,6 +393,7 @@ class Run:
                     pinned.get("torch"))):
                 raise RuntimeError("Resume requires the same runtime versions")
             print("PC_FAST_SETUP", json.dumps({"warm_reuse": 1.0}), flush=True)
+            self.weights_baseline = warm.Baseline(warm.STATE["baseline"])  # The load-time baseline, never a new one.
             self.triton = warm.STATE.get("triton")  # Already restored and verified in this container.
             if self.triton is not None:
                 os.environ["TRITON_CACHE_DIR"] = str(self.triton.local)
@@ -411,10 +414,14 @@ class Run:
             self.triton = TritonCache.from_env(self.cache / "triton", local,
                                                provenance={"worker_bundle": self.job.get("bundle_sha256")})
             timings = {}
+            verified = {}
+            if warm_key is not None:  # Baseline of the verified weights, before any customer row uses them.
+                self.weights_baseline = warm.Baseline()
+                verified = {"on_verified": self.weights_baseline.qwen}
             if not staged:
                 deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
                                          timings=timings, precision=FastConfig.from_env().precision,
-                                         **({"readers": readers} if readers else {}))
+                                         **({"readers": readers} if readers else {}), **verified)
                 print("PC_FAST_SETUP", json.dumps({k: round(v, 2) for k, v in timings.items()}), flush=True)
                 print("PC_FAST_KERNELS", json.dumps(linear_attention_backend()), flush=True)
                 if self.triton is not None:  # After the weights passed their hash checks, before the first batch.
@@ -448,9 +455,11 @@ class Run:
                 deps, loaded = fast_load(self.work, job, config, helper_cache=self.cache / "helpers",
                                          timings=timings, precision=FastConfig.from_env().precision,
                                          readers=readers, staged=True, on_ready=ready,
-                                         before_ready=hooks)
+                                         before_ready=hooks, **verified)
                 print("PC_FAST_STAGED", json.dumps({"helpers_ready": round(timings.get("helpers_ready", 0), 2),
                                                     "verify_readers": readers}), flush=True)
+            if getattr(self, "weights_baseline", None) is not None:
+                self.weights_baseline.helpers(loaded)  # CLIP passed its hash check; the engine has not used it yet.
         else:
             deps = prepare_runtime(self.work, job, helper_cache=self.cache / "helpers", verify_hf_cache=True)
             loaded = None
@@ -487,6 +496,8 @@ class Run:
             self.start_early(engine_config(job, self.work / "models").runtime)
         build = make_engine if os.environ.get("PC_ENGINE", "v2").strip() == "fast" else ClassificationEngine
         options = _engine_options(phase) if build is make_engine else {}
+        if build is make_engine:
+            options["profile"] = FaultGate()  # A GPU fault stops the engine before any later row is written.
         engine = build(self.work / phase, load_row=media.load_row,
                        config=engine_config(job, self.work / "models"), runtime_factory=self.load_models, **options)
         restored = self.restore(phase, job, rows, engine)
@@ -520,6 +531,16 @@ class Run:
                 time.sleep(0.1)
             if checkpoint_error is not None:
                 raise checkpoint_error
+            if DEVICE_FAULT.is_set():
+                print("PC_DEVICE_FAULT", json.dumps({**FAULT, "phase": phase, "engine_state": status["state"]}),
+                      flush=True)
+                if status["state"] != "COMPLETED":
+                    # Keep the rows written before the fault (FaultGate never lets a later row in), so the bounded
+                    # retry resumes from them instead of starting over.
+                    if status["processed"] > self.state.get(phase, {}).get("processed", 0):
+                        self.checkpoint(source, phase, job, rows, force=True)
+                    if self.state["executions"] < MAX_EXECUTIONS:
+                        raise RuntimeError("GPU fault: the bounded retry resumes from the verified checkpoint")
             if status["state"] not in ("COMPLETED", "INTERRUPTED") and not (self.stop_reason and before == 0):
                 if self.state["executions"] < MAX_EXECUTIONS or not self.state.get(phase):
                     raise RuntimeError("Worker stopped without a verified checkpoint")
@@ -696,6 +717,9 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
             if any(receipt[field] != value for field, value in identity.items()):
                 raise ValueError("Receipt does not match accepted call")
         else:
+            if DEVICE_FAULT.is_set():  # Never process another call on a GPU that already failed here.
+                warm.retire()
+                raise RuntimeError("GPU fault earlier in this container")
             data = bounded_read(folder.parent / "background/input.json", INPUT_LIMIT)
             validate_attempt(job, data, config, target=TARGET)
             _reload_models(cache, job)
@@ -708,9 +732,13 @@ def execute_background(key, call_id, root, jobs, cache_root, cache, ledger, conf
                     digest = run.run()
                 except BaseException:
                     warm.drop()  # Never keep a runtime from a call that failed (it may hold a broken CUDA state).
+                    if DEVICE_FAULT.is_set():
+                        warm.retire()  # Modal's bounded retry resumes from the checkpoint on a fresh container.
                     raise
-                if run.warm_key is not None and run.runtime is not None and run.deps is not None:  # Completed call.
-                    keep = (run.warm_key, run.deps, run.runtime, run.triton)
+                if DEVICE_FAULT.is_set():  # Every row was written before the fault; the GPU still serves no other call.
+                    warm.retire()
+                elif run.warm_key is not None and run.runtime is not None and run.deps is not None:  # Completed call.
+                    keep = (run.warm_key, run.deps, run.runtime, run.triton, getattr(run, "weights_baseline", None))
             cache.commit()
             receipt = dict(identity, state="OUTPUT_READY", artifact_sha256=digest,
                            outcome=run.state["publication"]["outcome"])

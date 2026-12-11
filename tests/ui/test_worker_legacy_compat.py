@@ -131,8 +131,10 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
     # RC.28 research (branch only, never released): 13869db2... ran only on the deleted rc28-bench staging app, so it
-    # is not a legacy worker. The current value adds the warm-reuse rework and the parallel Desktop checks.
-    assert worker_compatibility_sha256() == "083e96c258117366279b098f53dd94a01024343243b1d5a4d32c39725124c67d"
+    # is not a legacy worker; neither is 083e96c2... (never deployed). The current value adds the warm-reuse rework,
+    # the load-time weight baseline, GPU-fault handling (fast_v2/fault.py, Modal-side only: the job bundle is unchanged)
+    # and the parallel Desktop checks.
+    assert worker_compatibility_sha256() == "8c29b5c0b630e15545ce442fbe90fdbd6d9c99f3634953524e81de5c95ed485f"
     v8 ="a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
     rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"  # Deployed before the fast engine.
     previous_bundle = "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"

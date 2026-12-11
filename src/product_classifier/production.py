@@ -103,7 +103,7 @@ def worker_compatibility_sha256():
     # The Modal worker also runs these opt-in fast modules; fingerprint them so a stale deployment is detected.
     for name in ("linux_worker", "modal_app_entry", "modal_background", "production_recovery", "deploy_config",
                  "fast_v2/setup", "fast_v2/media", "fast_v2/precision", "fast_v2/triton_cache", "fast_v2/recovery",
-                 "fast_v2/prewarm", "fast_v2/warm"):
+                 "fast_v2/prewarm", "fast_v2/warm", "fast_v2/fault"):
         files[f"product_classifier/{name}.py"] = (source / f"{name}.py").read_text(encoding="utf-8")
     return sha256(json_bytes(files))
 

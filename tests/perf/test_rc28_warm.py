@@ -101,6 +101,19 @@ def runtime(seed=0):
     return Runtime((worker,), (SimpleNamespace(), SimpleNamespace(), clip), (0,))
 
 
+def verified(loaded):
+    """The baseline fast_load records right after the file checks (warm.Baseline), before any row."""
+    baseline = warm.Baseline()
+    for slot, worker in enumerate(loaded.workers):
+        baseline.qwen(worker, slot)
+    baseline.helpers(loaded)
+    return baseline
+
+
+def keep(key, loaded, deps=None):
+    return warm.keep(key, {} if deps is None else deps, loaded, None, verified(loaded))
+
+
 def job(**changes):
     return dict({"bundle_sha256": "b" * 64, "qwen_devices": [0], "input_sha256": "i" * 64}, **changes)
 
@@ -132,6 +145,12 @@ def test_the_key_no_longer_contains_the_per_call_directory(tmp_path, monkeypatch
     assert warm.runtime_key(job(), dict(env, OTHER="x")) == key  # Only PC_* variables configure the worker.
     monkeypatch.setitem(runtime_v2.MODEL_REVISIONS, "qwen", "0" * 40)
     assert warm.runtime_key(job(), env) != key  # Other pinned weights.
+    # The per-file SHA-256 table the load verifies against is worker code inside the job bundle (c05_worker.py), and
+    # validate_attempt requires the installed bundle to equal the job's: the key's bundle digest pins those hashes.
+    from product_classifier import production, production_worker
+
+    assert "def _verify_hf_snapshot" in Path(production_worker.__file__).read_text(encoding="utf-8")
+    assert "c05_worker.py" in production._worker_files()
 
 
 def test_a_fresh_container_never_imports_torch_and_loads_cold(monkeypatch):
@@ -143,7 +162,7 @@ def test_a_fresh_container_never_imports_torch_and_loads_cold(monkeypatch):
 def test_reuse_is_granted_only_for_the_verified_resident_runtime(container, capsys):
     loaded = runtime()
     container.torch.cuda.held = 9 * GIB
-    assert warm.keep("k", {"torch": "t"}, loaded) is True
+    assert keep("k", loaded, {"torch": "t"}) is True
     assert not warm.granted("k")  # Kept, but not yet verified for a call.
     assert warm.begin_call("k") == "reuse" and warm.granted("k") and warm.STATE["runtime"] is loaded
     assert not warm.granted("other")
@@ -154,19 +173,19 @@ def test_reuse_is_granted_only_for_the_verified_resident_runtime(container, caps
 
 def test_a_changed_weight_is_never_reused(container, capsys):
     loaded = runtime()
-    warm.keep("k", {}, loaded)
+    keep("k", loaded)
     loaded.workers[0].model.weight[17] += 1e-3  # One element of one tensor.
     assert warm.begin_call("k") == "cold" and warm.STATE == {}
     assert '"reason": "weights_changed"' in capsys.readouterr().out
-    warm.keep("k", {}, loaded)
+    keep("k", loaded)
     loaded.helpers[2].model.scale[0] = 2  # CLIP is covered too, including tensors that are not int32-aligned.
     assert warm.begin_call("k") == "cold"
 
 
 def test_an_unverifiable_runtime_is_not_kept(container, capsys):
-    assert warm.keep("k", {}, Runtime((SimpleNamespace(),), (), (0,))) is False and warm.STATE == {}
+    assert keep("k", Runtime((SimpleNamespace(),), (), (0,))) is False and warm.STATE == {}
     assert '"action": "not_kept"' in capsys.readouterr().out
-    warm.keep("k", {}, runtime())
+    keep("k", runtime())
     warm.STATE["runtime"] = Runtime((SimpleNamespace(ready=lambda: (_ for _ in ()).throw(OSError())),), (), (0,))
     assert warm.begin_call("k") == "cold"  # A check that cannot run never grants reuse.
 
@@ -174,7 +193,7 @@ def test_an_unverifiable_runtime_is_not_kept(container, capsys):
 def test_another_key_releases_the_resident_runtime_before_anything_loads(container, capsys):
     loaded = runtime()
     alive = weakref.ref(loaded.workers[0].model)
-    warm.keep("k", {}, loaded)
+    keep("k", loaded)
     del loaded
     assert warm.begin_call("k2") == "cold" and warm.STATE == {}
     gc.collect()
@@ -185,7 +204,7 @@ def test_another_key_releases_the_resident_runtime_before_anything_loads(contain
 
 
 def test_gpu_memory_still_held_after_a_release_retires_the_container(container):
-    warm.keep("k", {}, runtime())
+    keep("k", runtime())
     container.torch.cuda.held = 9 * GIB  # The release frees nothing: a leaked copy.
     with pytest.raises(warm.WarmStateError, match="still held"):
         warm.begin_call("k2")
@@ -194,7 +213,7 @@ def test_gpu_memory_still_held_after_a_release_retires_the_container(container):
 
 def test_more_memory_than_the_kept_runtime_is_not_reused(container, capsys):
     container.torch.cuda.held = 9 * GIB
-    warm.keep("k", {}, runtime())
+    keep("k", runtime())
     container.torch.cuda.held = 18 * GIB  # A second copy appeared since the runtime was kept.
     with pytest.raises(warm.WarmStateError):
         warm.begin_call("k")
@@ -207,7 +226,7 @@ def test_memory_released_after_a_failed_call_allows_a_cold_load(container):
 
 
 def test_a_broken_cuda_context_retires_the_container(container):
-    warm.keep("k", {}, runtime())
+    keep("k", runtime())
     container.torch.cuda.broken = True
     with pytest.raises(warm.WarmStateError, match="CUDA context unusable"):
         warm.begin_call("k")
@@ -269,16 +288,19 @@ def test_load_parts_reuses_only_a_granted_runtime_and_never_loads_beside_one(con
 
     def fast_load(*args, **kwargs):
         loads.append(dict(warm.STATE))
-        return {"torch": "t", "packages": {}}, runtime(len(loads))
+        loaded = runtime(len(loads))
+        for slot, worker in enumerate(loaded.workers):
+            kwargs["on_verified"](worker, slot)  # As fast_load: after the hash checks, before Qwen is usable.
+        return {"torch": "t", "packages": {}}, loaded
 
     monkeypatch.setattr(setup, "fast_load", fast_load)
     key = warm.runtime_key(job())
-    warm.keep(key, {"torch": "t", "packages": {}}, runtime())  # Kept by an earlier call, not granted for this one.
+    keep(key, runtime(), {"torch": "t", "packages": {}})  # Kept by an earlier call, not granted for this one.
     first = _stub(tmp_path, "a")
     modal_background.Run.load_models(first, config=None)
     assert loads == [{}]  # The kept runtime was dropped before the load: never two copies.
     assert locals_seen == [warm.triton_dir(fresh=False)]  # Container-scoped compiled kernels, not per call.
-    warm.keep(key, first.deps, first.runtime)
+    assert warm.keep(key, first.deps, first.runtime, None, first.weights_baseline)
     assert warm.begin_call(key) == "reuse"
     second = _stub(tmp_path, "b")
     assert modal_background.Run.load_models(second, config=None) is first.runtime and len(loads) == 1
@@ -301,20 +323,32 @@ def test_without_the_option_nothing_is_kept_or_reused(tmp_path, monkeypatch):
     assert stub.warm_key is None and warm.STATE == {}
 
 
-def _warm_background(b, monkeypatch, container):
-    """The released fast engine on the background fixture, with real loader identities and a counted fake load."""
+def _warm_background(b, monkeypatch, container, *, during_first_job=None, events=None):
+    """The released fast engine on the background fixture, with real loader identities and a counted fake load.
+    ``during_first_job(worker)`` runs inside the first Qwen call of the first load (tampering tests)."""
     from product_classifier.fast_v2 import setup
 
     _real_loaders(monkeypatch)
     for name in ("PC_FAST_EARLY_FEATURES", "PC_FAST_TRITON_CACHE", "PC_FAST_PARALLEL_SCOPE"):
         monkeypatch.delenv(name, raising=False)
-    loads = []
+    loads, events = [], events if events is not None else []
 
     def fast_load(work, attempt, config, **kwargs):
         previous = loads[-1]() if loads else None
         loaded = b.sdk.engine.runtime(config.runtime if hasattr(config, "runtime") else config)
         for slot, worker in enumerate(loaded.workers):
             worker.model = Module(len(loads) * 10 + slot)
+            generate, first = worker.generate, not loads
+
+            def counted(*args, _worker=worker, _generate=generate, _first=first, **kw):
+                events.append("classify")
+                if _first and during_first_job is not None and events.count("classify") == 1:
+                    during_first_job(_worker)
+                return _generate(*args, **kw)
+
+            worker.generate = counted
+            events.append("baseline")
+            kwargs["on_verified"](worker, slot)
         loads.append(weakref.ref(loaded))
         loads_alive.append(previous is not None)
         return {"torch": "fixture", "packages": {}}, loaded
@@ -423,3 +457,58 @@ def test_rc28_candidate_profiles_are_opt_in_and_leave_prewarm_and_cpu_off():
                                                         PC_MODAL_WARM_SECONDS="120")
     for name in ("l4-v20-candidate", "l4-v20-warm-candidate"):
         assert "PC_FAST_PREWARM" not in dp.PROFILES[name] and "PC_MODAL_CPU" not in dp.PROFILES[name]
+
+
+def test_the_baseline_is_taken_before_any_row_and_never_retaken(background, container, monkeypatch, tmp_path,
+                                                                 capsys):  # noqa: F811
+    b = background
+    events = []
+    _warm_background(b, monkeypatch, container, events=events)
+    _run_job(b, tmp_path / "job1", b.rows)
+    assert events[0] == "baseline" and events.count("baseline") == 1 and "classify" in events
+    baseline = dict(warm.STATE["baseline"])
+    assert set(baseline) == {"qwen0"}  # The fixture has no CLIP module; real runtimes add CLIPAdapter.
+    _run_job(b, tmp_path / "job2", b.rows)
+    assert warm.STATE["baseline"] == baseline and events.count("baseline") == 1  # Reused: the same load-time mark.
+    assert '"baseline_seconds"' in capsys.readouterr().out
+
+
+def test_a_tensor_changed_during_the_first_job_is_never_kept_or_reused(background, container, monkeypatch,
+                                                                         tmp_path, capsys):  # noqa: F811
+    """Regression (PO, phase 3): the end of a job is not a trusted state. A weight changed while job 1 ran must not
+    become the reference for job 2."""
+    b = background
+
+    def tamper(worker):
+        worker.model.weight[3] += 0.5
+
+    loads, _ = _warm_background(b, monkeypatch, container, during_first_job=tamper)
+    _run_job(b, tmp_path / "job1", b.rows)
+    assert warm.STATE == {}  # Not kept.
+    assert '"reason": "weights_changed_during_job"' in capsys.readouterr().out
+    _run_job(b, tmp_path / "job2", b.rows)
+    assert len(loads) == 2  # Job 2 loaded and verified its own weights.
+    assert warm.STATE["key"]  # Its untouched runtime is kept against its own load-time baseline.
+
+
+def test_keep_requires_a_complete_load_time_baseline(container, capsys):
+    loaded = runtime()
+    assert warm.keep("k", {}, loaded, None, None) is False  # A runtime loaded without the hook.
+    partial = warm.Baseline()
+    partial.qwen(loaded.workers[0])  # CLIP missing from the baseline.
+    assert warm.keep("k", {}, loaded, None, partial) is False
+    baseline = verified(loaded)
+    loaded.helpers[2].model.weight[0] = 7.0  # Changed after the baseline, before the end of the job.
+    assert warm.keep("k", {}, loaded, None, baseline) is False and warm.STATE == {}
+    out = capsys.readouterr().out
+    assert out.count('"reason": "no_verified_baseline"') == 2 and '"reason": "weights_changed_during_job"' in out
+
+
+def test_the_loader_takes_the_baseline_after_the_hash_checks_and_before_qwen_is_usable():
+    from product_classifier.fast_v2 import setup
+
+    source = Path(setup.__file__).read_text(encoding="utf-8")
+    staged = source[source.index("deferred = start_deferred(load"):]
+    assert staged.index("check.result") < staged.index("*verified") < staged.index("*before_ready")
+    joint = source[source.index("runtime = load_runtime_parallel("):source.index("def _staged_runtime")]
+    assert joint.index("check.result()") < joint.index("on_verified(worker, slot)") < joint.index("for hook in")

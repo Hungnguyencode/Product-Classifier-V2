@@ -89,14 +89,17 @@ def _cached(hub, repo, revision):
 
 
 def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4", readers=0, staged=False,
-              before_ready=(), on_ready=None):
+              before_ready=(), on_ready=None, on_verified=None):
     """Return (dependency report, Runtime). Raises before returning if any integrity check fails.
 
     ``readers`` > 0 (PC_FAST_VERIFY_READERS): hash with parallel read-ahead and, when the weights are cached,
     start hashing before the dependency preparation. ``staged`` (PC_FAST_EARLY_FEATURES): return as soon as the
     helpers are loaded and their weights verified; the runtime's Qwen worker is then a ``DeferredQwen`` that becomes
     usable only after Qwen loaded, every weight hash passed and each ``before_ready`` callable returned. Same
-    checks in every mode; only their scheduling differs."""
+    checks in every mode; only their scheduling differs.
+
+    ``on_verified(worker, slot)`` (warm reuse, RC.28) runs for each loaded Qwen worker after every weight hash passed
+    and before the worker is usable, so it sees exactly the verified weights and no customer row has used them yet."""
     from huggingface_hub import constants, snapshot_download
 
     from ..production_worker import YUNET_REV, _verify_hf_snapshot, prepare_runtime
@@ -144,13 +147,16 @@ def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4",
     runtime_config = config.runtime if hasattr(config, "runtime") else config
     if staged:
         runtime = _staged_runtime(runtime_config, timings, precision, check, clip_verified, before_ready,
-                                  on_ready, began)
+                                  on_ready, began, on_verified)
         if runtime is not None:
             return deps, runtime
     try:
         runtime = load_runtime_parallel(runtime_config, timings, precision=precision)
     finally:
         check.result()  # A hash mismatch raises here, before any inference can use the weights.
+    if on_verified is not None:
+        for slot, worker in enumerate(runtime.workers):
+            on_verified(worker, slot)
     for hook in before_ready:
         hook()
     if on_ready is not None:
@@ -158,7 +164,8 @@ def fast_load(work, job, config, *, helper_cache, timings=None, precision="nf4",
     return deps, runtime
 
 
-def _staged_runtime(config, timings, precision, check, clip_verified, before_ready, on_ready, began):
+def _staged_runtime(config, timings, precision, check, clip_verified, before_ready, on_ready, began,
+                    on_verified=None):
     """Helpers now, Qwen later (see ``fast_load``). None for a two-GPU runtime, which keeps the joint load."""
     stage = _timer(timings, began)
     with stage("runtime_imports"):  # Imports and CUDA initialization: measured, they precede the Qwen load.
@@ -176,19 +183,25 @@ def _staged_runtime(config, timings, precision, check, clip_verified, before_rea
             raise RuntimeError("Requested helper device is unavailable")
     device = devices[0]
 
+    loaded = []
+
     def load():
         with stage("qwen_load"):
-            return (_load_qwen(torch, device, QwenV2Adapter) if precision == "nf4"
-                    else load_qwen(torch, device, precision, QwenV2Adapter))
+            worker = (_load_qwen(torch, device, QwenV2Adapter) if precision == "nf4"
+                      else load_qwen(torch, device, precision, QwenV2Adapter))
+        loaded.append(worker)
+        return worker
 
     def report():
         timings["qwen_ready"] = time.perf_counter() - began
         if on_ready is not None:
             on_ready(timings)
 
+    verified = (lambda: on_verified(loaded[0], 0),) if on_verified is not None else ()
     deferred = start_deferred(load, torch.cuda.OutOfMemoryError, after=(
         check.result,  # Every pinned weight hash, Qwen included.
         lambda: torch.cuda.synchronize(device),
+        *verified,  # Warm reuse baseline: verified weights, not yet usable by any row.
         *before_ready, report))
     with stage("helpers_load"):
         helpers = load_helpers(config, torch)

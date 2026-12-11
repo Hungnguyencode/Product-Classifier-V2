@@ -14,9 +14,13 @@ failed 21/21 while the job still reported COMPLETED. Causes and what replaces th
   The reload is skipped only when that runtime is reused (its weights are not read from the Volume again); a call that
   loads cold first releases the runtime and then reloads strictly, exactly as a new container does.
 * Weights. A reused runtime is not read from the Volume, so the pinned SHA-256 checks of the files do not apply to it
-  again. Instead, a bitwise checksum of every Qwen and CLIP tensor is taken when the runtime is kept and must match
-  again before each reuse; any difference, or a failure to compute it, releases the runtime and the call loads cold
-  with the full file verification.
+  again. Instead a baseline is taken at the only trustworthy moment: right after the weights passed those file checks
+  and before any customer row is processed (Qwen: in the staged loader, after the hash check and before the worker is
+  usable; CLIP: before the runtime is handed to the engine). It is a bitwise checksum of every Qwen and CLIP tensor.
+  It is never re-taken: the runtime is kept only if its tensors still equal the baseline when the job ends, and reused
+  only if they still equal it when the next call starts. Any difference or failure releases it (cold load, full checks).
+* Identity. The kept runtime is bound to the key it was verified under (worker bundle, PC_* configuration, runtime
+  fields, pinned model revisions) and to the dependency report of its load; reuse needs the same key.
 * VRAM. GPU memory still held after a release, or more memory than the kept runtime when reusing, means something
   leaked. The container is then retired (Modal sends it no further input) and the call fails before any customer data
   is read, so Modal's retry runs it on a fresh container.
@@ -34,7 +38,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-STATE = {}  # key, deps, runtime, triton, weights, allocated, granted
+STATE = {}  # key, deps, runtime, triton, baseline, allocated, reuses, granted
 LEAK_BYTES = 512 * 1024 * 1024  # GPU memory a released container may still hold (no model copy is that small).
 CHUNK_WORDS = 1 << 26  # Checksum chunk (int64 temporary of 512 MiB at most).
 TRITON_DIR = "pc-warm-triton"
@@ -85,9 +89,26 @@ def allocated(torch=None):
     return int(torch.cuda.memory_allocated())
 
 
+def reserved(torch=None):
+    torch = _torch() if torch is None else torch
+    try:
+        if torch is None or not torch.cuda.is_available() or not torch.cuda.is_initialized():
+            return None
+        return int(torch.cuda.memory_reserved())
+    except Exception:  # noqa: BLE001  Telemetry only.
+        return None
+
+
 def _empty_cache(torch):
     if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
         torch.cuda.empty_cache()
+
+
+def _helper_modules(helpers):
+    for helper in helpers:
+        model = getattr(helper, "model", None)
+        if model is not None and hasattr(model, "named_parameters"):
+            yield type(helper).__name__, model
 
 
 def _modules(runtime):
@@ -97,10 +118,7 @@ def _modules(runtime):
         model = getattr(worker, "model", None)
         if model is not None and hasattr(model, "named_parameters"):
             yield f"qwen{slot}", model
-    for helper in runtime.helpers:
-        model = getattr(helper, "model", None)
-        if model is not None and hasattr(model, "named_parameters"):
-            yield type(helper).__name__, model
+    yield from _helper_modules(runtime.helpers)
 
 
 def _checksum(torch, tensor):
@@ -113,17 +131,67 @@ def _checksum(torch, tensor):
                for start in range(0, words.numel(), CHUNK_WORDS))
 
 
-def weights_digest(runtime, torch):
-    """Bitwise checksum of every parameter and buffer of the Qwen worker(s) and of CLIP (names, shapes, dtypes and
-    an exact integer sum of the raw bytes per tensor). Detects any change of a resident weight between calls."""
+def module_digest(module, torch):
+    """Bitwise checksum of one module: names, shapes, dtypes and an exact integer sum of the raw bytes per tensor."""
     digest, tensors = hashlib.sha256(), 0
-    for label, module in _modules(runtime):
-        for name, tensor in (*module.named_parameters(), *module.named_buffers()):
-            digest.update(f"{label}/{name}/{tuple(tensor.shape)}/{tensor.dtype}/{_checksum(torch, tensor)}\n".encode())
-            tensors += 1
+    for name, tensor in (*module.named_parameters(), *module.named_buffers()):
+        digest.update(f"{name}/{tuple(tensor.shape)}/{tensor.dtype}/{_checksum(torch, tensor)}\n".encode())
+        tensors += 1
     if not tensors:
         raise ValueError("No model tensor to verify")
     return digest.hexdigest()
+
+
+def weights_digests(runtime, torch):
+    """``{label: digest}`` for every Qwen worker and for CLIP."""
+    digests = {label: module_digest(module, torch) for label, module in _modules(runtime)}
+    if not digests:
+        raise ValueError("No model tensor to verify")
+    return digests
+
+
+def weights_digest(runtime, torch):
+    return hashlib.sha256(json.dumps(weights_digests(runtime, torch), sort_keys=True).encode()).hexdigest()
+
+
+class Baseline:
+    """Checksums taken right after the weights passed their file checks, before any customer row (see module doc)."""
+
+    def __init__(self, digests=None):
+        self.digests, self.seconds, self.error = dict(digests or {}), 0.0, None
+
+    def _take(self, label, model):
+        import time
+
+        torch = _torch()
+        began = time.perf_counter()
+        try:
+            if model is None or not hasattr(model, "named_parameters"):
+                raise ValueError("No model tensor to verify")
+            self.digests[label] = module_digest(model, torch)
+        except Exception as exc:  # noqa: BLE001  No baseline: the runtime is simply never kept.
+            self.error = type(exc).__name__
+        self.seconds += time.perf_counter() - began
+
+    def qwen(self, worker, slot=0):
+        """``on_verified`` hook of fast_load: the loaded Qwen worker, after its hash check, before it is usable."""
+        self._take(f"qwen{slot}", getattr(worker, "model", None))  # Never raises into the loader.
+
+    def helpers(self, runtime):
+        """After fast_load returned (CLIP verified), before the runtime reaches the engine."""
+        for label, module in _helper_modules(runtime.helpers):
+            self._take(label, module)
+
+    def complete_for(self, runtime):
+        return self.error is None and set(self.digests) == {label for label, _ in _modules(runtime)}
+
+
+def _matches(runtime, torch, baseline):
+    import time
+
+    began = time.perf_counter()
+    current = weights_digests(runtime, torch)
+    return current == baseline, round(time.perf_counter() - began, 3)
 
 
 def retire():
@@ -144,20 +212,29 @@ def begin_call(key, *, retire_container=None):
     """``"reuse"`` (the resident runtime is verified for this call: skip the models Volume reload) or ``"cold"`` (no
     runtime is resident any more: reload the Volume and load with every file check). Runs before the models Volume
     reload and before any customer data is read. Raises ``WarmStateError`` after retiring a container that still holds
-    GPU memory or whose CUDA context is broken."""
+    GPU memory, saw a GPU fault, or whose CUDA context is broken."""
+    from .fault import DEVICE_FAULT
+
     retire_container = retire if retire_container is None else retire_container
     STATE.pop("granted", None)
+    if DEVICE_FAULT.is_set():
+        STATE.clear()
+        retire_container()
+        raise WarmStateError("This container saw a GPU fault")
     torch = _torch()
     if STATE.get("key") == key:
         try:
             held = allocated(torch)
+            same, seconds = _matches(STATE["runtime"], torch, STATE["baseline"])
             if held is not None and held > STATE["allocated"] + LEAK_BYTES:
                 reason = "gpu_memory_grew"
-            elif weights_digest(STATE["runtime"], torch) != STATE["weights"]:
+            elif not same:
                 reason = "weights_changed"
             else:
                 STATE["granted"] = True
-                _log(action="reuse", allocated_mb=_mb(held))
+                STATE["reuses"] = STATE.get("reuses", 0) + 1
+                _log(action="reuse", allocated_mb=_mb(held), reserved_mb=_mb(reserved(torch)),
+                     checksum_seconds=seconds, reuses=STATE["reuses"])
                 return "reuse"
         except Exception as exc:  # noqa: BLE001  Unverifiable: never reuse it.
             reason = f"check_failed_{type(exc).__name__}"
@@ -174,7 +251,7 @@ def begin_call(key, *, retire_container=None):
         retire_container()
         raise WarmStateError(f"CUDA context unusable ({type(exc).__name__})") from None
     if had or held is not None:
-        _log(action="release", allocated_mb=_mb(held))
+        _log(action="release", allocated_mb=_mb(held), reserved_mb=_mb(reserved(torch)))
     if held is not None and held > LEAK_BYTES:
         retire_container()
         raise WarmStateError("GPU memory is still held after the runtime was released")
@@ -191,20 +268,29 @@ def drop():
     STATE.clear()
 
 
-def keep(key, deps, runtime, triton=None):
-    """Keep the runtime of a call that completed. Its checksum and the GPU memory it holds are recorded now."""
+def keep(key, deps, runtime, triton=None, baseline=None):
+    """Keep the runtime of a call that completed, only if its tensors still equal the baseline taken right after its
+    verified load (``Baseline``). The end of a job is never a new trusted state."""
+    reused = STATE.get("reuses", 0) if STATE.get("runtime") is runtime else 0
     STATE.clear()
     torch = _torch()
     try:
+        if baseline is None or not baseline.complete_for(runtime):
+            raise ValueError("no_verified_baseline")
         gc.collect()
         _empty_cache(torch)
-        weights = weights_digest(runtime, torch)
+        same, seconds = _matches(runtime, torch, baseline.digests)
+        if not same:
+            raise ValueError("weights_changed_during_job")
         held = allocated(torch)
     except Exception as exc:  # noqa: BLE001  A runtime that cannot be verified later is not kept.
-        _log(action="not_kept", reason=type(exc).__name__)
+        reason = str(exc) if str(exc) in ("no_verified_baseline", "weights_changed_during_job") else type(exc).__name__
+        _log(action="not_kept", reason=reason)
         return False
-    STATE.update(key=key, deps=deps, runtime=runtime, triton=triton, weights=weights, allocated=held or 0)
-    _log(action="keep", allocated_mb=_mb(held))
+    STATE.update(key=key, deps=deps, runtime=runtime, triton=triton, baseline=dict(baseline.digests),
+                 allocated=held or 0, reuses=reused)
+    _log(action="keep", allocated_mb=_mb(held), reserved_mb=_mb(reserved(torch)), checksum_seconds=seconds,
+         baseline_seconds=round(baseline.seconds, 3))
     return True
 
 
