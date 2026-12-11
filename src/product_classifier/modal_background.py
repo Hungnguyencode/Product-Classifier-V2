@@ -19,7 +19,7 @@ from .linux_worker import bounded_read, validate_attempt
 from .modal_backend import TARGET, attempt_key
 from .production import INPUT_LIMIT
 from .production_artifacts import ARTIFACT_LIMIT, engine_config, inspect_checkpoint, publish, read_artifact
-from .production_recovery import RecoveryMedia, needs_media_recovery
+from .production_recovery import RecoveryMedia, annotate_blocked, needs_media_recovery
 from .production_worker import prepare_runtime
 from .remote_artifacts import counts, json_bytes, sha256
 from .runtime_v2 import load_runtime
@@ -128,6 +128,28 @@ def merge_recovered(initial, recovered, mapping, output):
         for key in ("elapsed_seconds", "setup_seconds"):
             original_meta[key] += retry_meta[key]
         out.execute("UPDATE job SET meta=?", (_encode(original_meta),))
+
+
+def publish_blocked(source, target, blocked):
+    """Copy of ``source`` whose FAILED rows without decodable media name the guard that refused their media.
+
+    ``blocked`` maps a row index (str) to guard codes. Labels, confidence, needs_review and every other row are
+    left exactly as they are; without any blocked row the source itself is returned (byte-identical output)."""
+    if not blocked:
+        return source
+    _backup(source, target)
+    with closing(sqlite3.connect(target)) as out, out:
+        for key, codes in sorted(blocked.items()):
+            row = out.execute("SELECT payload FROM results WHERE row_index=? AND classification IS NULL",
+                              (int(key),)).fetchone()
+            if row is None:
+                continue
+            payload = json.loads(row[0])
+            annotated = annotate_blocked(payload, codes)
+            if annotated is not payload:
+                out.execute("UPDATE results SET payload=? WHERE row_index=? AND classification IS NULL",
+                            (_encode(annotated), int(key)))
+    return target
 
 
 def _accelerated(media):
@@ -259,6 +281,7 @@ class Run:
                         causes[str(index)] = self.media.causes.get(index, {})
                 if index in oversized:
                     large[str(index)] = oversized[index]
+        self.keep_blocked(self.retry_media if phase == "retry" else self.media)
         ledger = getattr(self.retry_media, "ledger", None) if phase == "retry" else None
         if ledger is not None:
             order = self.retry_media.source_indices
@@ -272,6 +295,15 @@ class Run:
             "input_sha256": self.job["input_sha256"],
             "recovery_processed": self.state.get("retry", {}).get("processed", 0),
         })
+
+    def keep_blocked(self, media):
+        """Guard codes per original row (no URL) in the state, so they survive a container restart."""
+        blocked = getattr(media, "blocked", None)
+        if not blocked:
+            return
+        stored = self.state.setdefault("media_blocked", {})
+        for index, codes in blocked.copy().items():
+            stored[str(index)] = sorted(set(stored.get(str(index), ())) | set(codes))
 
     def restore(self, phase, job, rows, engine=None):
         pointer = self.state.get(phase)
@@ -643,6 +675,9 @@ class Run:
                     merge_recovered(initial, retry, order, final)
             pending = final == initial
         public_outcome = "PARTIAL" if pending else outcome
+        self.keep_blocked(self.media)
+        self.keep_blocked(self.retry_media)
+        final = publish_blocked(final, self.work / "published.sqlite3", state.get("media_blocked"))
         engine_id, records = inspect_checkpoint(final, job, self.rows, outcome)
         with closing(sqlite3.connect(final)) as db:
             meta = _metadata(db)

@@ -49,6 +49,7 @@ from .modal_connection import (
 )
 from .production import ProductionConfig, worker_bundle_sha256, worker_compatibility_sha256
 from .production_media import approved_target
+from .production_recovery import PUBLIC_HTTPS, is_public_https
 
 
 logger = logging.getLogger(__name__)
@@ -1120,12 +1121,46 @@ def _assert_update_idle(client, ledger, app_id, environment, *, jobs=None, funct
     return records
 
 
+def switch_to_public_https(client, sdk, profile, directory, identity, *, via):
+    """Move a list scope to the public HTTPS media policy (PO 2026-12-11), keeping approval and its end.
+
+    Called only once the deployed worker is this Desktop's own (it knows the policy), never for a paused job's
+    scope. Writes an audit record first (previous hosts and both scope hashes), then the Secret, then the local
+    profile; a failure leaves the list scope in force on both sides or is reported, never silent."""
+    cfg = profile.config
+    new_cfg = replace(cfg, media_hosts=(PUBLIC_HTTPS,))
+    switched = replace(profile, config=new_cfg)
+    now = datetime.now(timezone.utc)
+    audit_id = "audit-" + uuid.uuid4().hex
+    audit = {"id": audit_id, "kind": "media_policy", "media_policy": "public_https", "via": via,
+             "confirmed_at": now.isoformat(), "workspace": profile.workspace, "profile_id": profile.id,
+             "app": cfg.modal_app, "environment": cfg.modal_environment, "approval": cfg.written_approval,
+             "expires_at": profile.expires_at.isoformat(), "media_hosts": [PUBLIC_HTTPS],
+             "previous_media_hosts": list(cfg.media_hosts), "previous_scope_sha256": scope_sha(cfg),
+             "scope_sha256": scope_sha(new_cfg), **(identity or {})}
+    _atomic_write_text(Path(directory) / "modal-scope-audit" / f"{audit_id}.json", json.dumps(audit, indent=2))
+    try:
+        secret = sdk.Secret.from_name(f"{cfg.modal_app}-scope", environment_name=cfg.modal_environment, client=client)
+        secret.update(_scope_payload(switched))
+    except Exception as exc:
+        raise ConnectionError("SCOPE_SECRET_SETUP_FAILED", stage="scope_secret", error_type=_safe_exc_name(exc),
+                              detail=_sanitize_modal_error_detail(exc)) from None
+    logger.info("Media policy: public HTTPS (scope %s -> %s, audit %s)", audit["previous_scope_sha256"][:12],
+                audit["scope_sha256"][:12], audit_id)
+    return save_profile_entry(directory, profile_id=profile.id, workspace=profile.workspace, scope=new_cfg,
+                              expires_at=profile.expires_at.isoformat(), replace=True)
+
+
 def update_existing_worker(profile, credentials, *, expected_deployment, on_verified=None, abandoned=None,
-                           confirmed=None, on_guard_records=None, local_session=None):
+                           confirmed=None, on_guard_records=None, local_session=None, directory=None):
     """Upgrade code only, using the pre-existing scope and storage without bootstrapping GPU.
 
     ``on_guard_records`` receives the attempts the guard let through by reconciliation or operator confirmation,
-    before anything is written to Modal; if it raises (e.g. the audit log cannot be written), nothing is deployed."""
+    before anything is written to Modal; if it raises (e.g. the audit log cannot be written), nothing is deployed.
+
+    ``directory`` (the Desktop's profile folder): once the new worker is deployed and verified on the old scope, a
+    list scope moves to the public HTTPS media policy (``switch_to_public_https``), and ``on_verified`` then
+    receives the switched profile as a third argument."""
     from .modal_connection import connect
 
     _require_workspace_setup_approval(profile)
@@ -1136,7 +1171,7 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
     expected_bundle = worker_bundle_sha256()
     client = sdk.Client.from_credentials(*credentials)
     try:
-        _role_and_identity(client, profile.workspace)
+        person = _role_and_identity(client, profile.workspace)
         identity = lookup_deployment(client, app, env)
         if identity != expected_deployment:
             raise ConnectionError("DEPLOYMENT_CHANGED")
@@ -1198,22 +1233,32 @@ def update_existing_worker(profile, credentials, *, expected_deployment, on_veri
         if expected_config is not None and not deployment_config_matches(new_probe, scope_sha(cfg), expected_worker,
                                                                          expected_config):
             raise config_mismatch_error()  # The deployment did not take the requested configuration.
-        transport = connect(profile, credentials, sdk=sdk, expected_worker_sha256=expected_worker)
+        active = profile
+        # Only a Desktop-managed scope (Thiết lập AI, audit-…) moves; an externally approved scope keeps its list.
+        if directory is not None and cfg.written_approval.startswith("audit-") and not is_public_https(cfg.media_hosts):
+            active = switch_to_public_https(client, sdk, profile, directory, person, via="update_ai")
+            verify_scope_and_worker(new_probe, scope_sha(active.config), expected_worker,
+                                    expected_bundle_sha256=expected_bundle)
+        transport = connect(active, credentials, sdk=sdk, expected_worker_sha256=expected_worker)
         try:
             if ((transport.binding["app_id"], transport.binding["deployment_version"]) != current
                     or transport.binding["scope_function_id"] != new_probe.object_id):
                 raise ConnectionError("DEPLOYMENT_CHANGED")
             if transport.worker_sha256 != expected_worker or transport.worker_bundle_sha256 != expected_bundle:
                 raise ConnectionError("WORKER_BUNDLE_MISMATCH", stage="scope_probe")
-            inspection = inspect_workspace(profile, credentials, sdk=sdk)
+            inspection = inspect_workspace(active, credentials, sdk=sdk)
             if on_verified is not None:
-                on_verified(transport, inspection)
+                if active is profile:
+                    on_verified(transport, inspection)
+                else:
+                    on_verified(transport, inspection, active)
                 transport = None  # The adapter owns the newly verified client now.
         finally:
             if transport is not None:
                 close_client(transport.client)
         return {"inspection": inspection, "deployment_version": current[1], "guard_records": len(records or ()),
-                "compatibility_sha256": expected_worker, "bundle_sha256": expected_bundle}
+                "compatibility_sha256": expected_worker, "bundle_sha256": expected_bundle,
+                "media_policy": "public_https" if is_public_https(active.config.media_hosts) else "host_list"}
     finally:
         close_client(client)
 
@@ -1248,7 +1293,12 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
                 or tuple(sorted(set(hosts))) != tuple(sorted(cfg.media_hosts))):
             raise ConnectionError("RESUMABLE_JOB_SCOPE_LOCKED", stage="update_guard")
 
-    effective_hosts = tuple(sorted(set(hosts))) if hosts else (AUTO_POLICY_HOST,)
+    if keep_deployment or action != "setup_ai":
+        effective_hosts = tuple(sorted(set(hosts))) if hosts else (AUTO_POLICY_HOST,)
+    else:
+        # Thiết lập AI always ends on this Desktop's worker (verified below, deployed when older), which fetches from
+        # every public HTTPS host: no host list is asked or kept (PO 2026-12-11).
+        effective_hosts = (PUBLIC_HTTPS,)
 
     client = sdk.Client.from_credentials(*credentials)
     try:
@@ -1276,9 +1326,11 @@ def guided_setup(profile, credentials, *, directory, action, hosts=(), upload_sh
                  "confirmed_at": now.isoformat(), "expires_at": approved.expires_at.isoformat(),
                  "workspace": profile.workspace, "profile_id": profile.id, "app": cfg.modal_app,
                  "environment": cfg.modal_environment, "action": action, "media_hosts": list(effective_hosts),
+                 "media_policy": "public_https" if PUBLIC_HTTPS in effective_hosts else "host_list",
                  "input_sha256": upload_sha256, "max_seconds": cfg.max_seconds,
                  "confirmed_compute_authority": True,
-                 "confirmed_data_authority": bool(set(effective_hosts) - {AUTO_POLICY_HOST}), **identity}
+                 "confirmed_data_authority": bool(set(effective_hosts) - {AUTO_POLICY_HOST}),
+                 "scope_sha256": scope_sha(approved.config), **identity}
         _atomic_write_text(directory / "modal-scope-audit" / f"{audit_id}.json", json.dumps(audit, indent=2))
 
         storage = current.get("storage") or {}

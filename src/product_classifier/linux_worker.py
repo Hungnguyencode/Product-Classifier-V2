@@ -11,6 +11,7 @@ from .engine_v2 import _lease
 from .production import INPUT_LIMIT, ProductionConfig, _worker_files
 from .production_artifacts import ARTIFACT_LIMIT, SCOPE, publish
 from .production_media import approved_target
+from .production_recovery import is_public_https
 from .remote_artifacts import json_bytes, sha256
 
 TARGET = "standalone_linux"
@@ -37,11 +38,13 @@ def validate_attempt(job, data, admin, *, target=TARGET):
             or len(rows) != job["row_count"]):
         raise ValueError("Input rows do not match the attempt")
     auto_fallback = job.get("media_policy") == "auto_https_fallback"
+    # Public HTTPS policy: every URL is checked per request by the transport and a refused one fails only its row.
+    public = is_public_https(admin.media_hosts)
     for row in rows:
         if (not isinstance(row, dict) or row.keys() != set(SOURCE_FIELDS)
                 or any(not isinstance(value, str) for value in row.values())):
             raise ValueError("Expected six validated source fields per row")
-        if not auto_fallback:
+        if not auto_fallback and not public:
             for item in row["designs"].split("|") + [row["thumbnail"]]:
                 if item.strip():
                     approved_target(item.strip(), admin.media_hosts)

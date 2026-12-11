@@ -85,7 +85,6 @@
     AUTH_CANCELLED: "Đã hủy phiên đăng nhập Modal qua trình duyệt.",
     BROWSER_AUTH_FAILED: "Đăng nhập Modal qua trình duyệt không thành công. Thử lại hoặc dùng cửa sổ chứng thực cục bộ.",
     APPROVAL_REQUIRED: "Hồ sơ này chưa được phê duyệt dùng AI. Owner hoặc Manager của workspace nhấn Thiết lập AI để xác nhận.",
-    MEDIA_SCOPE_REQUIRED: "Tệp này có nguồn ảnh HTTPS chưa được xác nhận. Owner/Manager tick xác nhận trong hộp thoại Thiết lập AI; ứng dụng tự kết nối lại sau đó, rồi bạn nhấn chạy lại.",
     WORKSPACE_ADMIN_REQUIRED: "Cần tài khoản Owner hoặc Manager của workspace trên Modal.",
     INVALID_SCOPE_SOURCES: "Nguồn ảnh trong tệp không hợp lệ.",
     MULTIPLE_AI_DEPLOYMENTS: "Workspace có nhiều ứng dụng AI. Chọn đích trong Nâng cao.",
@@ -123,7 +122,10 @@
     MEDIA_UNREACHABLE: "Không truy cập hoặc tải được tệp ảnh sản phẩm.",
     NO_DECODABLE_MEDIA: "Không giải mã được bất kỳ ảnh thiết kế hay ảnh thu nhỏ nào.",
     NO_VALID_INFERENCE: "Mô hình không trả về kết quả hợp lệ.",
-    MEDIA_ERROR: "Có ít nhất một đường dẫn ảnh gặp lỗi khi tải hoặc giải mã."
+    MEDIA_ERROR: "Có ít nhất một đường dẫn ảnh gặp lỗi khi tải hoặc giải mã.",
+    MEDIA_ADDRESS_BLOCKED: "Nguồn ảnh bị chặn: tên miền trỏ tới địa chỉ nội bộ hoặc không công khai (localhost, mạng riêng, loopback, link-local, metadata).",
+    MEDIA_URL_BLOCKED: "Nguồn ảnh bị chặn: chỉ tải qua HTTPS cổng 443, không chấp nhận URL có tài khoản/mật khẩu, URL sai dạng hoặc chuyển hướng không hợp lệ.",
+    MEDIA_HOST_NOT_APPROVED: "Nguồn ảnh nằm ngoài danh sách tên miền của worker cũ trên Modal. Owner/Manager bấm Cập nhật AI để chuyển sang chế độ mọi tên miền HTTPS công khai."
   };
 
   const PRIMARY_EXPORT_SPECS = [
@@ -868,17 +870,12 @@
   }
 
   const AUTO_POLICY_HOST = "policy.auto-https.internal";
+  const PUBLIC_HTTPS_POLICY = "policy.public-https.internal";
+  const PUBLIC_HTTPS_VI = "Mọi tên miền HTTPS công khai (cổng 443); địa chỉ nội bộ, localhost, link-local và metadata luôn bị chặn";
+  const hostLabel = (host) => host === PUBLIC_HTTPS_POLICY ? PUBLIC_HTTPS_VI
+    : host === AUTO_POLICY_HOST ? "Chính sách tự động (HTTPS đã thẩm định)" : host;
   const OBSERVE_ONLY_VI = "Phê duyệt AI đã hết hạn. Kết nối giới hạn: chỉ theo dõi và tải kết quả của phiên đã gửi, không gửi hay tiếp tục phiên. Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày rồi Tiếp tục phiên.";
 
-  // A guided (Thiết lập AI) profile runs a file only when every HTTPS media host in it was confirmed. The backend
-  // enforces this on start; the UI uses the same rule to offer the confirmation before the user presses start.
-  function draftNeedsMediaScope(profileId) {
-    const profile = (state.modalConnection.profiles || []).find((p) => p.profile_id === profileId);
-    const hosts = state.importDraft.validated?.media_sources?.hosts?.map((item) => item.hostname) || [];
-    if (!profile?.approval?.guided || !hosts.length) return false;
-    const scope = profile.media_hosts || [];
-    return scope.includes(AUTO_POLICY_HOST) || hosts.some((host) => !scope.includes(host));
-  }
 
   function selectedInspection() {
     const id = $("modalProfileSelect")?.value;
@@ -971,7 +968,8 @@
     if (action === "update_ai") {
       $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Cập nhật AI</h2>
         <p>${escapeHtml(insp.actual_workspace)} · ${escapeHtml(insp.deployment.app)} / ${escapeHtml(insp.environment.target)}</p>
-        <p>Cập nhật worker có thể phát sinh phí dựng image. Phạm vi, model cache và dữ liệu giữ nguyên.</p>`;
+        <p>Cập nhật worker có thể phát sinh phí dựng image. Phê duyệt, thời hạn, model cache và dữ liệu giữ nguyên.</p>
+        <p>Sau khi cập nhật, worker tải ảnh từ ${escapeHtml(PUBLIC_HTTPS_VI.charAt(0).toLowerCase() + PUBLIC_HTTPS_VI.slice(1))}. Không cần xác nhận nguồn ảnh theo từng tệp nữa; thay đổi này được ghi vào nhật ký kiểm toán.</p>`;
       state.modalOnboarding.confirmation = { action, insp, draft: null, hosts: [] };
       $("modalScopeDialog").showModal();
       return;
@@ -981,19 +979,18 @@
     // Paused jobs: the renewal keeps exactly their media hosts and worker so each can continue from its checkpoint.
     const paused = record?.paused_jobs || [];
     const pausedHosts = [...new Set(paused.flatMap((job) => job.media_hosts || []))].sort();
-    const hosts = paused.length ? [] : (draft?.media_sources?.hosts?.map(item => item.hostname) || []);
+    const hosts = [];  // PO 2026-12-11: no per-file host confirmation; the worker accepts every public HTTPS host.
     const expiredAt = record?.expires_at;
     const mc = state.modalConnection;
     const connectedHere = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id && !mc.reconcile_only;
-    const scopeOnly = connectedHere && hosts.length > 0 && !insp.approval_expired;
-    $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">${scopeOnly ? "Xác nhận nguồn ảnh" : "Thiết lập AI cho Modal"}</h2>
+    $("modalScopeDialogBody").innerHTML = `<h2 class="card-title">Thiết lập AI cho Modal</h2>
       <p>Workspace: <strong>${escapeHtml(insp.actual_workspace)}</strong></p>
       ${connectedHere ? "<p>Ứng dụng tạm ngắt kết nối trong lúc xác nhận rồi tự kết nối lại. Lịch sử phiên và kết quả giữ nguyên. Phê duyệt được tính lại 7 ngày từ lúc xác nhận.</p>" : ""}
-      ${insp.approval_expired ? `<p><strong>Gia hạn phê duyệt.</strong> Phê duyệt trước đã hết hạn${expiredAt ? ` lúc ${escapeHtml(formatTimestampVi(expiredAt))}` : ""}. Xác nhận lại để dùng AI thêm 7 ngày.${paused.length ? "" : " Không cần nhập tệp: nếu tệp chạy sau có nguồn ảnh mới, ứng dụng hỏi xác nhận ngay lúc bạn nhấn chạy. Nếu worker trên Modal là phiên bản cũ, bước này cũng cập nhật worker (không tải lại model)."}</p>` : ""}
-      ${paused.length ? `<p><strong>${paused.length} phiên đang tạm dừng</strong> (${paused.map((job) => escapeHtml(job.job_id)).join(", ")}). Gia hạn giữ nguyên nguồn ảnh và worker của phiên để bạn bấm <strong>Tiếp tục</strong> từ checkpoint, không tạo phiên mới.${draft ? " Tệp đang nhập không dùng ở bước này." : ""}</p><details open><summary>Nguồn ảnh giữ nguyên (${pausedHosts.length})</summary><ul class="onboarding-notes-list">${pausedHosts.map(host => `<li>${host === AUTO_POLICY_HOST ? "Chính sách tự động (HTTPS đã thẩm định)" : escapeHtml(host)}</li>`).join("")}</ul></details>` : ""}
+      ${insp.approval_expired ? `<p><strong>Gia hạn phê duyệt.</strong> Phê duyệt trước đã hết hạn${expiredAt ? ` lúc ${escapeHtml(formatTimestampVi(expiredAt))}` : ""}. Xác nhận lại để dùng AI thêm 7 ngày.${paused.length ? "" : " Không cần nhập tệp. Nếu worker trên Modal là phiên bản cũ, bước này cũng cập nhật worker (không tải lại model)."}</p>` : ""}
+      ${paused.length ? `<p><strong>${paused.length} phiên đang tạm dừng</strong> (${paused.map((job) => escapeHtml(job.job_id)).join(", ")}). Gia hạn giữ nguyên nguồn ảnh và worker của phiên để bạn bấm <strong>Tiếp tục</strong> từ checkpoint, không tạo phiên mới.${draft ? " Tệp đang nhập không dùng ở bước này." : ""}</p><details open><summary>Nguồn ảnh giữ nguyên (${pausedHosts.length})</summary><ul class="onboarding-notes-list">${pausedHosts.map(host => `<li>${escapeHtml(hostLabel(host))}</li>`).join("")}</ul></details>` : ""}
       <p>Ứng dụng chỉ triển khai và tải 4 model khi cần. Có thể phát sinh phí Modal.</p>
-      ${hosts.length ? `<details open><summary>${hosts.length} nguồn HTTPS từ tệp đã chọn sẽ thay phạm vi hiện tại</summary><ul class="onboarding-notes-list">${hosts.map(host => `<li>${escapeHtml(host)}</li>`).join("")}</ul></details>` : insp.approval_expired || paused.length ? "" : "<p>Thiết lập hạ tầng trước. Nguồn ảnh cần được xác nhận sau khi nhập tệp.</p>"}
-      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận chi phí và ${hosts.length || paused.length ? "các nguồn dữ liệu trên" : insp.approval_expired ? "việc gia hạn dùng AI" : "việc thiết lập hạ tầng"}.</label>`;
+      ${paused.length ? "" : `<p>Nguồn ảnh: ${escapeHtml(PUBLIC_HTTPS_VI)}. Dòng có nguồn ảnh bị chặn ra FAILED kèm lý do.</p>`}
+      <label><input id="setupAckCheckbox" type="checkbox"> Tôi có quyền của công ty để xác nhận chi phí và ${paused.length ? "các nguồn dữ liệu trên" : insp.approval_expired ? "việc gia hạn dùng AI" : "việc thiết lập hạ tầng và nguồn ảnh trên"}.</label>`;
     state.modalOnboarding.confirmation = { action: "setup_ai", insp, draft, hosts, useDraft: !paused.length };
     $("modalScopeDialog").showModal();
   }
@@ -1038,12 +1035,6 @@
           if (selectedInspection()?.profile_id === job.profile_id) {
             await performModalConnectionAction("select", { profile_id: job.profile_id });
           }
-        }
-        const resumeStart = state.modalOnboarding.resumeStartAfterScope;
-        state.modalOnboarding.resumeStartAfterScope = false;
-        if (resumeStart && job.state === "COMPLETED" && canStartAI() && state.importDraft.validated) {
-          switchView("new");
-          showToast("Đã xác nhận nguồn ảnh và kết nối lại. Nhấn chạy để bắt đầu phiên.", "");
         }
         renderCloudConnection();
         updateStartButtonsAvailability();
@@ -1759,18 +1750,6 @@
     }
   }
 
-  async function openMediaScopeConfirmation() {
-    const mc = state.modalConnection;
-    const sel = $("modalProfileSelect");
-    if (mc.state !== "CONNECTED" || !mc.profile_id || !sel) return;
-    sel.value = mc.profile_id;
-    switchView("settings");
-    if (selectedInspection()?.profile_id !== mc.profile_id) await handleModalInspectProfile(mc.profile_id, { keepError: true });
-    if (selectedInspection()?.profile_id !== mc.profile_id) return;
-    state.modalOnboarding.resumeStartAfterScope = true;
-    openScopeDialog("setup_ai");
-  }
-
   async function handleStartEngineJob() {
     const val = state.importDraft.validated;
     if (!val || state.submitting || !canStartAI()) return;
@@ -1804,7 +1783,6 @@
           await loadModalConnection();
           await loadAdminConfig();
         }
-        if (data.error === "MEDIA_SCOPE_REQUIRED") await openMediaScopeConfirmation();
         return;
       }
       state.viewedJob = {
@@ -2871,9 +2849,7 @@ Gõ đúng mã phiên để xác nhận:`, "");
         const connected = mc.state === "CONNECTED" && mc.profile_id === insp.profile_id && !mc.reconcile_only;
         const outdated = insp.readiness_state === "WORKER_VERSION_MISMATCH";
         const ready = insp.infrastructure_ready && insp.worker_compatible !== false;
-        const needsScope = connected && draftNeedsMediaScope(insp.profile_id);
         const title = !insp.workspace_matches ? formatModalError(insp.readiness_state)
-          : needsScope && canStartAI() ? "Đã kết nối · Tệp đã nhập có nguồn ảnh mới cần Owner/Manager xác nhận"
           : connected ? (canStartAI() ? "Đã kết nối · Sẵn sàng phân loại AI"
             : (outdated ? "Đã kết nối · Cần cập nhật AI để gửi phiên mới" : "Đã kết nối · Chưa thể gửi phiên mới"))
             : insp.approval_expired ? "Phê duyệt AI đã hết hạn · Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày"
@@ -2881,9 +2857,7 @@ Gõ đúng mã phiên để xác nhận:`, "");
               : ready && insp.approval_ready === false ? "Chưa được phê duyệt dùng AI · Owner/Manager nhấn Thiết lập AI"
               : ready ? "Đã có hạ tầng AI · Nhấn Kết nối để sử dụng"
               : "Chưa có hạ tầng AI · Nhấn Thiết lập AI";
-        const button = !locked && needsScope && !updateAvail && insp.workspace_matches
-          ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="setup_ai">Xác nhận nguồn ảnh</button>`
-          : !locked && (!connected || updateAvail) && insp.workspace_matches && (!ready || !insp.approval_ready || insp.approval_expired || state.importDraft.validated)
+        const button = !locked && (!connected || updateAvail) && insp.workspace_matches && (!ready || !insp.approval_ready || insp.approval_expired || state.importDraft.validated)
           ? `<button type="button" class="btn btn-primary btn-sm" data-setup-action="${outdated ? "update_ai" : "setup_ai"}">${outdated ? "Cập nhật AI" : "Thiết lập AI"}</button>` : "";
         inspBox.innerHTML = `<div class="onboarding-panel">
           <div class="onboarding-panel-header"><strong>${escapeHtml(insp.actual_workspace || insp.expected_workspace)}</strong><span>${escapeHtml(title)}</span></div>
@@ -2991,7 +2965,9 @@ Gõ đúng mã phiên để xác nhận:`, "");
     if (cfg.production_authorized) {
       badge.className = "badge badge-per";
       badge.textContent = `Đã cấp quyền AI thật (${providerName})`;
-      note.textContent = `Hệ thống sẵn sàng chạy AI thật trên ${providerName} (${gpuLabel}) với ${cfg.media_hosts_count} tên miền HTTPS được phê duyệt.`;
+      note.textContent = (cfg.media_hosts || []).includes(PUBLIC_HTTPS_POLICY)
+        ? `Hệ thống sẵn sàng chạy AI thật trên ${providerName} (${gpuLabel}). Nguồn ảnh: ${PUBLIC_HTTPS_VI}.`
+        : `Hệ thống sẵn sàng chạy AI thật trên ${providerName} (${gpuLabel}) với ${cfg.media_hosts_count} tên miền HTTPS được phê duyệt.`;
     } else if (cfg.remote_configured) {
       badge.className = "badge badge-teal";
       badge.textContent = "Đã cấp quyền kiểm thử C03";
@@ -3007,7 +2983,7 @@ Gõ đúng mã phiên để xác nhận:`, "");
     if ($("c03StartBtn")) $("c03StartBtn").disabled = !cfg.remote_configured;
 
     const hosts = Array.isArray(cfg.media_hosts) && cfg.media_hosts.length
-      ? cfg.media_hosts.join(", ")
+      ? cfg.media_hosts.map(hostLabel).join(", ")
       : "Chưa khai báo";
     $("settingsBackendSummary").innerHTML = `
       <dt>Nhà cung cấp</dt><dd><strong>${escapeHtml(providerName)}</strong>${rawProvider === "modal" && cfg.modal_app ? ` (${escapeHtml(cfg.modal_app)} / ${escapeHtml(cfg.modal_environment || "main")})` : ""}</dd>
@@ -3103,11 +3079,7 @@ Gõ đúng mã phiên để xác nhận:`, "");
       });
     });
 
-    $("modalScopeCancelBtn")?.addEventListener("click", () => {
-      state.modalOnboarding.resumeStartAfterScope = false;
-      $("modalScopeDialog").close();
-    });
-    $("modalScopeDialog")?.addEventListener("cancel", () => { state.modalOnboarding.resumeStartAfterScope = false; });
+    $("modalScopeCancelBtn")?.addEventListener("click", () => $("modalScopeDialog").close());
     $("modalScopeConfirmBtn")?.addEventListener("click", handleWorkspaceSetupStart);
 
     // Cloud Connection Management & Account Onboarding controls

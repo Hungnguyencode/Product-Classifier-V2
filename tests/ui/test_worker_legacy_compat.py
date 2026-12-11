@@ -22,14 +22,19 @@ class Probe:
 def test_candidates_start_with_current_and_pin_released_worker():
     candidates = worker_compatibility_candidates()
     assert candidates[0] == worker_compatibility_sha256() and candidates[1:] == LEGACY_WORKER_SHA256[::-1]
-    # RC.28: the newest released worker (RC.27, production v21) is the first legacy probe, not the fifteenth.
-    assert candidates[1] == "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109"
+    # The newest released worker (RC.28, production v22) is the first legacy probe, then RC.27 (v21).
+    assert candidates[1] == "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b"
+    assert candidates[2] == "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109"
 
 
-def test_a_new_machine_reaches_the_rc27_worker_with_two_probes():
-    probe = Probe("997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109")
+@pytest.mark.parametrize(("worker", "calls"), [
+    ("712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b", 2),  # Production v22.
+    ("997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109", 3),  # Production v21.
+])
+def test_a_new_machine_reaches_the_released_workers_newest_first(worker, calls):
+    probe = Probe(worker)
     assert verify_scope_and_worker(probe, "s" * 64, worker_compatibility_candidates()) == probe.own
-    assert len(probe.calls) == 2
+    assert len(probe.calls) == calls
 
 
 def test_released_v6_worker_is_accepted_and_pinned_by_its_own_fingerprint():
@@ -138,11 +143,10 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     previously deployed fingerprint to LEGACY_WORKER_SHA256 (so deployed workers stay accepted) and update this pin."""
     from product_classifier.production import LEGACY_WORKER_BUNDLE_SHA256, worker_bundle_sha256
 
-    # RC.28 release worker (full fingerprint, the value Cập nhật AI deploys). Research values 13869db2..., 083e96c2...
-    # and 8c29b5c0... ran only on deleted staging apps or never deployed: none is a legacy worker. Adds to RC.27:
-    # warm-reuse rework, load-time weight baseline, GPU-fault handling, per-step setup telemetry (fast_v2/telemetry.py)
-    # and the parallel Desktop checks; Modal-side only, so the job bundle is RC.27's.
-    assert worker_compatibility_sha256() == "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b"
+    # RC.29 release worker (v23, full fingerprint, the value Cập nhật AI deploys). Adds to RC.28 (v22, 712edee4...):
+    # the public HTTPS media policy and blocked-row reasons (production_recovery.py, modal_background.py, linux_worker.py);
+    # Modal-side only, so the job bundle is RC.27's and RC.28's.
+    assert worker_compatibility_sha256() == "bc677a2a496b3afed54dbf963e96eed3a4d491e0bbc7ea89cd6ceb3b2cdc2830"
     v8 ="a350afa33f1815f44e463efe0a0c8b4fac9617f6e0c0745be850257353699dfd"
     rc25 = "39f90a4ee65a732ce7bb487b6d9b3f47b0013f30a2fb6157d691533f3c73f4bd"  # Deployed before the fast engine.
     previous_bundle = "f0393884a4070175c335d97229ef5748865faefd6a507f75529db4bcebaf32d8"
@@ -188,6 +192,9 @@ def test_worker_fingerprint_change_must_be_released_deliberately():
     # current job bundle, so jobs prepared or paused on RC.27 resume on the updated worker.
     rc27 = "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109"
     assert rc27 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[rc27] == worker_bundle_sha256()
+    # RC.29 likewise: production v22 stays accepted and shares the bundle (new Desktop submits to v22 or v23).
+    rc28 = "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b"
+    assert rc28 in LEGACY_WORKER_SHA256 and LEGACY_WORKER_BUNDLE_SHA256[rc28] == worker_bundle_sha256()
 
 
 def test_job_bundle_fingerprint_requires_updated_worker_for_new_jobs():

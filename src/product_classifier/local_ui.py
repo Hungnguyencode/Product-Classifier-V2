@@ -1807,7 +1807,7 @@ def create_server(
                         auto_resume=body.get("auto_resume"),
                     )
                 except PermissionError as exc:
-                    code = "MEDIA_SCOPE_REQUIRED" if str(exc) == "MEDIA_SCOPE_REQUIRED" else "No authorized Modal connection"
+                    code = "No authorized Modal connection"
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": code})
                     return
                 except RuntimeError as exc:

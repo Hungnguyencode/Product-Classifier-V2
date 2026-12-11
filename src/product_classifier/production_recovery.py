@@ -15,16 +15,117 @@ import ssl
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from threading import local
 
 from .config import V1Config
 from pathlib import Path
 from .media import MediaLoader, image_formats
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
-from .production_media import ApprovedMedia, MediaAccessError, MediaResponseError
+from .production_media import (ApprovedMedia, MediaAccessError, MediaResponseError, _normalize_verified_url,
+                               _PublicHTTPS, _retry_after)
 from .remote_artifacts import sha256
+
+# RC.29 media policy (PO 2026-12-11). A scope whose media_hosts is exactly this one name lets the worker fetch from
+# every public HTTPS host (port 443) instead of an exact host list. Every request, redirects included (at most 4
+# requests), is still checked again: https only, port 443, no userinfo or fragment, and every address the name
+# resolves to must be global (no localhost, private, loopback, link-local or metadata address); the connection goes
+# to the checked address, so a second DNS answer cannot redirect it (no DNS rebinding). The name is part of the
+# scope, so the scope hash says which policy a worker ran under. A list scope behaves exactly as in v22.
+# Kept here, not in production_media: production_media is part of the job bundle, which stays as in v22.
+PUBLIC_HTTPS = "policy.public-https.internal"
+# Per-row reasons added to a FAILED row when its media was refused by the transport guard (no URL is recorded).
+MEDIA_ADDRESS_BLOCKED = "MEDIA_ADDRESS_BLOCKED"  # The host resolves to a non-public address.
+MEDIA_URL_BLOCKED = "MEDIA_URL_BLOCKED"  # Not https on port 443, userinfo, fragment, malformed, or a bad redirect.
+MEDIA_HOST_NOT_APPROVED = "MEDIA_HOST_NOT_APPROVED"  # List scope only: the host is not on the list.
+BLOCK_CODES = (MEDIA_ADDRESS_BLOCKED, MEDIA_URL_BLOCKED, MEDIA_HOST_NOT_APPROVED)
+
+
+def is_public_https(hosts):
+    hosts = frozenset(hosts)
+    if PUBLIC_HTTPS in hosts and len(hosts) != 1:
+        raise ValueError("The public HTTPS media policy cannot be combined with a host list")
+    return PUBLIC_HTTPS in hosts
+
+
+def public_target(url):
+    """The checks of ``approved_target`` without the host list: any host, https, port 443."""
+    if not isinstance(url, str) or "\\" in url or any(ord(char) <= 32 or ord(char) == 127 for char in url):
+        raise MediaAccessError("Invalid media URL")
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise MediaAccessError("Invalid media URL") from None
+    if (parts.scheme != "https" or not host or host == PUBLIC_HTTPS or port not in (None, 443)
+            or parts.username is not None or parts.password is not None or parts.fragment):
+        raise MediaAccessError("Media URL is not a public HTTPS URL")
+    return parts
+
+
+class PublicMedia(ApprovedMedia):
+    """``ApprovedMedia`` for the public HTTPS policy: the same request, limits and address guard on every hop."""
+
+    def __init__(self, byte_limit):
+        super().__init__((PUBLIC_HTTPS,), byte_limit)
+
+    @contextmanager
+    def open_response(self, url):
+        for hop in range(4):
+            parts = public_target(url)
+            if hop == 0:
+                url = _normalize_verified_url(url, parts)
+                parts = public_target(url)
+            connection = _PublicHTTPS(parts.hostname, timeout=35)  # Resolves, checks and pins a global address.
+            try:
+                target = parts.path or "/"
+                if parts.query:
+                    target += "?" + parts.query
+                connection.request("GET", target, headers={"Accept": "image/*,application/pdf"})
+                response = connection.getresponse()
+                if response.status in (301, 302, 303, 307, 308):
+                    redirect = response.getheader("Location")
+                    if not redirect:
+                        raise MediaResponseError("invalid_redirect", "Media redirect has no destination")
+                    url = urljoin(url, redirect)
+                    continue
+                if response.status != 200:
+                    reason = {401: "access_denied", 403: "access_denied", 404: "not_found",
+                              410: "not_found", 429: "rate_limited"}.get(
+                        response.status, "server_unavailable" if response.status in (500, 502, 503, 504) else "http_error")
+                    raise MediaResponseError(reason, "Media server returned a non-success status",
+                                             retry_after=_retry_after(response) if response.status in (429, 503) else None)
+                yield response
+                return
+            finally:
+                connection.close()
+        raise MediaResponseError("invalid_redirect", "Media redirect limit exceeded")
+
+
+def media_transport(hosts, byte_limit):
+    return PublicMedia(byte_limit) if is_public_https(hosts) else ApprovedMedia(hosts, byte_limit)
+
+
+def block_code(exc, url, hosts):
+    """Why the transport guard refused a URL, or None for any other failure (network, HTTP, decode, budget)."""
+    if type(exc) is not MediaAccessError:  # Budget/selection subclasses and every non-guard error.
+        return None
+    message = str(exc)
+    if message == "Media host has a non-public address":
+        return MEDIA_ADDRESS_BLOCKED
+    if message not in ("Invalid media URL", "Media URL is outside the approved HTTPS hosts",
+                       "Media URL is not a public HTTPS URL"):
+        return None
+    if PUBLIC_HTTPS not in hosts:
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname
+        except ValueError:
+            return MEDIA_URL_BLOCKED
+        if host and host not in hosts and parts.scheme in ("http", "https"):
+            return MEDIA_HOST_NOT_APPROVED
+    return MEDIA_URL_BLOCKED
 
 RECOVERY_DELAYS = (2, 8, 20)  # Seconds before attempts 2..4 (each attempt already follows V1 HTTPS rules).
 RECOVERY_SECONDS = 1800       # Time budget for one Recovery pass in one container.
@@ -108,7 +209,8 @@ def rewrite_url(url, hosts):
     try:
         parts = urlsplit(url)
         host = parts.hostname
-        if (not host or host not in hosts or parts.port not in (None, 80, 443) or parts.username is not None
+        if (not host or (host not in hosts and PUBLIC_HTTPS not in hosts) or host == PUBLIC_HTTPS
+                or parts.port not in (None, 80, 443) or parts.username is not None
                 or parts.password is not None or parts.fragment or "\\" in url
                 or any(ord(char) <= 32 or ord(char) == 127 for char in url)):
             return None
@@ -131,8 +233,9 @@ class RecoveryMedia:
     def __init__(self, hosts, *, retry_sources=None, sleep=time.sleep, jitter=random.random,
                  seconds=RECOVERY_SECONDS, clock=time.monotonic, large_sources=None, source_indices=None):
         config = V1Config()
-        transport = ApprovedMedia(hosts, config.max_download_bytes)
+        transport = media_transport(hosts, config.max_download_bytes)
         self.transport = transport
+        self.blocked = {}  # Original row index -> guard codes, for rows that end without any decodable media.
         self.media = MediaLoader(config)
         self.media.fetch_bytes = self._fetch
         self._decode = self.media.bytes_to_images
@@ -157,11 +260,15 @@ class RecoveryMedia:
     def _fetch(self, url):
         ref = sha256(url.encode("utf-8"))
         if self.retry_sources is None:
-            if rewrite_url(url, self.transport.hosts):
+            rewritable = rewrite_url(url, self.transport.hosts)
+            if rewritable:
                 self._local.transient.add(ref)  # Eligible only if the row ends without any decodable media.
             try:
                 return self.transport.fetch(url)
             except Exception as exc:
+                code = None if rewritable else block_code(exc, url, self.transport.hosts)
+                if code is not None:
+                    self._local.blocked.add(code)
                 if _retryable(exc):
                     self._local.transient.add(ref)
                 if isinstance(exc, MediaResponseError) and exc.reason == "too_large":
@@ -179,6 +286,9 @@ class RecoveryMedia:
                 return self._recover(url, fetch=self._stream_decode, ref=ref), ""
             return self._recover(url, ref=ref)
         except Exception as exc:
+            code = block_code(exc, url, self.transport.hosts)
+            if code is not None and hasattr(self._local, "blocked"):
+                self._local.blocked.add(code)
             if hasattr(self._local, "codes"):
                 self._local.codes.add(_error_code(exc) if self.ledger is None else _tracked_code(exc))
             raise
@@ -338,12 +448,15 @@ class RecoveryMedia:
         self._local.large = set()
         self._local.codes = set()
         self._local.causes = {}
+        self._local.blocked = set()
         self._local.used_large = False
         self._local.index = index if self.source_indices is None else self.source_indices[index]
         if self.retry_sources is not None:
             self._local.approved = self.retry_sources[index]
             self._local.approved_large = self.large_sources[index] if self.large_sources is not None else ()
         loaded = self.media.load_row(index, row)
+        if self._local.blocked and not loaded["artworks"]:
+            self.blocked[self._local.index] = sorted(self._local.blocked)
         if self._local.transient and not loaded["artworks"]:
             self.eligible[index] = sorted(self._local.transient)
             self.causes[index] = {ref: self._local.causes.get(ref, "UNKNOWN") for ref in self.eligible[index]}
@@ -362,6 +475,15 @@ class RecoveryMedia:
                   "decoded": bool(loaded["artworks"]), "streamed": self._local.used_large,
                   "codes": sorted(self._local.codes), **(record or {})}), flush=True)
         return loaded
+
+
+def annotate_blocked(row, codes):
+    """A FAILED row without decodable media gains the guard codes that explain it; any other row is unchanged."""
+    if (row.get("status") != "failed" or row.get("classification") is not None
+            or "NO_DECODABLE_MEDIA" not in row.get("errors", ())):
+        return row
+    extra = [code for code in BLOCK_CODES if code in codes and code not in row["errors"]]
+    return dict(row, errors=[*row["errors"], *extra]) if extra else row
 
 
 def needs_media_recovery(row):

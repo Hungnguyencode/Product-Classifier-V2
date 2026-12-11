@@ -140,6 +140,9 @@ LEGACY_WORKER_SHA256 = (
     # RC.27 (deployment v21, policy C). RC.28 research changed only Modal-side modules (telemetry, opt-in parallel
     # scope check and kernel prewarm): RC.27 jobs, paused ones included, keep their bundle and resume on the new worker.
     "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109",
+    # RC.28 (deployment v22, policy C). RC.29 changed only Modal-side modules (public HTTPS media policy, blocked-row
+    # reasons); the job bundle is unchanged, so this Desktop still submits to v22 (its exact host list applies there).
+    "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b",
 )
 
 
@@ -180,6 +183,8 @@ LEGACY_WORKER_BUNDLE_SHA256 = {
     "4cd1b489595ff1fbfd9b58bf2f7ff031fd4a2d13097f8291b22e8a27f55f399b":
         "3b91e87ffa98d79bb151af9af14df81d4046d2dd69a53bcf3502e38a8e5b8118",
     "997bf661a107c00877ee01dfd4557b63ef79ba1b875baa2a29c51e06939d1109":
+        "0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a",
+    "712edee498d64c7a80fbd99412f1aef39e1742c36b8c4765909ef5fac3ea243b":
         "0b9e1d333c66292d26e602b97d6c43b4a977427e19d8fc85397c13b8c989101a",
 }
 

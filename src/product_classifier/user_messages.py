@@ -18,6 +18,10 @@ ABANDON_CONFIRMATION_REQUIRED = "Cần nhập đúng mã phiên để xác nhậ
 ABANDON_NOT_ALLOWED = ("Chỉ bỏ được phiên đã dừng và đã có kết quả được xác minh. "
                        "Phiên đang chạy hoặc chưa rõ trạng thái phải được Theo dõi trước.")
 REOPEN_NOT_ALLOWED = "Phiên này chưa bị bỏ nên không cần mở lại."
+MEDIA_POLICY_UPDATE_REQUIRED = (
+    "Phạm vi AI của tài khoản này chưa bật nguồn ảnh. Owner/Manager vào Cài đặt và nhấn Cập nhật AI (hoặc Thiết lập AI "
+    "nếu worker đã là bản mới nhất) để bật nguồn ảnh HTTPS công khai, rồi gửi lại. Chưa có dữ liệu nào được gửi."
+)
 APPROVAL_EXPIRED_OBSERVE_ONLY = (
     "Phê duyệt dùng AI của tài khoản này đã hết hạn. Kết nối hiện tại chỉ để theo dõi và tải kết quả của phiên đã "
     "gửi; không gửi phiên mới và không tiếp tục phiên. Owner/Manager nhấn Thiết lập AI để gia hạn 7 ngày, rồi "

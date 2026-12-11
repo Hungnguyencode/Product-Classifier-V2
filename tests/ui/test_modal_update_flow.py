@@ -14,8 +14,9 @@ from product_classifier import modal_connection as mc
 from product_classifier import modal_onboarding as mo
 from product_classifier.local_ui import LocalUIApp, create_server
 from product_classifier.production import (
-    LEGACY_WORKER_SHA256, ProductionBackend, worker_bundle_sha256, worker_compatibility_sha256,
+    LEGACY_WORKER_SHA256, ProductionBackend, ProductionConfig, worker_bundle_sha256, worker_compatibility_sha256,
 )
+from product_classifier.production_recovery import PUBLIC_HTTPS
 from product_classifier.ui_backend import build_managed_modal_engine
 from tests.parity.test_production_backend import HOST, products
 from tests.ui.test_local_ui import _get_json, _post_json
@@ -50,7 +51,7 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
     polls = 0
     monkeypatch.setattr(mo, "UPDATE_CONTAINER_DRAIN_SECONDS", 0.2)
     monkeypatch.setattr(mo, "UPDATE_CONTAINER_POLL_SECONDS", 0.01)
-    deploys, submissions, checked_bundles = [], [], []
+    deploys, submissions, checked_bundles, secret_hosts = [], [], [], []
     key = "a" * 16 + "/a1"
     started = dict(key=key, state="RUNNING", input_sha256="b" * 64, call_id="fc-old", function_id="fu-old")
     entries = {f"submit:{key}": started["input_sha256"], f"run:{key}": started}
@@ -124,7 +125,19 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
         assert environment_name == cfg.modal_environment
         return Handle(function[0] if function else name, client)
 
-    sdk = SimpleNamespace(__name__="modal", exception=modal.exception,
+    class Secret:  # RC.29: Update AI moves the scope to the public HTTPS media policy (PO 2026-12-11).
+        @staticmethod
+        def from_name(name, *, environment_name, client):
+            assert name == f"{cfg.modal_app}-scope" and not client.closed
+            return Secret()
+
+        def update(self, payload):
+            nonlocal scope_hash
+            scope = ProductionConfig(**json.loads(payload["C05_MODAL_ADMIN_JSON"]))
+            secret_hosts.append(list(scope.media_hosts))
+            scope_hash = mc.scope_sha(scope)
+
+    sdk = SimpleNamespace(__name__="modal", exception=modal.exception, Secret=Secret,
                           Client=SimpleNamespace(from_credentials=make_client),
                           Function=SimpleNamespace(from_name=resource),
                           Volume=SimpleNamespace(from_name=resource), Dict=SimpleNamespace(from_name=resource))
@@ -259,10 +272,14 @@ def test_update_reconciles_remote_and_preserves_or_replaces_connection(tmp_path,
                 assert not old_client.closed
                 assert not connection["can_start"] and not submissions
                 assert len(deploys) == int(scenario in ("deploy_error", "wrong_bundle"))
+                assert not secret_hosts  # A failed update never touches the scope.
             else:
                 assert setup["state"] == "COMPLETED" and old_client.closed and len(deploys) == 1
                 assert connection["binding"]["deployment_version"] == 8 and connection["can_start"]
                 assert checked_bundles == [bundle]
+                # An externally approved scope (IT ticket) keeps its host list: only a Desktop-managed one moves to
+                # the public HTTPS policy (tests/ui/test_rc29_public_https.py).
+                assert not secret_hosts and engine.profiles.profiles()[profile.id].config.media_hosts == (HOST,)
                 if scenario == "local_stale":
                     assert backend.status()["state"] == "FAILED"
                 assert _get_json(url + "/api/config")[1]["production_authorized"] is True

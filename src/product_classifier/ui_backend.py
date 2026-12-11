@@ -754,7 +754,9 @@ class C05ProductionEngineAdapter:
                     raise ConnectionError("UPDATE_NOT_REQUIRED")
                 identity = deployment["app_id"], deployment["deployment_version"]
                 def runner(saved, pair):
-                    def adopt_transport(transport, inspection):
+                    def adopt_transport(transport, inspection, switched=None):
+                        nonlocal saved
+                        saved = switched or saved  # The media policy moved to public HTTPS with the update.
                         digest = self._credential_digest(pair)
                         if (self.profiles.profiles().get(saved.id) != saved or
                                 self._credential_digest(self.profiles.credentials(saved)) != digest):
@@ -772,7 +774,8 @@ class C05ProductionEngineAdapter:
                                                       on_verified=adopt_transport,
                                                       abandoned=self._abandoned_attempts(),
                                                       confirmed=dict(confirm_attempts or {}),
-                                                      on_guard_records=audit, local_session=self._local_session)
+                                                      on_guard_records=audit, local_session=self._local_session,
+                                                      directory=self.profiles.directory)
                     except ConnectionError as exc:
                         if exc.attempts:
                             self._name_blocking_sessions(exc)
@@ -1450,14 +1453,18 @@ class C05ProductionEngineAdapter:
                     raise RemoteError(user_messages.APPROVAL_EXPIRED_OBSERVE_ONLY)
                 if not self._connection_can_submit(transport):
                     raise RemoteError("Worker Modal cần cập nhật trước khi gửi phiên mới. Chọn Cập nhật AI.")
-                allow_fallback = profile.config.written_approval.startswith("audit-")
-                if allow_fallback:
-                    from .modal_onboarding import AUTO_POLICY_HOST, media_host_summary
+                # PO 2026-12-11: a new media host never stops a submission or sends the user to Thiết lập AI. The
+                # worker decides per URL (public HTTPS policy, or its host list on an older scope); a refused URL
+                # leaves only its own row FAILED, with the reason.
+                from .modal_onboarding import AUTO_POLICY_HOST
+                from .production_recovery import is_public_https
 
-                    derived = {item["hostname"] for item in media_host_summary(rows)["hosts"]}
-                    if (profile.config.media_hosts == (AUTO_POLICY_HOST,)
-                            or not derived.issubset(profile.config.media_hosts)):
-                        raise PermissionError("MEDIA_SCOPE_REQUIRED")
+                if profile.config.media_hosts == (AUTO_POLICY_HOST,):
+                    # A scope set up before RC.29 without any source: every row would fail. Not a host question:
+                    # the update moves it to the public HTTPS policy. Only a message; no dialog, no redirect.
+                    raise RemoteError(user_messages.MEDIA_POLICY_UPDATE_REQUIRED)
+                allow_fallback = (profile.config.written_approval.startswith("audit-")
+                                  or is_public_https(profile.config.media_hosts))
                 backend = ProductionBackend(job_dir, profile.config, transport=transport)
             else:
                 backend = ProductionBackend(job_dir, self.production_config, cli=self._cli)

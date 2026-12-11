@@ -628,7 +628,8 @@ def test_guided_setup_checks_role_records_confirmation_and_separates_setup_from_
                 "model_cache": {"status": "ready" if ready else "empty"}}
 
     def deploy(p, *args, **kwargs):
-        assert kwargs["audited_setup"] and p.config.provider_permitted and p.config.media_hosts == (mo.AUTO_POLICY_HOST,)
+        # RC.29 (PO 2026-12-11): Thiết lập AI scopes every public HTTPS host; no host list is asked.
+        assert kwargs["audited_setup"] and p.config.provider_permitted and p.config.media_hosts == (mo.PUBLIC_HTTPS,)
         assert len(list((tmp_path / "modal-scope-audit").glob("audit-*.json"))) == 1
         stages.append(("deploy", None))
 
@@ -660,7 +661,9 @@ def test_guided_setup_checks_role_records_confirmation_and_separates_setup_from_
     assert [key for key, value in stages] == ["deploy", "secret", "cache", "verify"]
     activated = mc.ModalProfiles(tmp_path).profiles()["company"]
     assert mc.is_profile_approved_for_ai(activated)
-    assert activated.config.media_hosts == (mo.AUTO_POLICY_HOST,)
+    assert activated.config.media_hosts == (mo.PUBLIC_HTTPS,)
+    first = json.loads((tmp_path / "modal-scope-audit" / f"{setup_res['audit_id']}.json").read_bytes())
+    assert first["media_policy"] == "public_https" and first["scope_sha256"] == mc.scope_sha(activated.config)
     granted = mo.guided_setup(activated, creds, directory=tmp_path, action="enable_scope", hosts=(HOST,), upload_sha256="a" * 64)
     assert [key for key, value in stages] == ["deploy", "secret", "cache", "verify", "secret", "verify"]
     record = json.loads((tmp_path / "modal-scope-audit" / f"{granted['audit_id']}.json").read_bytes())
@@ -888,9 +891,8 @@ def test_job_cannot_rotate_scope_and_row_fallback_preserves_ssrf_guard(tmp_path,
         {"provider": "P3", "title": "Non-HTTP path", "product_type": "Cap", "size": "",
          "thumbnail": "", "designs": r"\\private\share\file.png"},
     ]
-    with pytest.raises(PermissionError, match="MEDIA_SCOPE_REQUIRED"):
-        engine.start(mixed_rows, filename="mixed.csv")
-    assert not submitted_payloads and not engine.discover_jobs()
+    # RC.29 (PO 2026-12-11): a new host no longer stops the submission (tests/ui/test_rc29_public_https.py); a
+    # submission never rotates the scope either.
     assert engine.profiles.profiles()["co"].config == initial_scope
     engine.change_connection("disconnect")
     approved = replace(initial_scope, media_hosts=("cdn.example.com", "thumb.example.com"))
