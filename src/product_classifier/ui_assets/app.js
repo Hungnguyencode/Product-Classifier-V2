@@ -2051,6 +2051,7 @@
       <dt>Thời gian tạo</dt><dd>${escapeHtml(ts)}</dd>
       <dt>Setup tích lũy</dt><dd>${job.setup_seconds != null ? escapeHtml(formatDuration(job.setup_seconds)) : "Chưa có dữ liệu"}</dd>
       ${isDemo ? "" : `<dt>Thời gian worker tích lũy</dt><dd>${job.artifact_elapsed_seconds != null ? escapeHtml(formatDuration(job.artifact_elapsed_seconds)) : "Chưa có dữ liệu"}</dd>`}
+      ${isDemo ? "" : `<dt>Gửi → Hoàn tất</dt><dd>${escapeHtml(formatJobTiming(job.timing))}</dd>`}
     `;
 
     const sel = job.selection;
@@ -2911,6 +2912,16 @@ Gõ đúng mã phiên để xác nhận:`, "");
     const confirmBtn = update && job.error === "ATTEMPT_UNVERIFIED" && attempts.some((item) => item.verdict === "unverified")
       ? `<div style="margin-top:6px;"><button type="button" class="btn btn-secondary btn-sm" data-setup-action="update_ai_confirm">Xác nhận đã dừng…</button></div>` : "";
     return `<div class="banner banner-fail"><div class="banner-lead"><div>${escapeHtml(formatModalError(job.error || "DEPLOY_FAILED"))}${escapeHtml(diag)}${detailLine}${confirmBtn}</div></div></div>`;
+  }
+
+  function formatJobTiming(timing) {
+    // Measured on this machine (total) and by the worker (setup, processing); "?" = not known, never estimated.
+    if (!timing || timing.submit_to_completed_seconds == null) return "Chưa có dữ liệu (chỉ đo cho lượt gửi từ RC.28)";
+    const part = (label, value) => `${label} ${value == null ? "?" : `${String(value).replace(".", ",")} s`}`;
+    return `${formatDuration(timing.submit_to_completed_seconds)} (${[
+      part("gửi", timing.submit_seconds), part("chờ GPU + khởi động", timing.queue_and_container_seconds),
+      part("setup", timing.setup_seconds), part("xử lý", timing.inference_seconds),
+      part("đồng bộ", timing.sync_seconds)].join(" · ")})`;
   }
 
   function describeBlockedAttempt(item) {

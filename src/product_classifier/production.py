@@ -103,7 +103,7 @@ def worker_compatibility_sha256():
     # The Modal worker also runs these opt-in fast modules; fingerprint them so a stale deployment is detected.
     for name in ("linux_worker", "modal_app_entry", "modal_background", "production_recovery", "deploy_config",
                  "fast_v2/setup", "fast_v2/media", "fast_v2/precision", "fast_v2/triton_cache", "fast_v2/recovery",
-                 "fast_v2/prewarm", "fast_v2/warm", "fast_v2/fault"):
+                 "fast_v2/prewarm", "fast_v2/warm", "fast_v2/fault", "fast_v2/telemetry"):
         files[f"product_classifier/{name}.py"] = (source / f"{name}.py").read_text(encoding="utf-8")
     return sha256(json_bytes(files))
 
@@ -300,6 +300,7 @@ class ProductionBackend(KaggleBackend):
             raise RemoteError("Runtime source bundle changed after preparation")
         data = self._input(job)
         began = time.perf_counter()
+        requested = time.time()  # "Submit" in Submit -> Hoàn tất (UI, RC.28): the Desktop starts this attempt.
         if hasattr(self.transport, "require_client"):
             self.transport.require_client()
         if getattr(self.transport, "check", None) is not None:
@@ -311,7 +312,8 @@ class ProductionBackend(KaggleBackend):
         self._save(job)
         receipt = self.transport.submit_attempt(dict(job, max_rows=max_rows, max_seconds=max_seconds, **resume),
                                                 data, checkpoint)
-        job.update(state="QUEUED", **receipt)
+        job.update(state="QUEUED", **receipt, submit_requested_at=round(requested, 3))
+        job.pop("results_ready_at", None)  # Belongs to the previous attempt.
         saved = self._save(job)
         # Desktop telemetry (RC.28): where the time between "submit" and the spawn goes. Durations only.
         logging.getLogger(__name__).info("PC_SUBMIT_TIMING %s", json.dumps({
@@ -354,7 +356,11 @@ class ProductionBackend(KaggleBackend):
             job = self._authorize()
             if job["result"] is not None and job["state"] in ("PARTIAL", "COMPLETED"):
                 self._read(self._verified_path(job), job)
-            return super().fetch_results()
+            fetched = super().fetch_results()
+            if job["result"] is None and fetched.get("result") is not None and fetched.get("submit_requested_at"):
+                # "Hoàn tất" in Submit -> Hoàn tất: the verified result is on this machine (set once, this fetch).
+                fetched = self._save(dict(fetched, results_ready_at=round(time.time(), 3)))
+            return fetched
 
     def _parent_archive(self, parent):
         path = self.root / f"result-a{parent['attempt']}.zip"

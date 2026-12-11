@@ -42,6 +42,35 @@ ACTIVE_OR_UNKNOWN_REMOTE_STATES = frozenset(
 )
 
 
+def job_timing(snap):
+    """Submit -> Hoàn tất for the current attempt and where it went (seconds, from this machine's clock and the
+    worker's own result). Each part is None when unknown; nothing is estimated."""
+    def number(value):
+        return value if type(value) in (int, float) and math.isfinite(value) else None
+
+    result = snap.get("result") if isinstance(snap.get("result"), dict) else {}
+    submit, spawn = number(snap.get("submit_requested_at")), number(snap.get("modal_spawn_started_at"))
+    ready = number(snap.get("results_ready_at"))
+    worker_start, wall = number(result.get("worker_started_at")), number(result.get("worker_wall_seconds"))
+    elapsed, setup = number(result.get("elapsed_seconds")), number(result.get("setup_seconds"))
+    if submit is None:
+        return None
+
+    def span(start, end):
+        return round(end - start, 1) if start is not None and end is not None and end >= start else None
+
+    single = snap.get("attempt") == 1 and snap.get("resume_from") is None  # Cumulative values = this attempt.
+    worker_end = worker_start + wall if worker_start is not None and wall is not None and single else None
+    return {"submit_to_completed_seconds": span(submit, ready),
+            "submit_seconds": span(submit, spawn),
+            "queue_and_container_seconds": span(spawn, worker_start),
+            "setup_seconds": round(setup, 1) if setup is not None and single else None,
+            "inference_seconds": round(elapsed - setup, 1) if elapsed is not None and setup is not None and single
+            else None,
+            "worker_seconds": round(wall, 1) if wall is not None and single else None,
+            "sync_seconds": span(worker_end, ready)}
+
+
 def _public_binding(binding):
     if not isinstance(binding, dict):
         return None
@@ -411,6 +440,7 @@ def _format_c05_status(
         "stop_reason": progress.get("stop_reason"),
         "devices": snap.get("qwen_devices") or devices,
         "setup_seconds": result.get("setup_seconds") if has_result else None,
+        "timing": job_timing(snap),
         "artifact_elapsed_seconds": artifact_elapsed,
         "attempt_elapsed_seconds": attempt_elapsed,
         "elapsed_seconds": elapsed_seconds,
@@ -841,6 +871,10 @@ class C05ProductionEngineAdapter:
         progress = snap.get("background_progress")
         if isinstance(progress, dict) and type(progress.get("processed")) is int:
             detail["processed"] = progress["processed"]
+        if state in ("COMPLETED", "PARTIAL"):
+            timing = job_timing(snap)
+            if timing:
+                detail["timing"] = timing
         timeline.info("Job %s: %s -> %s %s", job_id, previous or "-", state, json.dumps(detail, sort_keys=True))
 
     def _stopped_jobs(self):
