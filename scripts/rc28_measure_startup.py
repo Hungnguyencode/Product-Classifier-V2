@@ -54,12 +54,12 @@ def measure(exe, timeout):
     result = {"ui_s": None, "usable_s": None, "verified_s": None, "states": []}
     try:
         while time.perf_counter() - started < timeout:
-            elapsed = round(time.perf_counter() - started, 2)
             try:
                 status = connection(int(port_file.read_text(encoding="ascii").strip()))
             except (OSError, ValueError):
                 time.sleep(0.1)
                 continue
+            elapsed = round(time.perf_counter() - started, 2)  # When the answer arrived.
             result["ui_s"] = result["ui_s"] or elapsed
             label = shown(status)
             if not result["states"] or result["states"][-1][0] != label:
