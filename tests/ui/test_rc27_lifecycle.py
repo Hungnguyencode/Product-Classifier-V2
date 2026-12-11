@@ -27,7 +27,10 @@ def _restart(ws):
 def test_restart_restores_the_last_connected_profile_without_token_or_setup(workspace):
     workspace.engine.change_connection("select", "fresh")
     saved = json.loads((workspace.cfg_dir / "last-profile.json").read_text(encoding="utf-8"))
-    assert saved == {"profile_id": "fresh", "worker_sha256": "w" * 64}  # Only an id and a public fingerprint.
+    # Only an id and public fingerprints; RC.28 Desktop adds when it was last verified (no credential).
+    assert {key: saved[key] for key in ("profile_id", "worker_sha256")} == {"profile_id": "fresh", "worker_sha256": "w" * 64}
+    assert saved.keys() <= {"profile_id", "worker_sha256", "verified"}
+    assert set(saved.get("verified", {})) <= {"profile_sha256", "binding", "verified_at"}
     engine = _restart(workspace)
     assert engine.restore_connection() == "fresh"
     status = engine.connection_status()

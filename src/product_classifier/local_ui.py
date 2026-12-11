@@ -1618,7 +1618,8 @@ def create_server(
                         app.recover_modal_coordination()
                     self._send_json(HTTPStatus.OK, connection)
                 except ModalConnectionError as exc:
-                    status = HTTPStatus.CONFLICT if exc.code in ("JOB_ACTIVE_OR_UNKNOWN", "DISCONNECTED") else HTTPStatus.BAD_REQUEST
+                    status = (HTTPStatus.CONFLICT if exc.code in ("JOB_ACTIVE_OR_UNKNOWN", "DISCONNECTED", "RECONNECTING")
+                              else HTTPStatus.BAD_REQUEST)
                     self._send_json(status, {"error": exc.code})
                 except RuntimeError:
                     self._send_json(HTTPStatus.CONFLICT, {"error": "CONNECTION_BUSY"})
@@ -1750,7 +1751,8 @@ def create_server(
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                     return
                 except ModalConnectionError as exc:
-                    conflict_codes = ("JOB_ACTIVE_OR_UNKNOWN", "PROFILE_IN_USE", "SETUP_BUSY", "PROFILE_ALREADY_EXISTS")
+                    conflict_codes = ("JOB_ACTIVE_OR_UNKNOWN", "PROFILE_IN_USE", "SETUP_BUSY", "PROFILE_ALREADY_EXISTS",
+                                      "RECONNECTING")
                     status = HTTPStatus.CONFLICT if exc.code in conflict_codes else HTTPStatus.BAD_REQUEST
                     self._send_json(status, {"error": exc.code, **({"error_detail": exc.detail}
                                     if exc.stage in ("update_guard", "deploy_config") and exc.detail else {})})

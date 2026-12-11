@@ -68,6 +68,8 @@
     JOB_ACTIVE_OR_UNKNOWN: "Đang có phiên hoạt động hoặc chưa xác định (UNKNOWN). Theo dõi phiên đến khi đồng bộ xong rồi thử lại; không đổi, ngắt kết nối hay thiết lập lại trong lúc này.",
     DISCONNECTED: "Hiện chưa kết nối hồ sơ Modal nào.",
     CONNECTION_BUSY: "Đang có thao tác kết nối khác xử lý. Vui lòng đợi hoàn tất.",
+    RECONNECTING: "Ứng dụng đang tự kết nối lại tài khoản Modal đã lưu. Vui lòng đợi vài giây.",
+    RESTORE_FAILED: "Không tự kết nối lại được tài khoản Modal đã lưu.",
     UNAVAILABLE: "Chế độ máy chủ hiện tại không hỗ trợ quản lý kết nối Modal động.",
     RAW_CREDENTIALS_FORBIDDEN_IN_BROWSER_API: "Bị chặn vì lý do bảo mật: không được gửi token bí mật hoặc mật khẩu qua API trình duyệt.",
     PROFILE_ALREADY_EXISTS: "Tên hồ sơ này đã tồn tại. Vui lòng chọn tên hồ sơ khác.",
@@ -488,7 +490,7 @@
     if (viewName === "settings") {
       renderSettings();
       renderCloudConnection();
-      if (!selectedInspection() && !state.modalConnection.binding) handleModalInspectProfile();
+      if (!selectedInspection() && !state.modalConnection.binding && !state.modalConnection.restoring) handleModalInspectProfile();
     }
   }
 
@@ -511,10 +513,14 @@
     const sequence = ++modalConnectionRequest;
     const connectionKey = mc => [mc.state, mc.profile_id, mc.binding?.deployment_version, mc.can_start].join("|");
     const before = connectionKey(state.modalConnection);
+    const wasVerifying = Boolean(state.modalConnection.verifying);
     try {
       const resp = await fetch("/api/modal/connection");
       const data = await resp.json();
       if (sequence !== modalConnectionRequest) return;
+      if (resp.ok && wasVerifying && !data.verifying) {
+        if (data.state !== "CONNECTED") showToast(`Xác minh lại kết nối Modal không thành công: ${formatModalError(data.restore_failure || data.error || "RESTORE_FAILED")}`, "fail");
+      }
       if (resp.status === 404) {
         state.modalConnection = {
           supported: false,
@@ -539,6 +545,8 @@
           can_start: data.can_start,
           setup_busy: Boolean(data.setup_busy),
           restoring: Boolean(data.restoring),
+          verifying: Boolean(data.verifying),
+          restore_failure: data.restore_failure || null,
           worker_update_available: Boolean(data.worker_update_available),
           error: data.error || null,
           busy: false,
@@ -1128,6 +1136,23 @@
     const sideDot = $("sidebarStatusDot");
     const sideText = $("sidebarBackendText");
 
+    if (mc.supported === null || (mc.supported === true && mc.restoring && !mc.verifying)) {
+      // Reading the connection, or reconnecting the saved account at start: not the trial mode, not "not connected".
+      const text = mc.supported === null ? "Đang kiểm tra kết nối…" : "Đang kết nối lại…";
+      if (headerBadge) {
+        headerBadge.textContent = text;
+        headerBadge.className = "badge";
+      }
+      if (noticeBanner) noticeBanner.className = "banner";
+      if (noticeText) {
+        noticeText.innerHTML = mc.supported === null ? text
+          : "<strong>Đang kết nối lại</strong> tài khoản Modal đã lưu. Không cần thao tác.";
+      }
+      if (noticeBtn) noticeBtn.classList.add("hidden");
+      if (sideDot) sideDot.className = "status-dot";
+      if (sideText) sideText.textContent = text;
+      return;
+    }
     if (mc.supported === true) {
       if (mc.state === "CONNECTED" && mc.binding && engineAvailable) {
         const ws = mc.binding.workspace;
@@ -1139,11 +1164,12 @@
         if (noticeBanner) noticeBanner.className = "banner banner-teal";
         if (noticeText) {
           noticeText.innerHTML =
-            `<strong>AI thật sẵn sàng · Modal (${escapeHtml(ws)} / ${escapeHtml(env)}):</strong> Dữ liệu chỉ gửi lên Cloud khi bạn chọn <strong>Phân loại bằng AI thật</strong>.`;
+            `<strong>AI thật sẵn sàng · Modal (${escapeHtml(ws)} / ${escapeHtml(env)}):</strong> Dữ liệu chỉ gửi lên Cloud khi bạn chọn <strong>Phân loại bằng AI thật</strong>.` +
+            (mc.verifying ? " Đang xác minh lại kết nối ở chế độ nền; nếu bạn gửi phiên ngay, ứng dụng đợi xác minh xong rồi mới gửi." : "");
         }
         if (noticeBtn) noticeBtn.classList.add("hidden");
         if (sideDot) sideDot.className = "status-dot ready";
-        if (sideText) sideText.textContent = `Modal · ${ws}`;
+        if (sideText) sideText.textContent = mc.verifying ? `Modal · ${ws} · đang xác minh` : `Modal · ${ws}`;
         return;
       }
       if (mc.state === "INVALID") {
@@ -1186,7 +1212,8 @@
       if (noticeBanner) noticeBanner.className = "banner banner-warn";
       if (noticeText) {
         noticeText.innerHTML =
-          `<strong>Chế độ thử nghiệm (Giả lập):</strong> Chưa kết nối Modal — kết quả thử không phải AI thật.`;
+          `<strong>Chế độ thử nghiệm (Giả lập):</strong> Chưa kết nối Modal — kết quả thử không phải AI thật.` +
+          (mc.restore_failure ? ` Không tự kết nối lại được: ${escapeHtml(formatModalError(mc.restore_failure))}` : "");
       }
       if (noticeBtn) noticeBtn.classList.remove("hidden");
       if (sideDot) sideDot.className = "status-dot";
@@ -2676,8 +2703,19 @@ Gõ đúng mã phiên để xác nhận:`, "");
     const isConnected = mc.state === "CONNECTED" && Boolean(mc.binding);
     const isInvalid = mc.state === "INVALID";
     const selectingOtherAccount = isConnected && Boolean(preferredId) && preferredId !== mc.profile_id;
+    const restoring = Boolean(mc.restoring);
 
-    if (isConnected) {
+    if (restoring && !mc.verifying) {
+      badge.className = "badge";
+      badge.textContent = "Đang kết nối lại…";
+      reasonEl.textContent = "Ứng dụng đang tự kết nối lại tài khoản Modal đã lưu. Không cần thao tác.";
+      connectBtn.textContent = "Đang kết nối lại…";
+    } else if (isConnected && mc.verifying) {
+      badge.className = "badge badge-per";
+      badge.textContent = "Đã kết nối · đang xác minh";
+      reasonEl.textContent = "Dùng được ngay: kết nối đã lưu được xác minh lại ở chế độ nền. Nếu xác minh không thành công, ứng dụng báo lý do. Khi gửi phiên, ứng dụng đợi xác minh xong rồi kiểm tra như thường lệ.";
+      connectBtn.textContent = "Đang xác minh…";
+    } else if (isConnected) {
       badge.className = "badge badge-per";
       badge.textContent = "Đã kết nối · Modal";
       const viewed = profiles.find((p) => p.profile_id === preferredId);
@@ -2700,7 +2738,9 @@ Gõ đúng mã phiên để xác nhận:`, "");
       badge.className = "badge badge-warn";
       badge.textContent = "Chưa kết nối";
       reasonEl.textContent = profiles.length > 0
-        ? "Chọn tài khoản Modal rồi nhấn Kết nối."
+        ? (mc.restore_failure
+          ? `Không tự kết nối lại được: ${formatModalError(mc.restore_failure)} Chọn tài khoản rồi nhấn Kết nối.`
+          : "Chọn tài khoản Modal rồi nhấn Kết nối.")
         : "Nhấn + Thêm tài khoản để đăng nhập Modal. Chế độ thử nghiệm (Demo) vẫn dùng được ngay.";
       connectBtn.textContent = busy ? "Đang xử lý..." : "Kết nối";
     }
@@ -2708,7 +2748,7 @@ Gõ đúng mã phiên để xác nhận:`, "");
     if (reconnectOnly && profiles.length > 0) {
       reasonEl.textContent = "Chọn lại tài khoản gốc rồi nhấn Kết nối để tiếp tục theo dõi phiên đang chạy.";
     }
-    sel.disabled = busy || (lockedByJob && !reconnectOnly) || profiles.length === 0;
+    sel.disabled = busy || restoring || (lockedByJob && !reconnectOnly) || profiles.length === 0;
     const selected = selectedInspection();
     const setupBusy = state.modalOnboarding.setupSubmitting || ["STARTING", "RUNNING"].includes(state.modalOnboarding.setupJob?.state);
     sel.disabled = sel.disabled || setupBusy || state.modalOnboarding.inspecting;
@@ -2716,11 +2756,11 @@ Gõ đúng mã phiên để xác nhận:`, "");
       selected && !selected.infrastructure_ready && !reconnectOnly && (!isConnected || selectingOtherAccount)
     );
     connectBtn.classList.toggle("hidden", hideConnectForSetup);
-    connectBtn.disabled = setupBusy || busy || (lockedByJob && !reconnectOnly) || profiles.length === 0;
+    connectBtn.disabled = setupBusy || busy || restoring || (lockedByJob && !reconnectOnly) || profiles.length === 0;
     const scopeConfirmBtn = $("modalScopeConfirmBtn");
     if (scopeConfirmBtn) scopeConfirmBtn.disabled = setupBusy;
-    if (checkBtn) checkBtn.disabled = busy || (!isConnected && !isInvalid);
-    disconnectBtn.disabled = busy || lockedByJob || (!isConnected && !isInvalid);
+    if (checkBtn) checkBtn.disabled = busy || restoring || (!isConnected && !isInvalid);
+    disconnectBtn.disabled = busy || restoring || lockedByJob || (!isConnected && !isInvalid);
     const goNewBtn = $("modalGoNewBtn");
     if (goNewBtn) goNewBtn.classList.toggle("hidden", !isConnected);
 
@@ -3345,7 +3385,7 @@ Gõ đúng mã phiên để xác nhận:`, "");
   setInterval(() => {
     if (document.hidden) return;
     const mc = state.modalConnection;
-    if (mc.supported && mc.state !== "CONNECTED" && !mc.busy && !state.modalOnboarding.inspecting &&
+    if (mc.supported && (mc.state !== "CONNECTED" || mc.verifying) && !mc.busy && !state.modalOnboarding.inspecting &&
         (mc.restoring || Date.now() - bootedAt < 120000)) loadModalConnection();
     if (mc.supported && mc.state === "CONNECTED" && mc.worker_update_available && !mc.busy && updateFlagChecks < 8 &&
         !(mc.profiles || []).some((p) => p.profile_id === mc.profile_id && p.last_inspection?.worker_update_available)) {

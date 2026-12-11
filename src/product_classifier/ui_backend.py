@@ -71,6 +71,19 @@ def job_timing(snap):
             "sync_seconds": span(worker_end, ready)}
 
 
+RESTORE_WAIT_SECONDS = 180  # Longest a submission waits for the saved connection's background verification.
+
+
+def _profile_digest(profile):
+    """Public fingerprint of a saved profile (workspace, scope, approval and its end); no credential."""
+    from dataclasses import asdict
+
+    return hashlib.sha256(json.dumps({"id": profile.id, "workspace": profile.workspace,
+                                      "config": asdict(profile.config),
+                                      "expires_at": profile.expires_at.isoformat()},
+                                     sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
 def _public_binding(binding):
     if not isinstance(binding, dict):
         return None
@@ -472,6 +485,11 @@ class C05ProductionEngineAdapter:
         self._connection = None
         self._connection_error = None
         self._restoring = False
+        self._restore_thread = None
+        self._restored = threading.Event()
+        self._restored.set()
+        self._provisional = None  # Saved connection shown as usable while it is verified again (restore only).
+        self._restore_failure = None  # Why the automatic reconnect at start did not connect, for the UI.
         self._inspections: dict[str, dict[str, Any]] = {}
         self._browser_auth = None
         self._setup_manager = None
@@ -530,12 +548,23 @@ class C05ProductionEngineAdapter:
         state = "INVALID" if session and error else "CONNECTED" if session else "DISCONNECTED"
         setup_busy = self._setup_busy()
         can_start = state == "CONNECTED" and not setup_busy and self._connection_can_submit(session[1])
+        provisional = getattr(self, "_provisional", None) if self._restoring and not session else None
+        profile_id = session[0].id if session else None
+        binding = _public_binding(session[1].binding) if session else None
+        if provisional is not None:
+            # Verified at the last connect and unchanged since: usable now while it is verified again in the
+            # background. A submission waits for that verification and then runs every check as before.
+            state, profile_id, error = "CONNECTED", provisional["profile_id"], None
+            binding = dict(provisional["binding"])
+            can_start = not setup_busy
         return {"state": state, "profiles": profiles,
-                "profile_id": session[0].id if session else None,
-                "binding": _public_binding(session[1].binding) if session else None, "error": error,
+                "profile_id": profile_id,
+                "binding": binding, "error": error,
                 "reconcile_only": bool(session and getattr(session[1], "reconcile_only", False)),
                 "can_start": can_start, "setup_busy": setup_busy,
                 "restoring": bool(self._restoring and not session),
+                "verifying": provisional is not None,
+                "restore_failure": None if session or self._restoring else getattr(self, "_restore_failure", None),
                 "worker_update_available": bool(session and getattr(session[1], "legacy_worker", False)
                                                 and not observe_only),
                 "observe_only": observe_only, "approval_expired": approval_expired,
@@ -553,6 +582,7 @@ class C05ProductionEngineAdapter:
         from .modal_connection import ConnectionError
         from .modal_onboarding import discover_target, inspect_workspace, save_profile_entry
 
+        self._reject_while_restoring()
         profile = self.profiles.profiles().get(profile_id)
         if profile is None:
             raise ConnectionError("UNKNOWN_PROFILE")
@@ -932,6 +962,7 @@ class C05ProductionEngineAdapter:
                                        lookup_failure_code)
         from .modal_onboarding import discover_target, inspect_workspace, save_profile_entry
 
+        self._reject_while_restoring()
         with _submission_lock(self.jobs_root):
             if self._setup_busy():
                 raise ConnectionError("SETUP_BUSY")
@@ -1035,21 +1066,31 @@ class C05ProductionEngineAdapter:
                         raise ConnectionError("JOB_ACTIVE_OR_UNKNOWN")
                 self._connection = (profile, transport, self._credential_digest(credentials))
             self._connection_error = None
+            self._restore_failure = None
             if operation != "disconnect":
-                self._remember_profile(profile.id, getattr(self._connection[1], "worker_sha256", None))
+                transport = self._connection[1]
+                verified = None
+                if (self._connection_can_submit(transport) and not getattr(transport, "legacy_worker", False)
+                        and not getattr(transport, "observe_expired", False)):
+                    verified = {"profile_sha256": _profile_digest(profile),
+                                "binding": _public_binding(transport.binding),
+                                "verified_at": datetime.now(timezone.utc).isoformat()}
+                self._remember_profile(profile.id, getattr(transport, "worker_sha256", None), verified)
                 if getattr(self._connection[1], "legacy_worker", False) and active is None:
                     self._flag_worker_update(profile, credentials)
             if previous:
                 close_client(previous[1].client)
         return self.connection_status()
 
-    def _remember_profile(self, profile_id, worker_sha256=None):
-        """Remember only the last connected profile id and a public fingerprint (no credential)."""
+    def _remember_profile(self, profile_id, worker_sha256=None, verified=None):
+        """Remember only the last connected profile id, public fingerprints and when it was last verified."""
         try:
             path = Path(self.profiles.directory) / "last-profile.json"
             temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"profile_id": profile_id, "worker_sha256": worker_sha256}),
-                                 encoding="utf-8")
+            record = {"profile_id": profile_id, "worker_sha256": worker_sha256}
+            if verified is not None:
+                record["verified"] = verified
+            temporary.write_text(json.dumps(record), encoding="utf-8")
             temporary.replace(path)
         except OSError:
             pass
@@ -1072,17 +1113,83 @@ class C05ProductionEngineAdapter:
         threading.Thread(target=work, daemon=True).start()
 
     def restore_connection(self):
-        """Reconnect a valid saved profile after restart through the normal verified connection path."""
-        from .modal_connection import ConnectionError, is_profile_approved_for_ai
-        from .modal_onboarding import has_credentials_file
+        """Reconnect a valid saved profile after restart through the normal verified connection path.
 
+        When the saved profile was verified at its last connect and nothing about it has changed since (same
+        workspace, scope, approval and end, credentials present, approval not ended, a worker this Desktop accepts,
+        no job to reconcile), it is shown as usable at once while this verification runs; a submission waits for
+        it (``await_restore``). A failed verification ends that state and its reason is shown."""
         if self.profiles is None or self._connection is not None or self._setup_busy():
             return None
+        started = time.monotonic()
+        self._restore_thread = threading.get_ident()
+        self._restore_failure = None
+        if getattr(self, "_restored", None) is None:
+            self._restored = threading.Event()
+        self._restored.clear()
         self._restoring = True
         try:
-            return self._restore_connection()
+            try:
+                self._provisional = self._provisional_connection()
+            except Exception:
+                self._provisional = None
+            if self._provisional is not None:
+                logger.info("Saved Modal connection usable while verifying (%.2f s)", time.monotonic() - started)
+            result = self._restore_connection()
+            if self._connection is not None:
+                logger.info("Saved Modal connection verified (%.2f s)", time.monotonic() - started)
+            elif result is not None:
+                self._restore_failure = str(result)
+                logger.info("Saved Modal connection not restored: %s (%.2f s)", self._restore_failure,
+                            time.monotonic() - started)
+            return result
         finally:
+            self._provisional = None
             self._restoring = False
+            self._restore_thread = None
+            self._restored.set()
+
+    def await_restore(self, timeout=RESTORE_WAIT_SECONDS):
+        """Let a submission wait for the automatic reconnect at start, so it runs on a verified connection."""
+        thread = getattr(self, "_restore_thread", None)  # Test doubles may skip __init__.
+        if thread is not None and thread != threading.get_ident():
+            self._restored.wait(timeout)
+
+    def _reject_while_restoring(self):
+        from .modal_connection import ConnectionError
+
+        if getattr(self, "_restoring", False) and getattr(self, "_restore_thread", None) != threading.get_ident():
+            raise ConnectionError("RECONNECTING")
+
+    def _read_last_profile(self):
+        try:
+            last = json.loads((Path(self.profiles.directory) / "last-profile.json").read_bytes())
+        except (OSError, ValueError):
+            return None
+        return last if isinstance(last, dict) else None
+
+    def _provisional_connection(self):
+        from .modal_connection import is_profile_approved_for_ai
+        from .modal_onboarding import has_credentials_file
+        from .production import worker_compatibility_candidates
+
+        if self.find_active_or_unknown_job() is not None:
+            return None  # A job to reconcile is bound to its own connection: always verified first.
+        last = self._read_last_profile() or {}
+        verified = last.get("verified")
+        profile = self.profiles.profiles().get(last.get("profile_id"))
+        if profile is None or not isinstance(verified, dict):
+            return None
+        binding = verified.get("binding")
+        if (not is_profile_approved_for_ai(profile) or profile.expires_at <= datetime.now(timezone.utc)
+                or not has_credentials_file(self.profiles.directory, profile.id)
+                or verified.get("profile_sha256") != _profile_digest(profile)
+                or last.get("worker_sha256") not in worker_compatibility_candidates()
+                or not isinstance(binding, dict)
+                or (binding.get("workspace"), binding.get("app"), binding.get("environment"))
+                != (profile.workspace, profile.config.modal_app, profile.config.modal_environment)):
+            return None
+        return {"profile_id": profile.id, "binding": binding}
 
     def _restore_connection(self):
         from .modal_connection import WORKER_HINTS, ConnectionError, is_profile_approved_for_ai
@@ -1125,7 +1232,7 @@ class C05ProductionEngineAdapter:
                     self.change_connection("select", pid)
                     return pid
                 except (ConnectionError, RuntimeError, PermissionError, OSError, ValueError) as exc:
-                    return getattr(exc, "code", None)
+                    return getattr(exc, "code", None) or "RESTORE_FAILED"
         return None
 
     @staticmethod
@@ -1307,6 +1414,7 @@ class C05ProductionEngineAdapter:
         }
 
     def supports_background_jobs(self):
+        self.await_restore()
         connection = getattr(self, "_connection", None)
         return bool(connection and getattr(connection[1], "supports_background", False))
 
@@ -1319,6 +1427,7 @@ class C05ProductionEngineAdapter:
         selection: dict[str, Any] | None = None,
         auto_resume: bool = True,
     ) -> str:
+        self.await_restore()
         with _submission_lock(self.jobs_root):
             if self._setup_busy():
                 raise RuntimeError("Modal setup is still running")
